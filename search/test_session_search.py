@@ -1,7 +1,7 @@
 """Tests for the session-search CLI and provider result shaping.
 
 Run from the repo root:
-    python -m pytest mcp/test_session_search.py
+    python -m pytest search/test_session_search.py
 
 Native binary calls are faked, so the suite needs neither a compiled walker nor
 live sessions. The process boundary returns process_safe.ProcessResult and

@@ -263,7 +263,7 @@ exactly one of cmake + a C++ compiler, `go`, or `cargo` + a linker; when
 none is present the script reports that and exits non-zero.
 
 Both scripts also install the stdlib-only Python 3.10+ session-search CLI.
-POSIX installs `mcp/session_search.py` as the executable
+POSIX installs `search/session_search.py` as the executable
 `~/.local/bin/agent-walker-search`. Windows installs it as
 `agent-walker-search.py` with an `agent-walker-search.bat` launcher. The
 OpenCode provider and process wrapper are copied beside the command, and the

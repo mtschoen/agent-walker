@@ -94,8 +94,8 @@ else
 fi
 
 search_target="$HOME/.local/bin/agent-walker-search"
-cp "$SCRIPT_DIR/mcp/session_search.py" "$search_target"
-cp "$SCRIPT_DIR/mcp/opencode_search.py" "$HOME/.local/bin/opencode_search.py"
+cp "$SCRIPT_DIR/search/session_search.py" "$search_target"
+cp "$SCRIPT_DIR/search/opencode_search.py" "$HOME/.local/bin/opencode_search.py"
 cp "$SCRIPT_DIR/shared/process_safe.py" "$HOME/.local/bin/process_safe.py"
 chmod +x "$search_target"
 echo "installed session-search CLI -> $search_target"

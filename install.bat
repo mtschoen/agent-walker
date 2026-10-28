@@ -45,10 +45,10 @@ REM Smoke test: bare-flag invocation routes to cost mode.
 "%INSTALL_DIR%\agent-walker.exe" --period 86400 --win-start 0 >nul || goto :smoke_failed
 echo smoke test ok
 
-copy /Y "%SCRIPT_DIR%mcp\session_search.py" "%INSTALL_DIR%\agent-walker-search.py" >nul || goto :error
-copy /Y "%SCRIPT_DIR%mcp\opencode_search.py" "%INSTALL_DIR%\opencode_search.py" >nul || goto :error
+copy /Y "%SCRIPT_DIR%search\session_search.py" "%INSTALL_DIR%\agent-walker-search.py" >nul || goto :error
+copy /Y "%SCRIPT_DIR%search\opencode_search.py" "%INSTALL_DIR%\opencode_search.py" >nul || goto :error
 copy /Y "%SCRIPT_DIR%shared\process_safe.py" "%INSTALL_DIR%\process_safe.py" >nul || goto :error
-copy /Y "%SCRIPT_DIR%mcp\agent-walker-search.bat" "%INSTALL_DIR%\agent-walker-search.bat" >nul || goto :error
+copy /Y "%SCRIPT_DIR%search\agent-walker-search.bat" "%INSTALL_DIR%\agent-walker-search.bat" >nul || goto :error
 echo installed session-search CLI -^> %INSTALL_DIR%\agent-walker-search.bat
 call "%INSTALL_DIR%\agent-walker-search.bat" --help >nul || goto :smoke_failed
 echo session-search smoke test ok

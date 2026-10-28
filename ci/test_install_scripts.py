@@ -10,8 +10,8 @@ class InstallScriptTests(unittest.TestCase):
         script = (ROOT / "install.sh").read_text(encoding="utf-8")
 
         for expected in (
-            "mcp/session_search.py",
-            "mcp/opencode_search.py",
+            "search/session_search.py",
+            "search/opencode_search.py",
             "shared/process_safe.py",
             "agent-walker-search",
             "claude-walker",
@@ -25,8 +25,8 @@ class InstallScriptTests(unittest.TestCase):
         script = (ROOT / "install.bat").read_text(encoding="utf-8")
 
         for expected in (
-            "mcp\\session_search.py",
-            "mcp\\opencode_search.py",
+            "search\\session_search.py",
+            "search\\opencode_search.py",
             "shared\\process_safe.py",
             "agent-walker-search.py",
             "agent-walker-search.bat",

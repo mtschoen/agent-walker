@@ -712,7 +712,7 @@ search, no mutation.
 
 ## Session-search CLI
 
-`mcp/session_search.py` is a stdlib-only Python 3.10+ CLI exposing
+`search/session_search.py` is a stdlib-only Python 3.10+ CLI exposing
 provider-neutral historical recall. The installed `agent-walker-search` command
 searches Claude Code, Codex, and OpenCode by default, normalizes each hit with a
 `provider` field, and sorts the merged result newest-first. Callers scope it
