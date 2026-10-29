@@ -366,6 +366,22 @@ def _format_human(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _write_utf8(text: str) -> None:
+    """Write text plus a newline as UTF-8 regardless of the stdout encoding.
+
+    A legacy console codec (for example cp1252) cannot encode CJK or emoji, and
+    JSON output must stay lossless for a UTF-8 consumer.
+    """
+    stream = sys.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is None:
+        stream.write(text + "\n")
+        return
+    stream.flush()
+    buffer.write((text + "\n").encode("utf-8"))
+    buffer.flush()
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = _argument_parser()
     namespace = parser.parse_args(arguments)
@@ -389,9 +405,9 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"{parser.prog}: error: {error}", file=sys.stderr)
         return 1
     if namespace.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _write_utf8(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(_format_human(result))
+        _write_utf8(_format_human(result))
     return 0
 
 

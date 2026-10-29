@@ -178,12 +178,10 @@ class PostCoverageStatusTests(unittest.TestCase):
         self.assertIn("not posted", output)
 
     def test_forbidden_on_push_raises(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError):
-            self._run_with_post_failure(403, "push")
-
-    def test_server_error_on_pull_request_raises(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError):
-            self._run_with_post_failure(500, "pull_request")
+        for status, event in ((403, "push"), (500, "pull_request")):
+            with self.subTest(status=status, event=event):
+                with self.assertRaises(urllib.error.HTTPError):
+                    self._run_with_post_failure(status, event)
 
 
 if __name__ == "__main__":

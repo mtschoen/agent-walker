@@ -8,7 +8,9 @@ live sessions. The process boundary returns process_safe.ProcessResult and
 raises process_safe.ProcessTimeout, matching the production wrapper's contract.
 """
 
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -413,10 +415,20 @@ def test_agent_search_honors_single_provider_selection(monkeypatch):
     assert calls == ["opencode"]
 
 
-def test_cli_json_maps_every_flag_and_returns_provider_result(monkeypatch, capsys):
+def _legacy_console(monkeypatch):
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    return raw
+
+
+def test_cli_json_maps_every_flag_and_returns_provider_result(monkeypatch):
+    raw = _legacy_console(monkeypatch)
     captured = {}
     payload = {
-        "hits": [{"provider": "claude", "session_id": "session-1"}],
+        "hits": [
+            {"provider": "claude", "session_id": "session-1", "snippet": "日本語 🎉"}
+        ],
         "summary": {"type": "summary", "hits": 1},
         "note": None,
     }
@@ -457,7 +469,7 @@ def test_cli_json_maps_every_flag_and_returns_provider_result(monkeypatch, capsy
     )
 
     assert exit_code == 0
-    assert json.loads(capsys.readouterr().out) == payload
+    assert json.loads(raw.getvalue().decode("utf-8")) == payload
     assert captured["providers"] == ["claude", "opencode"]
     assert captured["options"] == session_search.SearchOptions(
         pattern="find me",
@@ -475,7 +487,8 @@ def test_cli_json_maps_every_flag_and_returns_provider_result(monkeypatch, capsy
     )
 
 
-def test_cli_defaults_to_human_output(monkeypatch, capsys):
+def test_cli_defaults_to_human_output(monkeypatch):
+    raw = _legacy_console(monkeypatch)
     captured = {}
 
     def fake_search(options, providers):
@@ -487,7 +500,7 @@ def test_cli_defaults_to_human_output(monkeypatch, capsys):
                     "provider": "claude",
                     "session_id": "session-1",
                     "timestamp": "2025-01-01T00:00:00Z",
-                    "snippet": "the decision",
+                    "snippet": "the decision 日本語 🎉",
                 }
             ],
             "summary": {"hits": 1, "sessions_matched": 1, "truncated": False},
@@ -497,9 +510,9 @@ def test_cli_defaults_to_human_output(monkeypatch, capsys):
     monkeypatch.setattr(session_search, "_run_agent_search", fake_search)
     assert session_search.main(["--query", "decision"]) == 0
 
-    output = capsys.readouterr().out
+    output = raw.getvalue().decode("utf-8")
     assert "claude session-1 2025-01-01T00:00:00Z" in output
-    assert "the decision" in output
+    assert "the decision 日本語 🎉" in output
     assert "hits: 1" in output
     assert "sessions_matched: 1" in output
     assert "note: narrow the search" in output

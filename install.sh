@@ -93,12 +93,37 @@ else
     exit 1
 fi
 
+# The session-search CLI needs Python 3.10+. Hosts expose it as python3,
+# python, or only a versioned python3.N, so probe each candidate and bake the
+# first usable one into the installed launcher.
+find_python() {
+    local candidate
+    for candidate in python3 python \
+            python3.20 python3.19 python3.18 python3.17 python3.16 python3.15 \
+            python3.14 python3.13 python3.12 python3.11 python3.10; do
+        if command -v "$candidate" >/dev/null 2>&1 \
+                && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
+                    >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! python_bin="$(find_python)"; then
+    echo "install.sh: no Python 3.10+ found (tried python3, python, python3.N)." >&2
+    exit 1
+fi
+
 search_target="$HOME/.local/bin/agent-walker-search"
-cp "$SCRIPT_DIR/search/session_search.py" "$search_target"
+search_script="$HOME/.local/bin/agent-walker-search.py"
+cp "$SCRIPT_DIR/search/session_search.py" "$search_script"
 cp "$SCRIPT_DIR/search/opencode_search.py" "$HOME/.local/bin/opencode_search.py"
 cp "$SCRIPT_DIR/shared/process_safe.py" "$HOME/.local/bin/process_safe.py"
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$python_bin" "$search_script" > "$search_target"
 chmod +x "$search_target"
-echo "installed session-search CLI -> $search_target"
+echo "installed session-search CLI -> $search_target (python: $python_bin)"
 
 if "$search_target" --help >/dev/null; then
     echo "session-search smoke test ok"
