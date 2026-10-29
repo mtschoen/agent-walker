@@ -104,11 +104,31 @@ find_python() {
         if command -v "$candidate" >/dev/null 2>&1 \
                 && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
                     >/dev/null 2>&1; then
-            command -v "$candidate"
+            absolute_path "$(command -v "$candidate")"
             return 0
         fi
     done
     return 1
+}
+
+# command -v can answer with a PATH-relative name; the launcher runs from any
+# directory, so persist an absolute path.
+absolute_path() {
+    local directory
+    directory="$(cd "$(dirname "$1")" && pwd -P)" || return 1
+    printf '%s/%s\n' "$directory" "$(basename "$1")"
+}
+
+# Quote a value as one literal POSIX-shell word for the generated launcher, so
+# metacharacters in HOME or an interpreter directory are never executed.
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# write_search_launcher <launcher> <python> <script>
+write_search_launcher() {
+    printf '#!/bin/sh\nexec %s %s "$@"\n' "$(shell_quote "$2")" "$(shell_quote "$3")" > "$1"
+    chmod +x "$1"
 }
 
 if ! python_bin="$(find_python)"; then
@@ -121,8 +141,7 @@ search_script="$HOME/.local/bin/agent-walker-search.py"
 cp "$SCRIPT_DIR/search/session_search.py" "$search_script"
 cp "$SCRIPT_DIR/search/opencode_search.py" "$HOME/.local/bin/opencode_search.py"
 cp "$SCRIPT_DIR/shared/process_safe.py" "$HOME/.local/bin/process_safe.py"
-printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$python_bin" "$search_script" > "$search_target"
-chmod +x "$search_target"
+write_search_launcher "$search_target" "$python_bin" "$search_script"
 echo "installed session-search CLI -> $search_target (python: $python_bin)"
 
 if "$search_target" --help >/dev/null; then
