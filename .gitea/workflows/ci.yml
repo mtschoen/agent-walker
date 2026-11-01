@@ -45,39 +45,28 @@ jobs:
           fi
           echo "AISLOP_FORK_COMMIT=$commit" >> "$GITHUB_ENV"
 
-      - name: Detect toolchain baked into the runner image
-        id: baked
+      - name: Put the baked Node on PATH
         shell: bash
-        run: bash ci/baked-toolchain.sh node
-
-      - uses: actions/setup-node@v4
-        if: steps.baked.outputs.node != 'true'
-        with:
-          # 24, the fleet image's Node: the `npm install` below builds the fork via its
-          # "prepare": "tsdown" script, and tsdown >= 0.22 requires node
-          # ^22.18 || >=24.11 at build time (it calls Promise.withResolvers,
-          # added in node 22). The built CLI still targets node18, so this is
-          # aislop's build floor, not its runtime floor.
-          node-version: 24
+        run: |
+          bash ci/baked-toolchain.sh node
+          grep -qx 'node=true' "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake node" >&2; exit 1; }
 
       - name: Build aislop (pinned fork commit)
         # Cloned outside the workspace so aislop does not scan the fork's own source.
         # From Gitea (canonical, always current), not the github.com mirror (can lag
         # behind by many commits, so a freshly bumped pin can be absent there).
         # The fork is a pnpm workspace (packageManager pnpm@12.14.0 + pnpm-lock.yaml).
-        # The fleet image bakes pnpm 12.14.0 via corepack; the prepare call activates
-        # it offline there, and the version assertion fails loudly on any runner
-        # where the baked pnpm is absent (no job-time npm download).
+        # The fleet image bakes Node 24 and pnpm 12.14.0; the version assertion
+        # fails loudly on any runner where the baked pnpm is absent (no job-time
+        # download). tsdown >= 0.22 needs node ^22.18 || >=24.11 to build the fork.
         env:
           PNPM_STORE_DIR: /var/cache/fleet/pnpm
           npm_config_store_dir: /var/cache/fleet/pnpm
         run: |
           git clone https://gitea.fleet.sticktoitive.net/schoen/aislop.git "$RUNNER_TEMP/aislop"
           git -C "$RUNNER_TEMP/aislop" checkout "$AISLOP_FORK_COMMIT"
-          corepack enable 2>/dev/null || true
-          corepack prepare pnpm@12.14.0 --activate 2>/dev/null || true
           test "$(pnpm --version)" = "12.14.0"
-          (cd "$RUNNER_TEMP/aislop" && pnpm install --frozen-lockfile)
+          (cd "$RUNNER_TEMP/aislop" && pnpm install --prefer-offline --frozen-lockfile)
 
       - name: Run aislop quality gate
         run: node "$RUNNER_TEMP/aislop/dist/cli.js" ci .
@@ -150,52 +139,18 @@ jobs:
             if [ -n "$p" ]; then echo "  $t -> $p"; else echo "  $t -> MISSING"; fi
           done
 
-      - name: Install cmake
-        if: needs.detect-changes.outputs.cpp == 'true'
-        # The gitea/runner-images:ubuntu-latest container ships g++/make
-        # but not cmake.
-        run: |
-          set -e
-          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
-          $SUDO apt-get update
-          $SUDO apt-get install -y --no-install-recommends cmake
-          cmake --version
-
-      - name: Detect toolchain baked into the runner image
-        id: baked
+      - name: Put the baked toolchains on PATH
         shell: bash
-        run: bash ci/baked-toolchain.sh python go rust zig
-
-      - uses: actions/setup-python@v5
-        if: steps.baked.outputs.python != 'true'
-        with:
-          python-version: '3.14'
-
-      - uses: actions/setup-go@v5
-        if: needs.detect-changes.outputs.go == 'true' && steps.baked.outputs.go != 'true'
-        with:
-          go-version-file: go/go.mod
-
-      - uses: dtolnay/rust-toolchain@stable
-        if: needs.detect-changes.outputs.rust == 'true' && steps.baked.outputs.rust != 'true'
-
-      - name: Install Zig 0.17.0
-        if: needs.detect-changes.outputs.zig == 'true' && steps.baked.outputs.zig != 'true'
-        # Asset name changed in 0.16.0 from `zig-{os}-{arch}-{ver}` to
-        # `zig-{arch}-{os}-{ver}`.
         run: |
-          set -e
-          ZIG_VERSION=0.17.0
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
-          mkdir -p "$HOME/.local/zig"
-          tar -xf /tmp/zig.tar.xz -C "$HOME/.local/zig" --strip-components=1
-          echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-          "$HOME/.local/zig/zig" version
+          bash ci/baked-toolchain.sh python go rust zig
+          for tool in python go rust zig; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
+          done
 
       - name: Build Rust
         if: needs.detect-changes.outputs.rust == 'true'
         working-directory: rust
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Build C++
         if: needs.detect-changes.outputs.cpp == 'true'
@@ -347,34 +302,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Detect toolchain baked into the runner image
-        id: baked
+      - name: Put the baked toolchains on PATH
         shell: bash
-        run: bash ci/baked-toolchain.sh python go rust zig kcov
-
-      - uses: actions/setup-python@v5
-        if: steps.baked.outputs.python != 'true'
-        with:
-          python-version: '3.14'
-
-      - uses: actions/setup-go@v5
-        if: needs.detect-changes.outputs.go == 'true' && steps.baked.outputs.go != 'true'
-        with:
-          go-version-file: go/go.mod
-
-      - uses: dtolnay/rust-toolchain@stable
-        if: needs.detect-changes.outputs.rust == 'true' && steps.baked.outputs.rust != 'true'
-
-      - name: Install Zig 0.17.0
-        if: needs.detect-changes.outputs.zig == 'true' && steps.baked.outputs.zig != 'true'
         run: |
-          set -e
-          ZIG_VERSION=0.17.0
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
-          mkdir -p "$HOME/.local/zig"
-          tar -xf /tmp/zig.tar.xz -C "$HOME/.local/zig" --strip-components=1
-          echo "$HOME/.local/zig" >> "$GITHUB_PATH"
-          "$HOME/.local/zig/zig" version
+          bash ci/baked-toolchain.sh python go rust zig kcov
+          for tool in python go rust zig kcov; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
+          done
 
       - name: Run coverage gate
         # Target is the strict 100% gate (no flags). TEMPORARY baseline

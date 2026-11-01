@@ -292,7 +292,7 @@ def cov_rust() -> Result | None:
     print("[coverage] rust: build instrumented + run conformance + cargo test …")
     env = _rust_env()
     run([_CARGO, "llvm-cov", "clean", "--workspace"], cwd=RUST_DIR, env=env)
-    run([_CARGO, "build", "--release"], cwd=RUST_DIR, env=env)
+    run([_CARGO, "build", "--release", "--locked"], cwd=RUST_DIR, env=env)
     ok, passed, failed = run_conformance("rust", env)
     # Also exercise #[cfg(test)] modules. `cargo test --release` produces
     # profraw files under the same LLVM_PROFILE_FILE pattern as the build,
@@ -300,7 +300,7 @@ def cov_rust() -> Result | None:
     # unit test MUST fail the gate (a silent check=False here once masked
     # two broken tests).
     test_proc = run(
-        [_CARGO, "test", "--release", "--no-fail-fast"],
+        [_CARGO, "test", "--release", "--locked", "--no-fail-fast"],
         cwd=RUST_DIR,
         env=env,
         check=False,
