@@ -226,6 +226,11 @@ class BakedToolchainTests(unittest.TestCase):
 
             for case_name, environment_content, expected_output, is_successful in cases:
                 with self.subTest(case_name=case_name):
+                    if is_successful and os.name != "posix":
+                        self.skipTest(
+                            "The real-venv fixture requires POSIX Python's bin/python layout; "
+                            "Windows Python creates Scripts/python.exe"
+                        )
                     runner_temp_path = temporary_path / f"runner_temp_{case_name}"
                     runner_temp_path.mkdir(parents=True, exist_ok=True)
                     image_environment_path.write_text(environment_content, encoding="utf-8")
