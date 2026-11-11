@@ -194,14 +194,16 @@ Current numbers, methodology, and optimization notes live in `PERF-RESULTS.md`.
 
 `.gitea/workflows/ci.yml` detects changed implementation directories on
 pull requests and builds only those impls on `ubuntu-latest` + `windows-latest`
-(the llamabox Gitea Actions runners). Changes under `shared/`, `.gitea/`, or `ci/`,
-plus `SPEC.md`, select all four implementations. Unrecognized paths also select
-all four so only changes confined to known implementation directories narrow
-the existing checks. A third `coverage-linux` job runs
-`python shared/coverage.py` for the same selection to gate per-impl regression
-against the documented baseline. Triggers on push to `main`, pull_request to
-`main`, and `workflow_dispatch`; pushes to `main` and manual dispatch select
-all four implementations so `main` HEAD always measures and posts full coverage.
+(the llamabox Gitea Actions runners). Changes under `shared/`, `.gitea/`, or `ci/`, plus `SPEC.md`, select all four
+implementations; changes under `.aislop/` (such as `fork-commit` bumps) are
+ignored by native implementation selection (`any=false`, running only the
+`quality` gate). Unrecognized paths also select all four so only changes
+confined to known implementation directories narrow the existing checks. A
+third `coverage-linux` job runs `python shared/coverage.py` for the same
+selection to gate per-impl regression against the documented baseline. Triggers
+on push to `main` and `pr-crew/merge-train/**`, `pull_request` to `main`, and
+`workflow_dispatch`; pushes and manual dispatch select all four implementations
+so `main` HEAD always measures and posts full coverage.
 
 **Footgun:** `conformance.py` silently prints SKIP and exits 0 when
 a binary is missing — a misnamed output path would masquerade as a
@@ -263,15 +265,17 @@ exactly one of cmake + a C++ compiler, `go`, or `cargo` + a linker; when
 none is present the script reports that and exits non-zero.
 
 Both scripts also install the stdlib-only Python 3.10+ session-search CLI.
-POSIX installs `search/session_search.py` as the executable
-`~/.local/bin/agent-walker-search`. Windows installs it as
-`agent-walker-search.py` with an `agent-walker-search.bat` launcher for cmd and
-PowerShell, plus an extensionless `agent-walker-search` POSIX shim (source
+POSIX copies `search/session_search.py` to
+`~/.local/bin/agent-walker-search.py` and writes an executable
+`~/.local/bin/agent-walker-search` launcher pinned to the discovered absolute
+Python interpreter path. Windows installs it as `agent-walker-search.py` with
+an `agent-walker-search.bat` launcher for cmd and PowerShell, plus an
+extensionless `agent-walker-search` POSIX shim (source
 `search/agent-walker-search.sh`, LF line endings) so Git Bash can run the
 command by name; it picks the same Python interpreter as the `.bat`. The
 OpenCode provider and process wrapper are copied beside the command, and the
-installer smoke-tests `agent-walker-search --help` through the `.bat` and, when
-`bash` is available, through the shim.
+installer smoke-tests `agent-walker-search --help` through the launcher (and,
+on Windows when `bash` is available, through the shim).
 
 The agent-facing skill at `skills/session-search/SKILL.md` teaches historical
 recall through the CLI, including provider filters, limits, and `--json`

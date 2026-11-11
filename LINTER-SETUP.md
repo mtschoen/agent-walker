@@ -264,10 +264,10 @@ language-specific checks.
 ### Per-edit (① on-save)
 
 ```bash
-aislop hook install --claude --project
+aislop hook install claude --project
 ```
 
-Pin the binary version in the hook — avoid `@latest`. The hook does a network
+Pin the binary version in the hook - avoid `@latest`. The hook does a network
 version check on every edit; `@latest` re-resolves on every save, which is
 both slow and non-deterministic.
 
@@ -277,10 +277,10 @@ both slow and non-deterministic.
 aislop ci .
 ```
 
-The `quality` job in `.gitea/workflows/ci.yml` installs the project-standard
-`mtschoen/aislop#schoen/main` fork and runs this command before builds and
-tests. The gate scans the entire repository so changes cannot hide behind
-language selection.
+The `quality` job in `.gitea/workflows/ci.yml` checks out the project-standard
+`schoen/aislop` fork at the commit pinned in `.aislop/fork-commit` and runs
+this command before builds and tests. The gate scans the entire repository so
+changes cannot hide behind language selection.
 
 ### Config (`.aislop/config.yml`)
 

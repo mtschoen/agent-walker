@@ -1,3 +1,1 @@
-# agent-walker
-
 @AGENTS.md

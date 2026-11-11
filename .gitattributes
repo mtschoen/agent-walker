@@ -2,5 +2,12 @@
 # Never let git text-convert them on checkout.
 shared/corpus/** -text
 
-# The Git Bash shim must stay LF or bash rejects its shebang line.
-search/agent-walker-search.sh text eol=lf
+# Shell scripts must check out with LF on every platform. With CRLF endings a
+# script fails on Linux at the shebang: "bad interpreter: /usr/bin/env bash^M".
+*.sh text eol=lf
+
+# Batch files must check out with CRLF. cmd.exe tolerates LF for simple
+# line-by-line scripts, but mis-parses labels, goto targets, and multi-line
+# blocks, so an LF-only .bat works until someone adds one and then fails in a
+# way that reads as a logic bug rather than a line-ending problem.
+*.bat text eol=crlf

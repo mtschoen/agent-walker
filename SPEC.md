@@ -761,9 +761,11 @@ tracking, and every native bare-flag invocation remain Claude-specific.
   marked unavailable in `summary.providers` and its error is included in `note`.
   A successful walker's truncation hint is also passed through as `note`.
 - **Installation:** `install.sh` and `install.bat` copy the CLI, its OpenCode
-  provider, and its process wrapper into `~/.local/bin`. POSIX installs an
-  executable `agent-walker-search`; Windows installs `agent-walker-search.py`
-  and an `agent-walker-search.bat` launcher. The agent-facing skill lives at
+  provider, and its process wrapper into `~/.local/bin`. POSIX copies
+  `agent-walker-search.py` and writes an executable `agent-walker-search`
+  launcher; Windows installs `agent-walker-search.py`, an
+  `agent-walker-search.bat` launcher, and an extensionless
+  `agent-walker-search` Git Bash shim. The agent-facing skill lives at
   `skills/session-search/SKILL.md`.
 
 ## Conformance fixtures

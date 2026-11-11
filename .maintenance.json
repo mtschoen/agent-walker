@@ -1,0 +1,73 @@
+{
+  "tasks": {
+    "project-maintenance": {
+      "runs": [
+        {
+          "automated": [
+            {
+              "action": "ran project-maintenance checklist, stale-memory query, and manual hygiene survey",
+              "detail": "No stale memory, temp files, TODO/FIXME/XXX markers, empty directory husks, unpushed commits, local-settings tracking, missing CI/aislop configuration, or multi-remote drift found.",
+              "kind": "maintenance_checklist"
+            },
+            {
+              "action": "verified repository gates and checkout line-ending rules",
+              "detail": "python -m unittest discover -s ci, python -m pytest search/test_session_search.py search/test_opencode_search.py, ruff check ., aislop ci . (57/100 against floor 20, 0 errors), and git ls-files --eol on *.sh and *.bat passed.",
+              "kind": "verification"
+            }
+          ],
+          "head": "2b69147aa051744ac3a584ecaeff2d057622bc4c",
+          "rejected": [
+            {
+              "action": "did not add init.ps1, init.bat, or init.sh",
+              "detail": "The three-file post-clean recovery scaffold and its documentation would add a new operational mechanism without a demonstrated recovery failure.",
+              "kind": "clean_init_scripts_missing",
+              "reason": "Kept this maintenance PR small and reversible; no unrequested operational scripts were added."
+            },
+            {
+              "action": "did not commit gitignored .claude/AISLOP.md or .claude/settings.json",
+              "detail": ".claude/ is ignored in .gitignore and .claude/AISLOP.md is generated local state; scaffolding a new .claude/settings.json on-save hook is low-confidence and unrequested.",
+              "kind": "clean_init_aislop_docs_missing",
+              "reason": "No tracked change was appropriate in this PR worktree."
+            },
+            {
+              "action": "did not prune remote branches",
+              "detail": "origin/feat/cli-not-mcp, origin/pr-crew/direct-issue-25528-a9685fad, and origin/ci/merge-train-trigger are historical PR branches whose changes landed via squash-merge commits 5147c5a, 3402328, and 60c4351.",
+              "kind": "unmerged_branch",
+              "reason": "Outside the isolated worktree approval boundary; no remote destructive branch action was taken."
+            },
+            {
+              "action": "preserved pr-crew job harness files in the working tree",
+              "detail": ".llm-harness/ and .markdownlintignore are job infrastructure created by the harness and are not staged or deleted.",
+              "kind": "hygiene_survey",
+              "reason": "Job harness files are outside repository maintenance scope."
+            }
+          ],
+          "timestamp": "2026-11-11T00:11:00Z",
+          "user_authorized": [
+            {
+              "action": "converted CLAUDE.md to a bare @AGENTS.md pointer",
+              "detail": "Removed the extra '# agent-walker' heading from CLAUDE.md so it satisfies the strict single-line @AGENTS.md pointer convention.",
+              "kind": "agents_pointer_divergent"
+            },
+            {
+              "action": "made the maintenance breadcrumb durable and reviewable",
+              "detail": "Replaced the .maintenance.json ignore rule in .gitignore with an explicit !.maintenance.json negation and tracked this run's action log.",
+              "kind": "clean_init_maintenance_json_ignored"
+            },
+            {
+              "action": "standardized shell and batch script checkout line endings",
+              "detail": "Updated .gitattributes to enforce *.sh text eol=lf and *.bat text eol=crlf across all tracked shell and batch scripts.",
+              "kind": "clean_init_gitattributes_missing"
+            },
+            {
+              "action": "aligned AGENTS.md, SPEC.md, COVERAGE-PLAN.md, and LINTER-SETUP.md with current code and CI",
+              "detail": "Updated AGENTS.md and SPEC.md installer descriptions for agent-walker-search.py + launcher and Git Bash shim; updated AGENTS.md CI section for .aislop/ selection ignore and merge-train trigger; updated COVERAGE-PLAN.md for the CI --baseline flag; updated LINTER-SETUP.md for .aislop/fork-commit and aislop hook install claude --project.",
+              "kind": "docs_content_drift"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "version": 1
+}
