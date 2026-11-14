@@ -5,7 +5,7 @@ description: Use when the user refers to an earlier conversation, asks what was 
 
 # Session search
 
-Use `agent-walker-search` to recall historical Claude Code, Codex, and OpenCode sessions. Always request `--json` when another agent will consume the result.
+Use `agent-walker-search` to recall historical Claude Code, Codex, Qwen Code, and OpenCode sessions. Always request `--json` when another agent will consume the result.
 
 Search all providers for a decision:
 
@@ -23,6 +23,8 @@ Use `--regex` for an RE2 pattern, `--case-sensitive` for exact case, `--role use
 
 The JSON result contains `hits`, `summary`, and `note`. Each hit retains its provider and source provenance. Per-provider availability and errors live under `summary.providers`; inspect them before treating an empty result as evidence that a conversation did not happen.
 
-OpenCode supports literal substring search. For regex queries, Claude Code and Codex continue normally while OpenCode is reported unavailable. Use `AGENT_WALKER_OPENCODE_DB` or `--opencode-db` to override OpenCode database discovery.
+Select `--providers qwen` for Qwen Code prose under `~/.qwen/projects/*/chats/*.jsonl`; reasoning, tool payloads and attachments are excluded even with tool inclusion.
+
+OpenCode supports literal substring search. For regex queries, Claude Code, Codex and Qwen continue normally while OpenCode is reported unavailable. Use `AGENT_WALKER_OPENCODE_DB` or `--opencode-db` to override OpenCode database discovery.
 
 This command is for historical recall only. Do not use it for statusline costs, events, progress beacons, or active-session state.

@@ -149,6 +149,28 @@ pub fn user_content_is_tool_result(content: Option<&Value>) -> bool {
         .any(|block| block.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
 }
 
+/// Qwen records carry prose in untagged parts; model turns map to assistant.
+pub(crate) fn extract_qwen(entry: &serde_json::Value) -> Option<(&'static str, String)> {
+    let message = entry.get("message")?;
+    let role = match (entry.get("type")?.as_str()?, message.get("role")?.as_str()?) {
+        ("user", "user") => "user",
+        ("assistant", "model") => "assistant",
+        _ => return None,
+    };
+    let parts = message.get("parts")?.as_array()?;
+    let text = parts
+        .iter()
+        .filter(|part| part.get("thought").and_then(serde_json::Value::as_bool) != Some(true))
+        .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        None
+    } else {
+        Some((role, text))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

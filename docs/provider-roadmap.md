@@ -28,6 +28,13 @@ the main database file.
 
 ## Phases
 
+Qwen Code historical prose search is also available through native
+`--transcript-format qwen-code` and CLI `--providers qwen`. It discovers
+`~/.qwen/projects/<slug>/chats/*.jsonl`, normalizes `message.parts` text and
+assistant `role: model`, and excludes reasoning and tool payloads. The default
+CLI selection includes Claude Code, Codex, Qwen Code and OpenCode. See `SPEC.md`
+for the bounded Qwen contract.
+
 ### 1. Claude Code and OpenCode
 
 Claude remains the native baseline. The `agent-walker-search` CLI merges native

@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent
 CORPUS_SEARCH = ROOT / "corpus" / "search"
 CORPUS_SEARCH_MULTI_ROOT = ROOT / "corpus" / "search_multi_root"
 CORPUS_SEARCH_CODEX = ROOT / "corpus" / "search_codex"
+CORPUS_SEARCH_QWEN = ROOT / "corpus" / "search_qwen"
 CORPUS_SEARCH_ARCHIVE = ROOT / "corpus" / "search_archive"
 OUTPUT_NEWLINE = "\n"
 
@@ -3146,5 +3147,89 @@ def main() -> None:
     print(f"Wrote codex rollout fixtures under {CORPUS_SEARCH_CODEX}")
 
 
+def generate_qwen(
+    corpus: Path = CORPUS_SEARCH_QWEN, *, derived_only: bool = False
+) -> None:
+    """Synthetic Qwen recorder shapes, including non-prose and damaged records."""
+
+    def record(kind: str, role: str, parts: object, age: int = 3600) -> dict:
+        return {
+            "uuid": f"qwen-{kind}-{age}",
+            "parentUuid": None,
+            "sessionId": "qwen-session",
+            "cwd": "/work/project",
+            "timestamp": iso(NOW_UNIX - age),
+            "type": kind,
+            "message": {"role": role, "parts": parts},
+        }
+
+    lines = [
+        record("user", "user", [{"text": "qwen-needle user"}]),
+        "{malformed",
+        record(
+            "assistant",
+            "model",
+            [
+                {"text": "excluded-needle reasoning", "thought": True},
+                {"text": "qwen-needle assistant"},
+                {"functionCall": {"name": "excluded-needle"}},
+            ],
+            3540,
+        ),
+        record("tool_result", "user", [{"text": "excluded-needle tool"}]),
+        record("system", "user", [{"text": "excluded-needle system"}]),
+        record("assistant", "assistant", [{"text": "excluded-needle wrong role"}]),
+        record("user", "model", [{"text": "excluded-needle wrong type"}]),
+        record("user", "user", "excluded-needle wrong parts"),
+        record("user", "user", [None, 3, {}, {"text": 7}, {"text": ""}]),
+        record(
+            "assistant", "model", [None, {"text": ""}, {"text": "Unicode café"}], 3500
+        ),
+        record("user", "user", [{"text": ""}, {"text": ""}], 3400),
+        {"type": "user"},
+        record("user", "user", None),
+        record("assistant", "model", [{"text": "excluded-needle", "thought": True}]),
+        [],
+        {"type": "user", "message": {"parts": []}},
+        {"type": 7, "message": {"role": "user", "parts": []}},
+        {"type": "user", "message": {"role": "user", "parts": [{"text": "undated"}]}},
+        {
+            "type": "user",
+            "timestamp": "invalid",
+            "message": {"role": "user", "parts": [{"text": "undated"}]},
+        },
+    ]
+    if not derived_only:
+        write_jsonl(corpus / "-work-project/chats/qwen-session.jsonl", lines)
+        write_jsonl(
+            corpus / "-work-other/chats/other.jsonl",
+            [record("assistant", "model", [{"text": "other-project"}], 7200)],
+        )
+    for name in ("meta.json", "qwen-session.runtime.json", "decoy.jsonl"):
+        write_jsonl(corpus / "-work-project" / name, [lines[0]])
+    write_jsonl(corpus / "-work-project/chats/qwen-session.runtime.json", [lines[0]])
+    expected_hits = [
+        hit(
+            session_id="qwen-session",
+            cwd_slug="-work-project",
+            line_number=line,
+            timestamp=iso(NOW_UNIX - age),
+            role=role,
+            snippet=text,
+            match_offsets=[[0, 11]],
+        )
+        for line, age, role, text in [
+            (3, 3540, "assistant", "qwen-needle assistant"),
+            (1, 3600, "user", "qwen-needle user"),
+        ]
+    ]
+    (corpus / "expected.json").write_text(
+        json.dumps({"now_unix": NOW_UNIX, "hits": expected_hits}, indent=2) + "\n",
+        encoding="utf-8",
+        newline=OUTPUT_NEWLINE,
+    )
+
+
 if __name__ == "__main__":
     main()
+    generate_qwen()

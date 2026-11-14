@@ -30,7 +30,7 @@ namespace walker {
 
 namespace sj = simdjson;
 
-enum class TranscriptFormat : uint8_t { ClaudeCode, Codex, ClaudeArchive };
+enum class TranscriptFormat : uint8_t { ClaudeCode, Codex, QwenCode, ClaudeArchive };
 
 struct TranscriptRoot {
   fs::path path;
@@ -113,6 +113,8 @@ inline std::vector<TranscriptRoot> read_tagged_extra_roots_from_config() {
       format = TranscriptFormat::ClaudeCode;
     else if (format_view == "codex")
       format = TranscriptFormat::Codex;
+    else if (format_view == "qwen-code")
+      format = TranscriptFormat::QwenCode;
     else if (format_view == "claude-archive")
       format = TranscriptFormat::ClaudeArchive;
     else
@@ -176,6 +178,12 @@ archive_roots_in_effective_order(bool primary_explicit,
   return expanded;
 }
 
+inline fs::path default_qwen_root() {
+  if (auto home = home_directory())
+    return fs::path(*home) / ".qwen" / "projects";
+  return fs::path(".qwen/projects");
+}
+
 inline fs::path default_codex_root() {
   if (auto codex_home = read_environment_variable("CODEX_HOME");
       codex_home && !codex_home->empty())
@@ -196,8 +204,10 @@ resolve_search_roots(const std::optional<fs::path> &primary,
   std::vector<TranscriptRoot> all;
   all.push_back({primary.value_or(default_projects_root()),
                  TranscriptFormat::ClaudeCode, false});
-  if (!primary_explicit)
+  if (!primary_explicit) {
     all.push_back({default_codex_root(), TranscriptFormat::Codex, false});
+    all.push_back({default_qwen_root(), TranscriptFormat::QwenCode, false});
+  }
   for (const auto &path : cli_extras)
     all.push_back({path, TranscriptFormat::ClaudeCode, false});
   for (auto &root : config.tagged) {
@@ -225,7 +235,7 @@ resolve_search_roots(const std::optional<fs::path> &primary,
     fs::path canonical = fs::canonical(root.path, ec);
     if (ec)
       canonical = root.path.lexically_normal();
-    std::string key(1, root.format == TranscriptFormat::Codex ? 'X' : 'C');
+    std::string key(1, static_cast<char>(root.format));
     key.push_back('\0');
     key.append(canonical.string());
     if (seen.insert(key).second)

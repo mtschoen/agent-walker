@@ -110,9 +110,9 @@ Full contract: SPEC.md in the source tree.
 
 ## Roots
 
-Every root carries a transcript format tag: `claude-code`, `codex`, or
+Every root carries a transcript format tag: `claude-code`, `codex`, `qwen-code`, or
 `claude-archive`. Cost, events, and beacon modes accept `claude-code` and
-`claude-archive` roots. Search accepts all three and selects discovery and
+`claude-archive` roots. Search accepts all four and selects discovery and
 parsing from the tag.
 
 An archive root at `<path>` is not walked directly. It contributes one
@@ -152,7 +152,10 @@ added with path `$CODEX_HOME/sessions` when `CODEX_HOME` is non-empty, otherwise
 `--projects-root` preserves the historical single-primary behavior and tags
 that path `claude-code`. CLI extra roots are also `claude-code`; use a tagged
 config object for an additional Codex root. The implicit Codex root is inserted
-directly after the primary root; archive roots still come last.
+directly after the primary root, followed by the implicit `qwen-code` root
+`~/.qwen/projects`. The Qwen default follows the same home precedence and relative
+fallback (`.qwen/projects`). An explicit primary suppresses both implicit search
+roots. Tagged config extras can still add either format; archive roots come last.
 
 ### Home directory
 
@@ -188,8 +191,8 @@ path (`~/.claude/walker-roots.json`) resolves identically across subcommands:
 Single key `extra_roots`: array of absolute path strings or tagged root
 objects. A string is backward-compatible shorthand for
 `{"path":"...","format":"claude-code"}`. Object `format` is exactly
-`claude-code`, `codex`, or `claude-archive`; malformed objects and unknown
-formats are skipped. Non-search modes ignore `codex` roots but DO honor
+`claude-code`, `codex`, `qwen-code`, or `claude-archive`; malformed objects and unknown
+formats are skipped. Non-search modes ignore `codex` and `qwen-code` roots but honor
 `claude-archive` roots.
 
 ### Resolution
@@ -568,7 +571,7 @@ pattern is an error.
 | `--case-sensitive` | false | Default is case-insensitive (the usual recall case). |
 | `--role <user\|assistant\|both>` | both | Restrict by message role. |
 | `--since <t>` / `--until <t>` | none / now | RFC3339 timestamp or relative (`7d`, `12h`). |
-| `--cwd <cwd>` | any | Restrict to one Claude project slug or exact Codex `session_meta.payload.cwd`. |
+| `--cwd <cwd>` | any | Restrict to one Claude/Qwen project slug or exact Codex `session_meta.payload.cwd`. |
 | `--context <N>` | 1 | Turns of context before AND after each hit (`0` = hit only). |
 | `--limit <N>` | 50 | Soft cap; overflow sets `truncated` and emits a stderr narrowing hint. |
 | `--count-only` | false | Emit only the summary record — a cheap pre-flight to size a query. |
@@ -577,7 +580,7 @@ pattern is an error.
 | `--format <pretty\|jsonl>` | pretty | `jsonl` is agent-consumable (one record per line). |
 | `--snippet-chars <N>` | 240 | Max snippet preview chars per hit. |
 | `--archive-root <path>` | none | Compressed archive root; repeatable. Adds a `claude-archive` root. |
-| `--transcript-format <claude-code\|codex>` | both | Restrict roots before discovery, matching, counts, and limits. |
+| `--transcript-format <claude-code\|codex\|qwen-code>` | all | Restrict roots before discovery, matching, counts, and limits. |
 
 **Discovery.** For `claude-code` roots, search walks parent transcripts
 (`<root>/<slug>/<sid>.jsonl`) AND subagent transcripts
@@ -598,6 +601,12 @@ no subagent layout. The first record must be `type: "session_meta"`. Its
 its string `payload.cwd` is the result `cwd_slug` and the exact value matched
 by `--cwd`. Files without valid metadata or without the `rollout-*.jsonl` name
 are skipped.
+
+For `qwen-code` roots, search walks only direct files at
+`<root>/<slug>/chats/<session>.jsonl`. The filename stem supplies `session_id`,
+the project directory supplies `cwd_slug`, and the configured projects root
+supplies `host_root`. Metadata, runtime sidecars and JSONL files outside `chats`
+are not transcripts. Slug filtering and per-file mtime pruning apply.
 
 Filters apply cheapest-first per `## Filters`: file mtime, slug, role,
 tool-block exclusion, time window, then the pattern match.
@@ -626,6 +635,18 @@ their role and text match. These envelopes do not provide a shared message
 identity, so text equality alone cannot distinguish a mirror from a repeated
 prompt. Counts and context are record-based; no cross-envelope text deduplication
 is performed. Only the known `item_completed` mirror envelope is excluded.
+
+For Qwen, top-level `type: user` with `message.role: user` maps to user;
+`type: assistant` with `message.role: model` maps to assistant. String `text`
+values in `message.parts` are newline-joined in order, without requiring a
+Claude-style `type: text` tag. Parts with `thought: true` are excluded.
+Malformed records and wrong-typed parts are skipped; empty strings contribute
+separators, so two empty parts yield a searchable newline while zero parts or
+one empty part yield no turn. Physical line numbers and top-level timestamps
+are preserved. Search is record-based without branch replay or text deduplication.
+System and `tool_result` records, function calls/responses, attachments and
+reasoning are excluded even with `--include-tool-blocks` or `--include-queue-ops`.
+Qwen contributes only historical prose, never cost, events or beacons.
 
 **Queue operations.** When you type into the prompt while the agent is busy,
 Claude Code queues the input as a `type: "queue-operation"` entry with no
@@ -714,9 +735,9 @@ search, no mutation.
 
 `search/session_search.py` is a stdlib-only Python 3.10+ CLI exposing
 provider-neutral historical recall. The installed `agent-walker-search` command
-searches Claude Code, Codex, and OpenCode by default, normalizes each hit with a
+searches Claude Code, Codex, Qwen Code, and OpenCode by default, normalizes each hit with a
 `provider` field, and sorts the merged result newest-first. Callers scope it
-with `--providers` followed by one or more of `claude`, `codex`, or `opencode`.
+with `--providers` followed by one or more of `claude`, `codex`, `qwen`, or `opencode`.
 
 This aggregation boundary is search-only. Cost, events, beacons, active-session
 tracking, and every native bare-flag invocation remain Claude-specific.
@@ -730,6 +751,8 @@ tracking, and every native bare-flag invocation remain Claude-specific.
 - **Codex provider:** runs the same native search with
   `--transcript-format codex`, so its pre-discovery selection happens before
   per-provider limits and counts.
+- **Qwen provider:** runs native search with `--transcript-format qwen-code`,
+  using the Qwen discovery and prose-only contract above.
 - **OpenCode provider:** opens `~/.local/share/opencode/opencode.db` read-only,
   validates legacy `session` / `message` / `part` and V2
   `session_v2` / `session_message` schemas, searches prose and optional tool

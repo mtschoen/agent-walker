@@ -140,9 +140,10 @@ fn parse_args(raw: &[String]) -> Result<SearchArgs, String> {
                 transcript_format = match value.as_str() {
                     "claude-code" => Some(TranscriptFormat::ClaudeCode),
                     "codex" => Some(TranscriptFormat::Codex),
+                    "qwen-code" => Some(TranscriptFormat::QwenCode),
                     other => {
                         return Err(format!(
-                        "--transcript-format: invalid value {other}; expected claude-code|codex"
+                        "--transcript-format: invalid value {other}; expected claude-code|codex|qwen-code"
                     ))
                     }
                 };
@@ -301,6 +302,26 @@ fn scan_file(
             Ok(e) => e,
             Err(_) => continue,
         };
+        if transcript_format == TranscriptFormat::QwenCode {
+            let Some((role, text)) = crate::content::extract_qwen(&entry) else {
+                continue;
+            };
+            let timestamp_str = entry
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            out.push(ScanMessage {
+                line_number: (idx + 1) as u32,
+                timestamp: parse_iso8601(&timestamp_str),
+                timestamp_str,
+                role: role.to_string(),
+                text_default: text.clone(),
+                text_with_tools: text,
+                is_only_tool_blocks: false,
+            });
+            continue;
+        }
         if transcript_format == TranscriptFormat::Codex {
             let Some(payload) = entry.get("payload") else {
                 continue;
@@ -449,6 +470,10 @@ fn discover_files(
     let mut files: Vec<DiscoveredFile> = Vec::new();
     let mut claimed: HashSet<crate::transcript::SessionKey> = HashSet::new();
     for root in roots {
+        if root.format == TranscriptFormat::QwenCode {
+            discover_qwen_files(root, since, cwd_slug, &mut files);
+            continue;
+        }
         if root.format == TranscriptFormat::Codex {
             discover_codex_files(root, since, cwd_slug, &mut files);
             continue;
@@ -519,11 +544,7 @@ fn discover_files(
                         if mtime_pruned(&sub, since) {
                             continue;
                         }
-                        let key = (
-                            slug.clone(),
-                            sid.clone(),
-                            Some(agent_id.to_string()),
-                        );
+                        let key = (slug.clone(), sid.clone(), Some(agent_id.to_string()));
                         if !claimed.insert(key) {
                             continue;
                         }
@@ -547,6 +568,48 @@ fn discover_files(
         }
     }
     files
+}
+
+fn discover_qwen_files(
+    root: &TranscriptRoot,
+    since: Option<f64>,
+    cwd: Option<&str>,
+    files: &mut Vec<DiscoveredFile>,
+) {
+    for project in codex_directory_entries(&root.path) {
+        if !project
+            .file_type()
+            .map(|kind| kind.is_dir())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let slug = project.file_name().to_string_lossy().into_owned();
+        if cwd.is_some_and(|wanted| wanted != slug) {
+            continue;
+        }
+        for entry in codex_directory_entries(&project.path().join("chats")) {
+            if !entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+                || mtime_pruned(&entry, since)
+            {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(session_id) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            files.push(DiscoveredFile {
+                path: entry.path(),
+                slug: slug.clone(),
+                session_id: session_id.to_string(),
+                host_root: root.path.display().to_string(),
+                format: TranscriptFormat::QwenCode,
+            });
+        }
+    }
 }
 
 fn discover_codex_files(
@@ -985,15 +1048,31 @@ fn summary_json(summary: &SearchSummary) -> Value {
     })
 }
 
+fn json_line(value: &Value) -> String {
+    let json = value.to_string();
+    let mut ascii = String::with_capacity(json.len());
+    for character in json.chars() {
+        if character.is_ascii() {
+            ascii.push(character);
+            continue;
+        }
+        let mut units = [0; 2];
+        for unit in character.encode_utf16(&mut units) {
+            let _ = std::fmt::Write::write_fmt(&mut ascii, format_args!("\\u{unit:04x}"));
+        }
+    }
+    ascii
+}
+
 fn write_jsonl(hits: &[Hit], summary: &Value, suppress_hits: bool) {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     if !suppress_hits {
         for h in hits {
-            let _ = writeln!(out, "{}", hit_to_json(h));
+            let _ = writeln!(out, "{}", json_line(&hit_to_json(h)));
         }
     }
-    let _ = writeln!(out, "{}", summary);
+    let _ = writeln!(out, "{}", json_line(summary));
 }
 
 fn write_pretty(hits: &[Hit], summary: &SearchSummary, suppress_hits: bool) {
@@ -1552,7 +1631,19 @@ mod tests {
             "/path/to/archive".to_string(),
         ])
         .unwrap();
-        assert_eq!(parsed.archive_roots, vec![PathBuf::from("/path/to/archive")]);
+        assert_eq!(
+            parsed.archive_roots,
+            vec![PathBuf::from("/path/to/archive")]
+        );
         assert!(parse_args(&["needle".to_string(), "--archive-root".to_string()]).is_err());
+    }
+
+    #[test]
+    fn jsonl_serialization_escapes_non_ascii_for_windows_stdout() {
+        let record = json!({"text": "ASCII café 😀", "count": 1});
+        assert_eq!(
+            json_line(&record),
+            r#"{"text":"ASCII caf\u00e9 \ud83d\ude00","count":1}"#
+        );
     }
 }

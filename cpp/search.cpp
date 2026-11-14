@@ -240,10 +240,58 @@ struct LiteralPrefilter {
   }
 };
 
-// `extract_with_tools` controls whether we materialize text_with_tools.
-// When the caller asks for the default (no tool blocks), context turns
-// also use text_default — so text_with_tools is never read and we skip
-// the extra content-array traversal it would cost.
+// Qwen prose excludes reasoning and tool payloads regardless of tool flags.
+static std::optional<ScanMessage> parseQwenMessage(simdjson::dom::element doc,
+                                                 uint32_t line_number) {
+  std::string_view kind, role;
+  simdjson::dom::object message;
+  if (doc["type"].get_string().get(kind) != simdjson::SUCCESS ||
+      doc["message"].get_object().get(message) != simdjson::SUCCESS ||
+      message["role"].get_string().get(role) != simdjson::SUCCESS)
+    return std::nullopt;
+  ScanMessage result;
+  if (kind == "user" && role == "user")
+    result.role = "user";
+  else if (kind == "assistant" && role == "model")
+    result.role = "assistant";
+  else
+    return std::nullopt;
+  simdjson::dom::array parts;
+  if (message["parts"].get_array().get(parts) != simdjson::SUCCESS)
+    return std::nullopt;
+  bool accepted = false;
+  for (auto part : parts) {
+    simdjson::dom::object object;
+    if (part.get_object().get(object) != simdjson::SUCCESS)
+      continue;
+    bool thought = false;
+    if (object["thought"].get_bool().get(thought) == simdjson::SUCCESS && thought)
+      continue;
+    std::string_view text;
+    if (object["text"].get_string().get(text) != simdjson::SUCCESS)
+      continue;
+    if (accepted)
+      result.text_default.push_back('\n');
+    result.text_default.append(text);
+    accepted = true;
+  }
+  if (result.text_default.empty())
+    return std::nullopt;
+  result.text_with_tools = result.text_default;
+  result.line_number = line_number;
+  std::string_view timestamp;
+  if (doc["timestamp"].get_string().get(timestamp) == simdjson::SUCCESS) {
+    result.timestamp_str = std::string(timestamp);
+    if (auto parsed = parse_iso8601(result.timestamp_str)) {
+      result.timestamp = *parsed;
+      result.has_timestamp = true;
+    }
+  }
+  return result;
+}
+
+// `extract_with_tools` controls whether we materialize Claude text_with_tools.
+// Default context uses text_default, avoiding the extra content-array walk.
 static std::vector<ScanMessage> scanFile(const fs::path &path,
                                          TranscriptFormat transcript_format,
                                          bool extract_with_tools,
@@ -294,6 +342,12 @@ static std::vector<ScanMessage> scanFile(const fs::path &path,
     simdjson::dom::element doc;
     if (parser.parse(view).get(doc) != simdjson::SUCCESS)
       continue;
+    if (transcript_format == TranscriptFormat::QwenCode) {
+      auto message = parseQwenMessage(doc, idx);
+      if (message)
+        out.push_back(std::move(*message));
+      continue;
+    }
     if (transcript_format == TranscriptFormat::Codex) {
       std::string_view doc_type;
       if (doc["type"].get_string().get(doc_type) != simdjson::SUCCESS)
@@ -472,6 +526,37 @@ static bool isNumericDateComponent(const fs::path &path,
 // other mode (the old local mtimeAtOrAfter used fractional seconds while
 // common.hpp truncates - a latent cross-mode divergence, now gone).
 static std::vector<DiscoveredFile>
+discoverQwenFiles(const TranscriptRoot &root, std::optional<double> since,
+                  const std::string *cwd_filter) {
+  std::vector<DiscoveredFile> out;
+  std::error_code project_error;
+  for (const auto &project : fs::directory_iterator(root.path, project_error)) {
+    std::error_code type_error;
+    if (!project.is_directory(type_error))
+      continue;
+    std::string slug = project.path().filename().string();
+    if (cwd_filter && slug != *cwd_filter)
+      continue;
+    std::error_code chat_error;
+    for (const auto &chat : fs::directory_iterator(project.path() / "chats", chat_error)) {
+      std::error_code file_error;
+      if (!chat.is_regular_file(file_error) || chat.path().extension() != ".jsonl")
+        continue;
+      if (since && walker::entry_mtime_before(chat, *since))
+        continue;
+      DiscoveredFile file;
+      file.path = chat.path();
+      file.slug = slug;
+      file.session_id = chat.path().stem().string();
+      file.host_root = root.path.string();
+      file.format = TranscriptFormat::QwenCode;
+      out.push_back(std::move(file));
+    }
+  }
+  return out;
+}
+
+static std::vector<DiscoveredFile>
 discoverCodexFiles(const TranscriptRoot &root, std::optional<double> since,
                    const std::string *cwd_filter) {
   std::vector<DiscoveredFile> out;
@@ -558,6 +643,8 @@ discoverFiles(const TranscriptRoot &root, std::optional<double> since,
               std::unordered_set<std::string> &claimed) {
   if (root.format == TranscriptFormat::Codex)
     return discoverCodexFiles(root, since, cwd_slug);
+  if (root.format == TranscriptFormat::QwenCode)
+    return discoverQwenFiles(root, since, cwd_slug);
 
   std::vector<DiscoveredFile> out;
   walker::for_each_transcript(
@@ -830,10 +917,12 @@ static Args parseArgs(const std::vector<std::string> &raw) {
         args.transcript_format = TranscriptFormat::ClaudeCode;
       else if (raw[i] == "codex")
         args.transcript_format = TranscriptFormat::Codex;
+      else if (raw[i] == "qwen-code")
+        args.transcript_format = TranscriptFormat::QwenCode;
       else
         throw std::runtime_error(
             "--transcript-format: invalid value " + raw[i] +
-            "; expected claude-code|codex");
+            "; expected claude-code|codex|qwen-code");
     } else if (s == "--projects-root") {
       if (++i >= raw.size())
         throw std::runtime_error("--projects-root needs a value");

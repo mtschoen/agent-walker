@@ -22,6 +22,7 @@ const PATH_SEP = main.PATH_SEP;
 pub const TranscriptFormat = enum {
     claude_code,
     codex,
+    qwen_code,
     /// A directory of per-hostname claude-code layout trees written by
     /// replica. Never walked directly; expanded by archive.expandArchiveRoot.
     claude_archive,
@@ -125,6 +126,8 @@ pub fn readTaggedExtraRootsFromConfig(alloc: Allocator) ![]TranscriptRoot {
                     .claude_code
                 else if (std.mem.eql(u8, format_string, "codex"))
                     .codex
+                else if (std.mem.eql(u8, format_string, "qwen-code"))
+                    .qwen_code
                 else if (std.mem.eql(u8, format_string, "claude-archive"))
                     .claude_archive
                 else
@@ -138,6 +141,14 @@ pub fn readTaggedExtraRootsFromConfig(alloc: Allocator) ![]TranscriptRoot {
         }
     }
     return out.toOwnedSlice(alloc);
+}
+
+pub fn defaultQwenRoot(alloc: Allocator) ![]const u8 {
+    if (main.homeDir(alloc)) |home| {
+        defer alloc.free(home);
+        return std.fmt.allocPrint(alloc, "{s}{c}.qwen{c}projects", .{ home, PATH_SEP, PATH_SEP });
+    }
+    return alloc.dupe(u8, ".qwen/projects");
 }
 
 pub fn defaultCodexRoot(alloc: Allocator) ![]const u8 {
@@ -176,7 +187,7 @@ pub fn configRootsByFormat(alloc: Allocator, read_config: bool) !ConfigRoots {
         switch (root.format) {
             .claude_code => try claude_code.append(alloc, root.path),
             .claude_archive => try archives.append(alloc, root.path),
-            .codex => {},
+            .codex, .qwen_code => {},
         }
     }
     return .{
@@ -221,7 +232,7 @@ pub fn archiveRootsInEffectiveOrder(
 }
 
 /// Resolve search roots with transcript format tags. An implicit primary adds
-/// both local Claude Code and Codex defaults. CLI extras remain Claude Code.
+/// local Claude Code, Codex and Qwen defaults. CLI extras remain Claude Code.
 pub fn resolveSearchRoots(
     alloc: Allocator,
     primary: ?[]const u8,
@@ -251,6 +262,10 @@ pub fn resolveSearchRoots(
                 .format = .codex,
                 .from_archive = false,
             },
+            .report_missing = false,
+        });
+        try combined.append(alloc, .{
+            .root = .{ .path = try defaultQwenRoot(alloc), .format = .qwen_code },
             .report_missing = false,
         });
     }
@@ -293,6 +308,7 @@ pub fn resolveSearchRoots(
         const format_prefix = switch (entry.root.format) {
             .claude_code => "claude-code:",
             .codex => "codex:",
+            .qwen_code => "qwen-code:",
             .claude_archive => "claude-archive:",
         };
         const key = try std.fmt.allocPrint(alloc, "{s}{s}", .{ format_prefix, canonical });

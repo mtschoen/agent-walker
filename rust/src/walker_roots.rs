@@ -19,6 +19,7 @@ use std::path::PathBuf;
 pub(crate) enum TranscriptFormat {
     ClaudeCode,
     Codex,
+    QwenCode,
     /// A directory of per-hostname claude-code layout trees written by
     /// replica. Never walked directly; expanded by `archive::expand_archive_root`.
     ClaudeArchive,
@@ -127,6 +128,7 @@ pub(crate) fn read_tagged_extra_roots_from_config() -> Vec<TranscriptRoot> {
             let format = match tagged.get("format").and_then(Value::as_str) {
                 Some("claude-code") => TranscriptFormat::ClaudeCode,
                 Some("codex") => TranscriptFormat::Codex,
+                Some("qwen-code") => TranscriptFormat::QwenCode,
                 Some("claude-archive") => TranscriptFormat::ClaudeArchive,
                 _ => continue,
             };
@@ -140,6 +142,14 @@ pub(crate) fn read_tagged_extra_roots_from_config() -> Vec<TranscriptRoot> {
         }
     }
     extras
+}
+
+pub(crate) fn default_qwen_root() -> PathBuf {
+    home_directory()
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".qwen")
+        .join("projects")
 }
 
 pub(crate) fn default_codex_root() -> PathBuf {
@@ -169,7 +179,7 @@ fn config_roots_by_format(read_config: bool) -> (Vec<PathBuf>, Vec<PathBuf>, Vec
         match root.format {
             TranscriptFormat::ClaudeCode => claude_code.push(root.path.clone()),
             TranscriptFormat::ClaudeArchive => archives.push(root.path.clone()),
-            TranscriptFormat::Codex => {}
+            TranscriptFormat::Codex | TranscriptFormat::QwenCode => {}
         }
         tagged.push(root);
     }
@@ -275,6 +285,11 @@ pub(crate) fn resolve_search_roots(
         combined.push(TranscriptRoot {
             path: default_codex_root(),
             format: TranscriptFormat::Codex,
+            from_archive: false,
+        });
+        combined.push(TranscriptRoot {
+            path: default_qwen_root(),
+            format: TranscriptFormat::QwenCode,
             from_archive: false,
         });
     }
@@ -481,6 +496,7 @@ mod tests {
     fn codex_default_and_non_directory_extra_paths() {
         with_home_env(None, None, || {
             assert_eq!(default_codex_root(), PathBuf::from(".codex/sessions"));
+            assert_eq!(default_qwen_root(), PathBuf::from(".qwen/projects"));
         });
         let tmp = tempdir_path("walker-search-roots");
         let primary = tmp.join("primary");
@@ -542,10 +558,22 @@ mod tests {
         assert_eq!(
             roots,
             vec![
-                ResolvedRoot { path: primary, from_archive: false },
-                ResolvedRoot { path: extra, from_archive: false },
-                ResolvedRoot { path: archive.join("chonkers"), from_archive: true },
-                ResolvedRoot { path: archive.join("llamabox"), from_archive: true },
+                ResolvedRoot {
+                    path: primary,
+                    from_archive: false
+                },
+                ResolvedRoot {
+                    path: extra,
+                    from_archive: false
+                },
+                ResolvedRoot {
+                    path: archive.join("chonkers"),
+                    from_archive: true
+                },
+                ResolvedRoot {
+                    path: archive.join("llamabox"),
+                    from_archive: true
+                },
             ]
         );
         let _ = fs::remove_dir_all(&temporary);
@@ -556,29 +584,29 @@ mod tests {
         let home = tempdir_path("walker-roots-implicit");
         fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
         fs::create_dir_all(home.join("claude-archive").join("chonkers")).unwrap();
-        with_home_env(Some(home.to_str().unwrap()), Some(home.to_str().unwrap()), || {
-            let implicit = resolve_roots(None, &[], &[], false);
-            assert!(
-                implicit.contains(&ResolvedRoot {
-                    path: home.join("claude-archive").join("chonkers"),
-                    from_archive: true,
-                }),
-                "implicit archive host missing from {implicit:?}"
-            );
-            let explicit = resolve_roots(
-                Some(home.join(".claude").join("projects")),
-                &[],
-                &[],
-                false,
-            );
-            assert_eq!(
-                explicit,
-                vec![ResolvedRoot {
-                    path: home.join(".claude").join("projects"),
-                    from_archive: false,
-                }]
-            );
-        });
+        with_home_env(
+            Some(home.to_str().unwrap()),
+            Some(home.to_str().unwrap()),
+            || {
+                let implicit = resolve_roots(None, &[], &[], false);
+                assert!(
+                    implicit.contains(&ResolvedRoot {
+                        path: home.join("claude-archive").join("chonkers"),
+                        from_archive: true,
+                    }),
+                    "implicit archive host missing from {implicit:?}"
+                );
+                let explicit =
+                    resolve_roots(Some(home.join(".claude").join("projects")), &[], &[], false);
+                assert_eq!(
+                    explicit,
+                    vec![ResolvedRoot {
+                        path: home.join(".claude").join("projects"),
+                        from_archive: false,
+                    }]
+                );
+            },
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -596,7 +624,10 @@ mod tests {
         );
         assert_eq!(
             roots,
-            vec![ResolvedRoot { path: primary, from_archive: false }]
+            vec![ResolvedRoot {
+                path: primary,
+                from_archive: false
+            }]
         );
         let _ = fs::remove_dir_all(&temporary);
     }

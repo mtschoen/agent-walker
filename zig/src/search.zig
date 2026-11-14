@@ -121,8 +121,10 @@ fn parseArgs(alloc: Allocator, raw: [][]const u8) !SearchArgs {
                 transcript_format = .claude_code;
             } else if (std.mem.eql(u8, value, "codex")) {
                 transcript_format = .codex;
+            } else if (std.mem.eql(u8, value, "qwen-code")) {
+                transcript_format = .qwen_code;
             } else {
-                writeStderrFmt(alloc, "walker: search: --transcript-format: invalid value {s}; expected claude-code|codex\n", .{value});
+                writeStderrFmt(alloc, "walker: search: --transcript-format: invalid value {s}; expected claude-code|codex|qwen-code\n", .{value});
                 std.process.exit(2);
             }
         } else if (std.mem.eql(u8, arg, "--projects-root")) {
@@ -755,6 +757,8 @@ fn scanFile(
         // to abandon every line of the file, hits included.
         const message = if (transcript_format == .codex)
             parseCodexScanMessage(alloc, line, idx) catch null
+        else if (transcript_format == .qwen_code)
+            parseQwenScanMessage(alloc, line, idx) catch null
         else
             parseScanMessage(alloc, line, idx, include_queue_ops) catch null;
         if (message) |m| {
@@ -764,8 +768,60 @@ fn scanFile(
     return out.toOwnedSlice(alloc);
 }
 
-/// Parse the searchable subset of a Codex rollout event. Legacy event_msg
-/// messages and canonical response_item messages are indexed.
+/// Normalize Qwen prose parts, omitting reasoning and tool-result records.
+fn parseQwenScanMessage(alloc: Allocator, line: []const u8, idx: u32) !?ScanMessage {
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
+    defer parsed.deinit();
+    const object = switch (parsed.value) {
+        .object => |value| value,
+        else => return null,
+    };
+    const kind = switch (object.get("type") orelse return null) {
+        .string => |value| value,
+        else => return null,
+    };
+    const message = switch (object.get("message") orelse return null) {
+        .object => |value| value,
+        else => return null,
+    };
+    const message_role = switch (message.get("role") orelse return null) {
+        .string => |value| value,
+        else => return null,
+    };
+    const role: []const u8 = if (std.mem.eql(u8, kind, "user") and std.mem.eql(u8, message_role, "user")) "user" else if (std.mem.eql(u8, kind, "assistant") and std.mem.eql(u8, message_role, "model")) "assistant" else return null;
+    const parts = switch (message.get("parts") orelse return null) {
+        .array => |value| value,
+        else => return null,
+    };
+    var text: std.ArrayList(u8) = .empty;
+    var accepted = false;
+    for (parts.items) |part| {
+        const part_object = switch (part) {
+            .object => |value| value,
+            else => continue,
+        };
+        if (part_object.get("thought")) |thought| {
+            if (thought == .bool and thought.bool) continue;
+        }
+        const part_text = switch (part_object.get("text") orelse continue) {
+            .string => |value| value,
+            else => continue,
+        };
+        if (accepted) try text.append(alloc, '\n');
+        try text.appendSlice(alloc, part_text);
+        accepted = true;
+    }
+    if (text.items.len == 0) return null;
+    const timestamp_value = object.get("timestamp") orelse .null;
+    const timestamp = try alloc.dupe(u8, switch (timestamp_value) {
+        .string => |value| value,
+        else => "",
+    });
+    const joined = try text.toOwnedSlice(alloc);
+    return .{ .line_number = idx, .timestamp = if (timestamp.len == 0) null else main.parseTs(timestamp) catch null, .timestamp_str = timestamp, .role = role, .text_default = joined, .text_with_tools = joined, .is_only_tool_blocks = false };
+}
+
+/// Parse legacy event_msg and canonical response_item Codex messages.
 fn parseCodexScanMessage(alloc: Allocator, line: []const u8, idx: u32) !?ScanMessage {
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
     defer parsed.deinit();
@@ -1145,6 +1201,10 @@ fn discoverFiles(
     defer claimed.deinit();
 
     for (roots) |root| {
+        if (root.format == .qwen_code) {
+            try discoverQwen(alloc, &out, root.path, since, cwd_filter);
+            continue;
+        }
         if (root.format == .codex) {
             try discoverCodex(alloc, &out, root.path, since, cwd_filter);
             continue;
@@ -1182,6 +1242,19 @@ fn isNumericComponent(name: []const u8, expected_length: usize) bool {
     return true;
 }
 
+fn discoverQwen(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, cwd_filter: ?[]const u8) !void {
+    for (try listCodexDirectories(alloc, root)) |project| {
+        if (cwd_filter) |wanted| {
+            if (!std.mem.eql(u8, wanted, project.name)) continue;
+        }
+        const chats = try std.fmt.allocPrint(alloc, "{s}{c}chats", .{ project.path, main.PATH_SEP });
+        for (try listCodexRollouts(alloc, chats, since, .qwen_code)) |path| {
+            const name = std.fs.path.basename(path);
+            try out.append(alloc, .{ .path = path, .slug = project.name, .session_id = name[0 .. name.len - 6], .host_root = root, .format = .qwen_code });
+        }
+    }
+}
+
 fn discoverCodex(
     alloc: Allocator,
     out: *std.ArrayList(DiscoveredFile),
@@ -1198,7 +1271,7 @@ fn discoverCodex(
             const days = try listCodexDirectories(alloc, month.path);
             for (days) |day| {
                 if (!isNumericComponent(day.name, 2)) continue;
-                const rollouts = try listCodexRollouts(alloc, day.path, since);
+                const rollouts = try listCodexRollouts(alloc, day.path, since, .codex);
                 for (rollouts) |path| {
                     try appendCodexFile(alloc, out, root, path, cwd_filter);
                 }
@@ -1260,14 +1333,14 @@ fn listCodexDirectories(alloc: Allocator, path: []const u8) ![]DateDirectory {
     return listCodexDirectoriesLinux(alloc, path);
 }
 
-fn listCodexRollouts(alloc: Allocator, path: []const u8, since: ?f64) ![][]const u8 {
-    if (is_windows) return listCodexRolloutsWindows(alloc, path, since);
-    if (is_darwin) return listCodexRolloutsDarwin(alloc, path, since);
-    return listCodexRolloutsLinux(alloc, path, since);
+fn listCodexRollouts(alloc: Allocator, path: []const u8, since: ?f64, format: walker_roots.TranscriptFormat) ![][]const u8 {
+    if (is_windows) return listCodexRolloutsWindows(alloc, path, since, format);
+    if (is_darwin) return listCodexRolloutsDarwin(alloc, path, since, format);
+    return listCodexRolloutsLinux(alloc, path, since, format);
 }
 
-fn isRolloutName(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "rollout-") and std.mem.endsWith(u8, name, ".jsonl");
+fn isRolloutName(name: []const u8, format: walker_roots.TranscriptFormat) bool {
+    return (format == .qwen_code or std.mem.startsWith(u8, name, "rollout-")) and std.mem.endsWith(u8, name, ".jsonl");
 }
 
 fn listCodexDirectoriesWindows(alloc: Allocator, path: []const u8) ![]DateDirectory {
@@ -1301,7 +1374,7 @@ fn listCodexDirectoriesWindows(alloc: Allocator, path: []const u8) ![]DateDirect
     return result.toOwnedSlice(alloc);
 }
 
-fn listCodexRolloutsWindows(alloc: Allocator, path: []const u8, since: ?f64) ![][]const u8 {
+fn listCodexRolloutsWindows(alloc: Allocator, path: []const u8, since: ?f64, format: walker_roots.TranscriptFormat) ![][]const u8 {
     const platform = main.platform;
     const pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{path});
     defer alloc.free(pattern);
@@ -1320,7 +1393,7 @@ fn listCodexRolloutsWindows(alloc: Allocator, path: []const u8, since: ?f64) ![]
             const name = try std.unicode.utf16LeToUtf8Alloc(alloc, wide_name);
             defer alloc.free(name);
             const mtime_matches = if (since) |cutoff| find_data.ftLastWriteTime.toUnix() >= cutoff else true;
-            if (isRolloutName(name) and mtime_matches) {
+            if (isRolloutName(name, format) and mtime_matches) {
                 try result.append(alloc, try std.fmt.allocPrint(alloc, "{s}\\{s}", .{ path, name }));
             }
         }
@@ -1351,7 +1424,7 @@ fn listCodexDirectoriesDarwin(alloc: Allocator, path: []const u8) ![]DateDirecto
     return result.toOwnedSlice(alloc);
 }
 
-fn listCodexRolloutsDarwin(alloc: Allocator, path: []const u8, since: ?f64) ![][]const u8 {
+fn listCodexRolloutsDarwin(alloc: Allocator, path: []const u8, since: ?f64, format: walker_roots.TranscriptFormat) ![][]const u8 {
     const zero_path = try alloc.dupeSentinel(u8, path, 0);
     defer alloc.free(zero_path);
     const directory = std.c.opendir(zero_path) orelse return &.{};
@@ -1362,7 +1435,7 @@ fn listCodexRolloutsDarwin(alloc: Allocator, path: []const u8, since: ?f64) ![][
         if (entry.type != std.c.DT.REG and entry.type != std.c.DT.UNKNOWN) continue;
         const name_pointer: [*:0]const u8 = @ptrCast(&entry.name);
         const name = std.mem.span(name_pointer);
-        if (!isRolloutName(name)) continue;
+        if (!isRolloutName(name, format)) continue;
         const rollout_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ path, name });
         if (since) |cutoff| {
             if (!mtimeOkDarwin(alloc, rollout_path, cutoff)) {
@@ -1408,7 +1481,7 @@ fn listCodexDirectoriesLinux(alloc: Allocator, path: []const u8) ![]DateDirector
     return result.toOwnedSlice(alloc);
 }
 
-fn listCodexRolloutsLinux(alloc: Allocator, path: []const u8, since: ?f64) ![][]const u8 {
+fn listCodexRolloutsLinux(alloc: Allocator, path: []const u8, since: ?f64, format: walker_roots.TranscriptFormat) ![][]const u8 {
     const linux = main.platform.linux;
     const zero_path = try alloc.dupeSentinel(u8, path, 0);
     defer alloc.free(zero_path);
@@ -1429,7 +1502,7 @@ fn listCodexRolloutsLinux(alloc: Allocator, path: []const u8, since: ?f64) ![][]
             if (entry.type != linux.DT.REG and entry.type != linux.DT.UNKNOWN) continue;
             const name_pointer: [*:0]const u8 = @ptrCast(&entry.name);
             const name = std.mem.span(name_pointer);
-            if (!isRolloutName(name)) continue;
+            if (!isRolloutName(name, format)) continue;
             const rollout_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ path, name });
             if (since) |cutoff| {
                 if (!mtimeOkLinux(alloc, rollout_path, cutoff)) {

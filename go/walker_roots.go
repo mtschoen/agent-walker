@@ -1,5 +1,5 @@
 // Roots discovery: primary root + extras from CLI flags + extras from
-// ~/.claude/walker-roots.json. Search roots carry a Claude Code or Codex
+// ~/.claude/walker-roots.json. Search roots carry a Claude, Codex or Qwen
 // format tag; legacy callers continue to receive plain Claude Code paths.
 // Roots are deduped via filepath.EvalSymlinks and filtered to directories.
 //
@@ -37,6 +37,7 @@ type transcriptFormat string
 const (
 	transcriptFormatClaudeCode    transcriptFormat = "claude-code"
 	transcriptFormatCodex         transcriptFormat = "codex"
+	transcriptFormatQwenCode      transcriptFormat = "qwen-code"
 	transcriptFormatClaudeArchive transcriptFormat = "claude-archive"
 )
 
@@ -115,7 +116,7 @@ func readTaggedExtraRootsFromConfig() []transcriptRoot {
 		if err := json.Unmarshal(value, &tagged); err != nil || tagged.Path == "" {
 			continue
 		}
-		if tagged.Format == transcriptFormatClaudeCode || tagged.Format == transcriptFormatCodex || tagged.Format == transcriptFormatClaudeArchive {
+		if tagged.Format == transcriptFormatClaudeCode || tagged.Format == transcriptFormatCodex || tagged.Format == transcriptFormatQwenCode || tagged.Format == transcriptFormatClaudeArchive {
 			extras = append(extras, transcriptRoot{Path: tagged.Path, Format: tagged.Format})
 		}
 	}
@@ -169,6 +170,10 @@ func archiveRootsInEffectiveOrder(primaryExplicit bool, cliArchives, configArchi
 	return expanded
 }
 
+func defaultQwenRoot() string {
+	return filepath.Join(homeDirectory(), ".qwen", "projects")
+}
+
 func defaultCodexRoot() string {
 	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
 		return filepath.Join(codexHome, "sessions")
@@ -181,7 +186,7 @@ func defaultCodexRoot() string {
 
 // ResolveSearchRoots preserves the format associated with every search root.
 // CLI extras and string config entries are Claude Code roots. The default
-// Codex sessions root is included only when --projects-root was not explicit.
+// Codex and Qwen defaults are included only without an explicit --projects-root.
 func ResolveSearchRoots(primary string, primaryExplicit bool, cliExtras, cliArchives []string, readConfig bool) []transcriptRoot {
 	type candidate struct {
 		root            transcriptRoot
@@ -194,6 +199,9 @@ func ResolveSearchRoots(primary string, primaryExplicit bool, cliExtras, cliArch
 	if !primaryExplicit {
 		combined = append(combined, candidate{
 			root: transcriptRoot{Path: defaultCodexRoot(), Format: transcriptFormatCodex, FromArchive: false},
+		})
+		combined = append(combined, candidate{
+			root: transcriptRoot{Path: defaultQwenRoot(), Format: transcriptFormatQwenCode},
 		})
 	}
 	for _, path := range cliExtras {

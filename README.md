@@ -12,7 +12,7 @@ assistant turns by `message.id`, and prices each turn against the canonical
 Anthropic per-MTok rate table. Emits two dollar totals on stdout.
 
 The `agent-walker-search` CLI is broader: it searches Claude Code JSONLs, Codex
-rollouts, and OpenCode's SQLite session store by default, labels every hit by
+rollouts, Qwen Code chat JSONLs, and OpenCode's SQLite session store by default, labels every hit by
 provider, and merges results newest-first. This aggregation is intentionally
 limited to historical recall. OpenCode sessions do not enter Claude statusline
 costs, events, progress beacons, or active-session calculations.
@@ -32,7 +32,7 @@ present, preferring V2 for duplicate session IDs. See [`docs/provider-roadmap.md
 for the Pi, Hermes, and Agy aggregation phases.
 
 OpenCode search currently supports literal substring matching. With `--regex`,
-the CLI still searches Claude and Codex with the native engine and reports
+the CLI still searches Claude, Codex and Qwen with the native engine and reports
 OpenCode as unavailable rather than substituting Python's potentially
 backtracking regex engine.
 
@@ -44,11 +44,25 @@ roots in that config, so the same subscription used from multiple machines can
 be aggregated by the host that has filesystem access to all of them. See
 "Multi-host setup" below and the `## Roots` section in [`SPEC.md`](SPEC.md).
 
-Native search accepts `--transcript-format claude-code|codex` to select a provider
+Native search accepts `--transcript-format claude-code|codex|qwen-code` to select a provider
 before discovery, counts, and limits. Codex search supports current
 `response_item` messages and legacy `event_msg` conversation records; system and
 developer messages and `item_completed` mirrors are ignored. The search CLI
 selects each native format explicitly so its provider labels match the source.
+
+Qwen historical search defaults to `~/.qwen/projects/<slug>/chats/<session>.jsonl`.
+It reads ordered `message.parts[].text`, maps assistant `role: model` to
+`assistant`, and excludes `thought: true` parts. System/tool-result records,
+function calls/responses and attachments are not searched, even with tool
+inclusion enabled. Qwen does not enter cost, event or beacon calculations.
+An explicit `--projects-root` suppresses implicit Qwen and Codex roots; add
+mounted Qwen projects with `{"path": "/mnt/archive/.qwen/projects", "format": "qwen-code"}`
+in `walker-roots.json` instead.
+
+```bash
+agent-walker search "cache decision" --transcript-format qwen-code --format jsonl
+agent-walker-search --query "cache decision" --providers qwen --json
+```
 
 Drop-in optional speedup for [schoen-claude-status](https://github.com/mtschoen/schoen-claude-status)
 (the Python statusline does this in ~250ms with an `orjson` +
@@ -117,5 +131,5 @@ honor and the correctness rules they all share.
 The C++ walker is the installed production binary; Rust, Go, and Zig remain
 conformance-tested comparison implementations. Native cost, event, beacon, and
 search modes are implemented across all four. The search CLI adds
-provider-neutral historical recall for Claude Code, Codex, and OpenCode;
+provider-neutral historical recall for Claude Code, Codex, Qwen Code, and OpenCode;
 remaining providers are tracked in [`docs/provider-roadmap.md`](docs/provider-roadmap.md).

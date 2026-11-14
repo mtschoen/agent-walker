@@ -167,14 +167,20 @@ def test_agent_search_merges_and_sorts_providers(monkeypatch):
     result = session_search._run_agent_search(
         session_search.SearchOptions(pattern="needle"), None
     )
-    assert native_formats == ["claude-code", "codex"]
+    assert native_formats == ["claude-code", "codex", "qwen-code"]
     assert [hit["provider"] for hit in result["hits"]] == [
         "opencode",
         "codex",
+        "qwen",
         "claude",
     ]
-    assert result["summary"]["hits"] == 3
-    assert set(result["summary"]["providers"]) == {"claude", "codex", "opencode"}
+    assert result["summary"]["hits"] == 4
+    assert set(result["summary"]["providers"]) == {
+        "claude",
+        "codex",
+        "qwen",
+        "opencode",
+    }
 
 
 def test_agent_search_degrades_when_one_provider_fails(monkeypatch):
@@ -204,6 +210,7 @@ def test_agent_search_degrades_when_one_provider_fails(monkeypatch):
     assert result["hits"] == []
     assert "claude: binary missing" in result["note"]
     assert "codex: binary missing" in result["note"]
+    assert "qwen: binary missing" in result["note"]
     assert result["summary"]["providers"]["claude"]["available"] is False
     assert result["summary"]["providers"]["claude"]["error"] == "binary missing"
     assert result["summary"]["providers"]["codex"]["available"] is False
@@ -308,7 +315,12 @@ def test_merge_count_only_and_global_truncation():
     assert result["note"] == "claude: note"
 
 
-def test_agent_search_applies_global_limit_after_native_source_selection(monkeypatch):
+@pytest.mark.parametrize(
+    "provider, format_value", [("codex", "codex"), ("qwen", "qwen-code")]
+)
+def test_agent_search_applies_global_limit_after_native_source_selection(
+    monkeypatch, provider, format_value
+):
     calls = []
 
     def search_native(arguments):
@@ -332,19 +344,20 @@ def test_agent_search_applies_global_limit_after_native_source_selection(monkeyp
 
     monkeypatch.setattr(session_search, "_run_search", search_native)
     result = session_search._run_agent_search(
-        session_search.SearchOptions(pattern="needle", limit=1), ["claude", "codex"]
+        session_search.SearchOptions(pattern="needle", limit=1), ["claude", provider]
     )
     assert [call[call.index("--transcript-format") + 1] for call in calls] == [
         "claude-code",
-        "codex",
+        format_value,
     ]
     assert all(call[call.index("--limit") + 1] == "1" for call in calls)
-    assert [hit["provider"] for hit in result["hits"]] == ["codex"]
-    assert set(result["summary"]["providers"]) == {"claude", "codex"}
+    assert [hit["provider"] for hit in result["hits"]] == [provider]
+    assert set(result["summary"]["providers"]) == {"claude", provider}
     assert result["summary"]["truncated"] is True
 
 
-def test_agent_search_count_only_sums_separate_native_sources(monkeypatch):
+@pytest.mark.parametrize("providers", [["claude", "codex"], ["claude", "qwen"]])
+def test_agent_search_count_only_sums_separate_native_sources(monkeypatch, providers):
     calls = []
 
     def search_native(arguments):
@@ -358,7 +371,7 @@ def test_agent_search_count_only_sums_separate_native_sources(monkeypatch):
     monkeypatch.setattr(session_search, "_run_search", search_native)
     result = session_search._run_agent_search(
         session_search.SearchOptions(pattern="needle", count_only=True),
-        ["claude", "codex"],
+        providers,
     )
     assert len(calls) == 2
     assert all("--count-only" in call for call in calls)
@@ -378,7 +391,18 @@ def test_agent_search_validates_numeric_options():
         )
 
 
-def test_agent_search_honors_single_provider_selection(monkeypatch):
+@pytest.mark.parametrize(
+    "provider, format_value",
+    [
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("qwen", "qwen-code"),
+        ("opencode", "opencode"),
+    ],
+)
+def test_agent_search_honors_single_provider_selection(
+    monkeypatch, provider, format_value
+):
     calls = []
     monkeypatch.setattr(
         session_search,
@@ -405,14 +429,9 @@ def test_agent_search_honors_single_provider_selection(monkeypatch):
         ),
     )
     options = session_search.SearchOptions(pattern="x")
-    session_search._run_agent_search(options, ["claude"])
-    assert calls == ["claude-code"]
-    calls.clear()
-    session_search._run_agent_search(options, ["codex"])
-    assert calls == ["codex"]
-    calls.clear()
-    session_search._run_agent_search(options, ["opencode"])
-    assert calls == ["opencode"]
+    result = session_search._run_agent_search(options, [provider])
+    assert calls == [format_value]
+    assert set(result["summary"]["providers"]) == {provider}
 
 
 def _legacy_console(monkeypatch):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Provider-aware historical agent-session search CLI.
 
-Claude Code and Codex search are delegated to the native agent-walker binary
+Claude Code, Codex and Qwen Code search use the native agent-walker binary
 (installed as `claude-walker` as a back-compat alias). OpenCode search reads
 its SQLite database through the sibling opencode_search module. Cost, event,
 and beacon modes remain Claude-only.
@@ -149,7 +149,7 @@ def _run_search(arguments: list[str]) -> dict[str, Any]:
 
 def _search_arguments(
     options: SearchOptions,
-    transcript_format: Literal["claude-code", "codex"] | None = None,
+    transcript_format: Literal["claude-code", "codex", "qwen-code"] | None = None,
 ) -> list[str]:
     arguments: list[str] = [options.pattern]
     if options.regex:
@@ -252,10 +252,13 @@ def _run_agent_search(
     options: SearchOptions,
     providers: list[str] | None,
 ) -> dict[str, Any]:
-    selected = ["claude", "codex", "opencode"] if providers is None else providers
-    native_formats: dict[str, Literal["claude-code", "codex"]] = {
+    selected = (
+        ["claude", "codex", "qwen", "opencode"] if providers is None else providers
+    )
+    native_formats: dict[str, Literal["claude-code", "codex", "qwen-code"]] = {
         "claude": "claude-code",
         "codex": "codex",
+        "qwen": "qwen-code",
     }
     unknown = sorted(set(selected) - {*native_formats, "opencode"})
     if unknown:
@@ -316,14 +319,14 @@ def _run_agent_search(
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-walker-search",
-        description="Search historical Claude Code, Codex, and OpenCode sessions.",
+        description="Search historical Claude Code, Codex, Qwen Code, and OpenCode sessions.",
     )
     parser.add_argument("--query", required=True, help="substring or RE2 regex")
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=("claude", "codex", "opencode"),
-        help="providers to search; default is all three",
+        choices=("claude", "codex", "qwen", "opencode"),
+        help="providers to search; default is all four",
     )
     for flag, help_text in (
         ("--regex", "treat query as regex"),

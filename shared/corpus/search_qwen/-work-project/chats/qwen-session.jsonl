@@ -1,0 +1,19 @@
+{"uuid": "qwen-user-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "user", "message": {"role": "user", "parts": [{"text": "qwen-needle user"}]}}
+{malformed
+{"uuid": "qwen-assistant-3540", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:01:00.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "excluded-needle reasoning", "thought": true}, {"text": "qwen-needle assistant"}, {"functionCall": {"name": "excluded-needle"}}]}}
+{"uuid": "qwen-tool_result-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "tool_result", "message": {"role": "user", "parts": [{"text": "excluded-needle tool"}]}}
+{"uuid": "qwen-system-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "system", "message": {"role": "user", "parts": [{"text": "excluded-needle system"}]}}
+{"uuid": "qwen-assistant-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "assistant", "message": {"role": "assistant", "parts": [{"text": "excluded-needle wrong role"}]}}
+{"uuid": "qwen-user-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "user", "message": {"role": "model", "parts": [{"text": "excluded-needle wrong type"}]}}
+{"uuid": "qwen-user-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "user", "message": {"role": "user", "parts": "excluded-needle wrong parts"}}
+{"uuid": "qwen-user-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "user", "message": {"role": "user", "parts": [null, 3, {}, {"text": 7}, {"text": ""}]}}
+{"uuid": "qwen-assistant-3500", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:01:40.000Z", "type": "assistant", "message": {"role": "model", "parts": [null, {"text": ""}, {"text": "Unicode caf\u00e9"}]}}
+{"uuid": "qwen-user-3400", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:03:20.000Z", "type": "user", "message": {"role": "user", "parts": [{"text": ""}, {"text": ""}]}}
+{"type": "user"}
+{"uuid": "qwen-user-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "user", "message": {"role": "user", "parts": null}}
+{"uuid": "qwen-assistant-3600", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T11:00:00.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "excluded-needle", "thought": true}]}}
+[]
+{"type": "user", "message": {"parts": []}}
+{"type": 7, "message": {"role": "user", "parts": []}}
+{"type": "user", "message": {"role": "user", "parts": [{"text": "undated"}]}}
+{"type": "user", "timestamp": "invalid", "message": {"role": "user", "parts": [{"text": "undated"}]}}

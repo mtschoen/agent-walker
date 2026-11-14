@@ -6,8 +6,8 @@
 //     --since/--until (time), --cwd/--any-cwd, --context, --limit,
 //     --count-only, --include-tool-blocks, --format (pretty|jsonl),
 //     --snippet-chars, --projects-root, --now.
-//   - Resolve format-tagged Claude Code and Codex transcript roots.
-//   - Discover Claude JSONL files by slug and Codex rollout files by date.
+//   - Resolve format-tagged Claude Code, Codex and Qwen transcript roots.
+//   - Discover Claude/Qwen JSONL files by slug and Codex rollouts by date.
 //   - Scan each line using the parser selected by the root format:
 //     - Extract text from message.content (text blocks; tool_use/tool_result
 //       blocks only when --include-tool-blocks).
@@ -162,6 +162,44 @@ type searchRootRecord struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
+func searchParseQwen(root searchRootRecord, lineNumber uint32) (searchMsg, bool) {
+	var message struct {
+		Role  string            `json:"role"`
+		Parts []json.RawMessage `json:"parts"`
+	}
+	if err := sonic.Unmarshal(root.Message, &message); err != nil {
+		return searchMsg{}, false
+	}
+	role := ""
+	if root.Type == "user" && message.Role == "user" {
+		role = "user"
+	} else if root.Type == "assistant" && message.Role == "model" {
+		role = "assistant"
+	} else {
+		return searchMsg{}, false
+	}
+	var texts []string
+	for _, raw := range message.Parts {
+		var part map[string]json.RawMessage
+		if err := sonic.Unmarshal(raw, &part); err != nil {
+			continue
+		}
+		var thought bool
+		if sonic.Unmarshal(part["thought"], &thought) == nil && thought {
+			continue
+		}
+		var text *string
+		if sonic.Unmarshal(part["text"], &text) == nil && text != nil {
+			texts = append(texts, *text)
+		}
+	}
+	text := strings.Join(texts, "\n")
+	if text == "" {
+		return searchMsg{}, false
+	}
+	return searchCodexMessage(root, lineNumber, role, text), true
+}
+
 func searchParseCodexEvent(root searchRootRecord, lineNumber uint32) (searchMsg, bool) {
 	if root.Type != "event_msg" || len(root.Payload) == 0 {
 		return searchMsg{}, false
@@ -283,6 +321,12 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 		if err := sonic.Unmarshal(line, &root); err != nil {
 			continue
 		}
+		if format == transcriptFormatQwenCode {
+			if message, ok := searchParseQwen(root, uint32(idx)); ok {
+				out = append(out, message)
+			}
+			continue
+		}
 		if format == transcriptFormatCodex {
 			var message searchMsg
 			var ok bool
@@ -383,6 +427,10 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 		earliestTime = time.Unix(0, int64(*since*1e9))
 	}
 	for _, root := range roots {
+		if root.Format == transcriptFormatQwenCode {
+			out = append(out, searchDiscoverQwenFiles(root, since, earliestTime, cwdSlug)...)
+			continue
+		}
 		if root.Format == transcriptFormatCodex {
 			out = append(out, searchDiscoverCodexFiles(root, since, earliestTime, cwdSlug)...)
 			continue
@@ -477,6 +525,28 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 			fmt.Fprintf(os.Stderr,
 				"walker: %s: skipped %d files with an unrecognized suffix\n",
 				root.Path, skippedSuffixes)
+		}
+	}
+	return out
+}
+
+func searchDiscoverQwenFiles(root transcriptRoot, since *float64, earliestTime time.Time, cwdFilter *string) []searchFileInfo {
+	var out []searchFileInfo
+	for _, project := range searchReadDirectoryEntries(root.Path) {
+		if !project.IsDir() || (cwdFilter != nil && project.Name() != *cwdFilter) {
+			continue
+		}
+		chats := filepath.Join(root.Path, project.Name(), "chats")
+		for _, chat := range searchReadDirectoryEntries(chats) {
+			if !chat.Type().IsRegular() || !strings.HasSuffix(chat.Name(), ".jsonl") {
+				continue
+			}
+			if since != nil {
+				if info, err := chat.Info(); err == nil && info.ModTime().Before(earliestTime) {
+					continue
+				}
+			}
+			out = append(out, searchFileInfo{Path: filepath.Join(chats, chat.Name()), Slug: project.Name(), SessionID: strings.TrimSuffix(chat.Name(), ".jsonl"), HostRoot: root.Path, Format: transcriptFormatQwenCode})
 		}
 	}
 	return out
@@ -820,8 +890,8 @@ func parseSearchArgs(raw []string) (searchArgs, error) {
 			}
 			i++
 			format := transcriptFormat(raw[i])
-			if format != transcriptFormatClaudeCode && format != transcriptFormatCodex {
-				return args, fmt.Errorf("--transcript-format: invalid value %s; expected claude-code|codex", raw[i])
+			if format != transcriptFormatClaudeCode && format != transcriptFormatCodex && format != transcriptFormatQwenCode {
+				return args, fmt.Errorf("--transcript-format: invalid value %s; expected claude-code|codex|qwen-code", raw[i])
 			}
 			args.TranscriptFormat = &format
 		case "--projects-root":

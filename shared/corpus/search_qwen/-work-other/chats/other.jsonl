@@ -1,0 +1,1 @@
+{"uuid": "qwen-assistant-7200", "parentUuid": null, "sessionId": "qwen-session", "cwd": "/work/project", "timestamp": "2026-05-10T10:00:00.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "other-project"}]}}
