@@ -121,7 +121,7 @@ jobs:
     needs: [quality, detect-changes]
     if: needs.detect-changes.outputs.any == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUN_RUST: ${{ needs.detect-changes.outputs.rust }}
       RUN_CPP: ${{ needs.detect-changes.outputs.cpp }}
@@ -142,67 +142,72 @@ jobs:
       - name: Put the baked toolchains on PATH
         shell: bash
         run: |
-          bash ci/baked-toolchain.sh python go rust zig
-          for tool in python go rust zig; do
+          bash ci/baked-toolchain.sh python go rust zig kcov
+          for tool in python go rust zig kcov; do
             grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
           done
 
-      - name: Build Rust
-        if: needs.detect-changes.outputs.rust == 'true'
-        working-directory: rust
-        run: cargo build --release --locked
-
-      - name: Build C++
-        if: needs.detect-changes.outputs.cpp == 'true'
+      - name: Run conformance and coverage gate
+        # Target is the strict 100% gate (no flags). TEMPORARY baseline
+        # mode (2026-06-10): rust/go report 100% on llamabox but 99.64/99.62
+        # in this CI container. A handful of unit tests cover home-dir /
+        # walker-roots.json branches non-hermetically, so coverage depends
+        # on the host environment. Floors below are the CI-measured values;
+        # restore the bare invocation once those tests pin HOME/USERPROFILE
+        # to fixture dirs (see next-session-handoff memory note).
         run: |
-          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/build --config Release -j
-
-      - name: Build Go
-        if: needs.detect-changes.outputs.go == 'true'
-        working-directory: go
-        run: go build -o walker .
-
-      - name: Build Zig
-        if: needs.detect-changes.outputs.zig == 'true'
-        working-directory: zig
-        run: zig build
+          languages=()
+          baselines=()
+          if [ "$RUN_RUST" = "true" ]; then
+            languages+=(rust)
+            baselines+=(rust=99.64)
+          fi
+          if [ "$RUN_CPP" = "true" ]; then
+            languages+=(cpp)
+            baselines+=(cpp=100.00)
+          fi
+          if [ "$RUN_GO" = "true" ]; then
+            languages+=(go)
+            baselines+=(go=99.62)
+          fi
+          if [ "$RUN_ZIG" = "true" ]; then
+            languages+=(zig)
+            baselines+=(zig=100.00)
+          fi
+          baseline_csv=$(IFS=,; echo "${baselines[*]}")
+          python shared/coverage.py "${languages[@]}" --baseline "$baseline_csv"
 
       - name: Verify selected binaries built
-        # conformance.py silently SKIPs (and exits 0) when a binary
-        # is missing — gate explicitly so a misnamed output path
-        # doesn't masquerade as a green run.
+        # Conformance skips missing binaries. Check the instrumented outputs
+        # so coverage from native unit tests alone cannot pass the job.
         run: |
-          set -e
+          binaries=()
+          [ "$RUN_RUST" = "true" ] && binaries+=(rust/target/release/walker)
+          [ "$RUN_CPP" = "true" ] && binaries+=(cpp/build-cov/walker)
+          [ "$RUN_GO" = "true" ] && binaries+=(go/walker-cov)
+          [ "$RUN_ZIG" = "true" ] && binaries+=(zig/zig-out/bin/walker)
           missing=0
-          bins=()
-          [ "$RUN_RUST" = "true" ] && bins+=(rust/target/release/walker)
-          [ "$RUN_CPP" = "true" ] && bins+=(cpp/build/walker)
-          [ "$RUN_GO" = "true" ] && bins+=(go/walker)
-          [ "$RUN_ZIG" = "true" ] && bins+=(zig/zig-out/bin/walker)
-          for bin in "${bins[@]}"; do
-            if [ -x "$bin" ]; then
-              echo "  ok: $bin"
-            else
-              echo "  MISSING: $bin"
+          for binary in "${binaries[@]}"; do
+            if [ ! -x "$binary" ]; then
+              echo "::error::Missing executable: $binary"
               missing=1
             fi
           done
-          [ "$missing" -eq 0 ]
+          exit "$missing"
 
-      - name: Run conformance
-        run: |
-          languages=()
-          [ "$RUN_RUST" = "true" ] && languages+=(rust)
-          [ "$RUN_CPP" = "true" ] && languages+=(cpp)
-          [ "$RUN_GO" = "true" ] && languages+=(go)
-          [ "$RUN_ZIG" = "true" ] && languages+=(zig)
-          python shared/conformance.py "${languages[@]}"
+      - name: Post coverage status
+        # Post the pooled percentage as pr-crew/coverage even when the gate
+        # fails. The status reflects the summary, not the job verdict.
+        # Fork and AGit PRs get a read-only token; the script handles HTTP 403.
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 ci/post-coverage-status.py
 
   test-windows:
     name: Build + Conformance (Windows)
     needs: [quality, detect-changes]
-    if: needs.detect-changes.outputs.any == 'true'
+    if: vars.WINDOWS_CI != 'off' && needs.detect-changes.outputs.any == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -287,74 +292,3 @@ jobs:
           if ($env:RUN_GO -eq "true") { $languages += "go" }
           if ($env:RUN_ZIG -eq "true") { $languages += "zig" }
           python shared/conformance.py @languages
-
-  coverage-linux:
-    name: Coverage Gate (Linux)
-    needs: [quality, detect-changes]
-    if: needs.detect-changes.outputs.any == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      RUN_RUST: ${{ needs.detect-changes.outputs.rust }}
-      RUN_CPP: ${{ needs.detect-changes.outputs.cpp }}
-      RUN_GO: ${{ needs.detect-changes.outputs.go }}
-      RUN_ZIG: ${{ needs.detect-changes.outputs.zig }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Put the baked toolchains on PATH
-        shell: bash
-        run: |
-          bash ci/baked-toolchain.sh python go rust zig kcov
-          for tool in python go rust zig kcov; do
-            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
-          done
-
-      - name: Run coverage gate
-        # Target is the strict 100% gate (no flags). TEMPORARY baseline
-        # mode (2026-06-10): rust/go report 100% on llamabox but 99.64/99.62
-        # in this CI container - a handful of unit tests cover home-dir /
-        # walker-roots.json branches non-hermetically, so coverage depends
-        # on the host environment. Floors below are the CI-measured values;
-        # restore the bare invocation once those tests pin HOME/USERPROFILE
-        # to fixture dirs (see next-session-handoff memory note).
-        run: |
-          languages=()
-          baselines=()
-          if [ "$RUN_RUST" = "true" ]; then
-            languages+=(rust)
-            baselines+=(rust=99.64)
-          fi
-          if [ "$RUN_CPP" = "true" ]; then
-            languages+=(cpp)
-            baselines+=(cpp=100.00)
-          fi
-          if [ "$RUN_GO" = "true" ]; then
-            languages+=(go)
-            baselines+=(go=99.62)
-          fi
-          if [ "$RUN_ZIG" = "true" ]; then
-            languages+=(zig)
-            baselines+=(zig=100.00)
-          fi
-          baseline_csv=$(IFS=,; echo "${baselines[*]}")
-          python shared/coverage.py "${languages[@]}" --baseline "$baseline_csv"
-
-      - name: Post coverage status
-        # Posts a Gitea commit status (context=pr-crew/coverage) with
-        # the cumulative pooled % in the description. Shows up as its own
-        # check line on the PR with the percent inline — the workflow's own
-        # status line can't be re-described per-run. Modeled on projdash's
-        # ci/post-coverage-status.py. `if: always()` so the percent posts
-        # even when the gate fails (state then reflects the read, not the
-        # gate verdict — the gate's own status line still goes red).
-        # Fork and AGit pull requests get a read-only job token; the script
-        # skips the post with a notice on HTTP 403 for pull_request events.
-        #
-        # The llamabox Gitea instance serves a publicly-trusted Let's Encrypt
-        # cert, so urllib's default verification validates it natively — no
-        # custom CA or TLS-skip env vars needed.
-        if: always()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 ci/post-coverage-status.py

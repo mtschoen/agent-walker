@@ -3,7 +3,7 @@
 > Status: **COMPLETE - 100% in all four impls** (2026-06-10).
 > `shared/coverage.py` reports **rust 100.00 · cpp 100.00 · go 100.00 ·
 > zig 100.00** on llamabox with zero exclusions; the CI gate
-> (`.gitea/workflows/ci.yml::coverage-linux`) temporarily runs
+> (`.gitea/workflows/ci.yml`, job `test-linux`) temporarily runs
 > `--baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00` while a handful of
 > home-dir / `walker-roots.json` unit tests are made hermetic in the CI
 > container.
@@ -140,10 +140,9 @@ still the right index. Items 1/2/3/5 below have **landed**; 4 and 6 remain:
    line), and tool-block serialization (compact JSON, source key order,
    string inputs keep quotes). All four impls aligned and verified
    byte-identical; conformance asserts the exact forms.
-5. ~~**Phase 4 CI gate**~~ — landed. `.gitea/workflows/ci.yml` gained a
-   `coverage-linux` job that builds SimonKagstrom/kcov master and runs
-   `python shared/coverage.py --baseline …` (floors raised whenever
-   coverage rises; current values live in ci.yml).
+5. ~~**Phase 4 CI gate**~~: `test-linux` uses the runner's baked kcov and
+   runs `python shared/coverage.py --baseline ...` to exercise conformance
+   and enforce the coverage floors in one pass. Current floors live in `ci.yml`.
    Regression below any threshold fails the job. Raise the floors in the
    same PR that raises coverage; the macOS check stays local-only.
 6. ~~**Platform branches (§D, the long pole)**~~ — landed (2026-06-10),
@@ -175,9 +174,8 @@ still the right index. Items 1/2/3/5 below have **landed**; 4 and 6 remain:
 
 ### Phase 4 — Gate it
 - Commit `TEST-REPORT.md` at repo root (git hash above the numbers).
-- Extend `.gitea/workflows/ci.yml`: after the existing "verify binaries built"
-  step, run `shared/coverage.py` and **fail the job below 100%** (or below the
-  documented baseline from §5).
+- Run `shared/coverage.py` in `test-linux` and **fail the job below 100%**
+  (or below the documented baseline above).
 - `CLAUDE.md`: document the coverage command + point at `TEST-REPORT.md`.
 
 ## 5. The hard part — platform branches (decide before Phase 3)

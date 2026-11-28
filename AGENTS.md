@@ -91,7 +91,7 @@ If you change a fixture, regenerate the expected files via the matching
 
 ## Linting / static analysis
 
-CI runs `aislop ci .` before build, conformance, and coverage jobs. The
+CI runs `aislop ci .` before the Linux and Windows test jobs. The
 per-implementation commands below remain the deeper language-specific checks:
 
 - **C++** — `clang-tidy` against the compile DB, scoped to our TUs with
@@ -206,18 +206,20 @@ pull requests and builds only those impls on `ubuntu-latest` + `windows-latest`
 implementations; changes under `.aislop/` (such as `fork-commit` bumps) are
 ignored by native implementation selection (`any=false`, running only the
 `quality` gate). Unrecognized paths also select all four so only changes
-confined to known implementation directories narrow the existing checks. A
-third `coverage-linux` job runs `python shared/coverage.py` for the same
-selection to gate per-impl regression against the documented baseline. Triggers
+confined to known implementation directories narrow the existing checks.
+Set the repository variable `WINDOWS_CI` to `off` to skip `test-windows`
+when no Windows runner is available; leaving it unset keeps the job enabled.
+`test-linux` runs `python shared/coverage.py` once for the selected
+implementations, building instrumented binaries, running the suite, and
+applying the documented per-implementation coverage floors. Triggers
 on push to `main` and `pr-crew/merge-train/**`, `pull_request` to `main`, and
 `workflow_dispatch`; pushes and manual dispatch select all four implementations
 so `main` HEAD always measures and posts full coverage.
 
 **Footgun:** `conformance.py` silently prints SKIP and exits 0 when
-a binary is missing — a misnamed output path would masquerade as a
-green run. The workflow has an explicit "Verify all binaries built"
-step that `test -f` / `Test-Path`s every expected artifact before
-invoking the harness. Keep that step intact if you ever rework CI.
+a binary is missing. The workflow explicitly checks the selected
+artifacts: on Linux it checks for executable instrumented binaries after
+coverage, and on Windows it uses `Test-Path` before running conformance.
 
 **kcov needs the personality syscall — runner has a custom seccomp
 profile.** Docker's default seccomp blocks `personality(ADDR_NO_RANDOMIZE)`,
