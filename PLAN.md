@@ -1,5 +1,20 @@
 # claude-walker — Plan
 
+## Goals
+
+- **Correct results across providers and implementations** (milestone: correct-everywhere, target: none)
+  Disposition: keep results correct and consistent for every provider in all
+  four language implementations, using current prices.
+  Done when: conformance checks for each provider show all four implementations
+  agree with the expected results, and the prices used match current provider
+  rates.
+
+- **CI runs without downloads** (milestone: offline-ci, target: none)
+  Disposition: eliminate downloads from CI jobs in line with the schoen-lab
+  offline CI campaign.
+  Done when: every CI job passes with downloads disabled, and its job log
+  shows no downloads.
+
 ## Done
 
 - [x] Add macOS support to C++ and Zig impls. Apple
