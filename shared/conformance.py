@@ -1915,9 +1915,14 @@ def _stage_pace_hourly_roots(scenario: Path, expected: dict, staging: Path) -> d
     source = scenario / "root"
     if "source_tree" in expected:
         source = CORPUS / expected["source_tree"]
-    roots = {"{root}": staging / "root", "{root2}": staging / "root2"}
+    roots = {
+        "{root}": staging / "root",
+        "{root2}": staging / "root2",
+        "{archive}": staging / "archive",
+    }
+    origins = {"{root}": source, "{root2}": scenario / "root2"}
     for token, destination in roots.items():
-        origin = source if token == "{root}" else scenario / "root2"
+        origin = origins.get(token, scenario / "archive")
         if origin.is_dir():
             shutil.copytree(origin, destination)
         else:
@@ -2529,6 +2534,26 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             2,
             "--pool",
         ),
+        # Time flags parse strictly: trailing junk is an error (SPEC pace-hourly).
+        (
+            "pace-hourly: trailing junk in --win-start",
+            ["pace-hourly", "--win-start", "12abc", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: trailing junk in --now",
+            ["pace-hourly", "--win-start", "0", "--now", "12abc", "--no-config"],
+            2,
+            "--now",
+        ),
+        (
+            "pace-hourly: unknown flag",
+            ["pace-hourly", "--win-start", "0", "--bogus", "--no-config"],
+            2,
+            "--bogus",
+        ),
+        ("--version (pace-hourly)", ["pace-hourly", "--version"], 0, None),
         ("--version (cost)", ["--version"], 0, None),
         ("--version (events)", ["events", "--version"], 0, None),
     ]

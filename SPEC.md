@@ -642,8 +642,10 @@ flags and config resolution behave exactly as in `cost` mode.
 | `groups`       | no       | u32     | Diagnostic                                     |
 | `elapsed_ms`   | no       | u64     | Diagnostic                                     |
 
-A non-finite `--win-start` or `--now` (nan, inf), or a window of more than
-1,000,000 buckets, exits 2 with a usage line.
+`--win-start` and `--now` parse strictly: the whole value must be a number, so
+trailing text such as `12abc` exits 2 with a usage line. A non-finite
+`--win-start` or `--now` (nan, inf), or a window of more than 1,000,000
+buckets, exits 2 with a usage line.
 
 No groups found: `hourly` is all zeros at the right length. No usable root
 produces the same output as the other modes produce for an empty root (zeros,

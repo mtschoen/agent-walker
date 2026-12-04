@@ -1137,6 +1137,36 @@ COST_ARCHIVE_SCENARIOS = [
 ]
 
 
+def fixture_22_long_model_ids():
+    """Model ids over 256 bytes price by the same rules as short ones: the
+    first has no family word and takes the default (sonnet) rate; the second
+    hides an upper-case Opus 5.5 marker behind a long prefix, so a port that
+    mishandles case folding of long ids misprices it."""
+    slug = "22-long-model-ids"
+    sid = "longmodel"
+    turns = [
+        turn(
+            "Unknown-Long-Model-" + "A" * 300,
+            FRESH,
+            msg_id="long1",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
+        turn(
+            "X" * 280 + "-OPUS-5-5",
+            FRESH + 1,
+            msg_id="long2",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
+    ]
+    return slug, {f"{sid}.jsonl": turns}
+
+
 FIXTURES = [
     fixture_01_single_parent,
     fixture_02_parent_acompact,
@@ -1158,6 +1188,7 @@ FIXTURES = [
     fixture_19_cache_write_ttl,
     fixture_20_haiku55_tiers,
     fixture_21_antigravity,
+    fixture_22_long_model_ids,
 ]
 
 

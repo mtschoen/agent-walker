@@ -12,6 +12,8 @@ Each scenario directory holds:
 - `expected.json`: `{"args": [...], "exit": 0, "hourly": [...], "buckets": N}`
   or `{"args": [...], "exit": 2}`. `args` are the flags after `pace-hourly`
   (conformance appends `--no-config`). Optional keys:
+  - `{archive}` in `args` stands for the scenario's `archive/` directory,
+    a compressed archive root of `<host>/<slug>/<session>.jsonl.zst` files.
   - `source_tree`: corpus-relative directory used as `{root}` instead of the
     scenario's own `root/` (the `antigravity` scenario reuses fixture 21).
   - `aged_files`: paths relative to `{root}` whose mtime conformance re-pins
@@ -35,6 +37,7 @@ import json
 import math
 import os
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -109,6 +112,18 @@ def planner_line(unix: float, model: str | None, step_index, step: int) -> dict:
     if model is not None:
         line["model"] = model
     return line
+
+
+ZSTD_LEVEL = 10  # the level replica compresses archives at
+
+
+def write_lines_zst(path: Path, lines: list[dict]) -> None:
+    import zstandard
+
+    text = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
+    path.write_bytes(compressor.compress(text.encode("utf-8")))
 
 
 def write_lines(path: Path, lines: list[dict]) -> None:
@@ -223,6 +238,7 @@ class Scenario:
         self.source_tree: str | None = None
         self.has_second_root = False
         self.pool = ""
+        self.mirror = Path(tempfile.mkdtemp(prefix="pace-archive-mirror-"))
         self.exit_code = 0
         self.stderr_contains = ""
 
@@ -233,6 +249,20 @@ class Scenario:
     @property
     def second_root(self) -> Path:
         return self.directory / "root2"
+
+    @property
+    def archive_root(self) -> Path:
+        return self.directory / "archive"
+
+    def write_archive(self, relative: str, lines: list[dict]) -> None:
+        """Write `<host>/<slug>/<session>.jsonl.zst` under archive/ and a
+        plain mirror the reference walk reads in its place."""
+        write_lines_zst(self.archive_root / (relative + ".zst"), lines)
+        write_lines(self.mirror / relative, lines)
+
+    def mirror_roots(self) -> list[Path]:
+        """One layout root per host directory, as an archive root expands."""
+        return sorted(path for path in self.mirror.iterdir() if path.is_dir())
 
     def add_flags(self, *flags: str) -> None:
         self.args += list(flags)
@@ -250,6 +280,7 @@ class Scenario:
             )
             if self.has_second_root:
                 roots.append(self.second_root)
+            roots += self.mirror_roots()
             aged_paths = {roots[0] / relative for relative in self.aged}
             hourly = reference_walk(
                 roots, self.win_start, self.now, self.pool, aged_paths
@@ -273,6 +304,7 @@ class Scenario:
                 self.root / relative,
                 (self.win_start - AGED_SECONDS, self.win_start - AGED_SECONDS),
             )
+        shutil.rmtree(self.mirror)
         text = json.dumps(expected, indent=2, sort_keys=True) + "\n"
         with open(
             self.directory / "expected.json", "w", encoding="utf-8", newline="\n"
@@ -464,6 +496,48 @@ def scenario_multi_root() -> Scenario:
     return scenario
 
 
+def scenario_archive_root() -> Scenario:
+    """A compressed archive root adds sessions the live root lacks, and a
+    live session shadows the archived copy of the same (slug, session)."""
+    scenario = Scenario("archive_root")
+    start = scenario.win_start
+    scenario.add_flags("--archive-root", "{archive}")
+    scenario.write("proj/one.jsonl", [claude_line(start + 100, SONNET_46, "a-1", 1)])
+    scenario.write_archive(
+        "chonkers/proj-b/two.jsonl",
+        [claude_line(start + 3700, SONNET_46, "a-2", 2)],
+    )
+    scenario.write_archive(
+        "chonkers/proj/one.jsonl",
+        [claude_line(start + 7300, SONNET_46, "a-3", 3)],
+    )
+    return scenario
+
+
+def scenario_window_too_long() -> Scenario:
+    """1,000,001 buckets or more is a usage error, not an allocation."""
+    scenario = Scenario("window_too_long", win_start=0, now=3_700_000_000)
+    scenario.exit_code = 2
+    scenario.stderr_contains = "window"
+    return scenario
+
+
+def scenario_long_model_ids() -> Scenario:
+    """Model ids over 256 bytes: one with no family word (default rate), one
+    whose upper-case Opus 5.5 marker sits behind a long prefix."""
+    scenario = Scenario("long_model_ids")
+    start = scenario.win_start
+    scenario.write(
+        "proj/long.jsonl",
+        [
+            claude_line(start + 100, "Unknown-Long-Model-" + "A" * 300, "l-1", 1),
+            claude_line(start + 3700, "X" * 280 + "-OPUS-5-5", "l-2", 2),
+            claude_line(start + 7300, None, "l-3", 3),
+        ],
+    )
+    return scenario
+
+
 def scenario_mtime_prune() -> Scenario:
     scenario = Scenario("mtime_prune")
     start = scenario.win_start
@@ -497,6 +571,9 @@ def build_scenarios() -> list[Scenario]:
         scenario_usage_error("missing_win_start", [], True, "--win-start"),
         scenario_multi_root(),
         scenario_mtime_prune(),
+        scenario_archive_root(),
+        scenario_window_too_long(),
+        scenario_long_model_ids(),
         scenario_empty_root(),
     ]
 
