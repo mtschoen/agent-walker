@@ -181,8 +181,8 @@ func walkGroupEvents(paths []string, slug, sessionID string, cutoff float64) []e
 				continue
 			}
 
-			model := strings.ToLower(string(msg.Model))
-			usd := costForTurn(msg.Usage, model, string(e.Timestamp))
+			model := lowercaseASCII(string(msg.Model))
+			usd := costFor(msg.Usage, model)
 
 			records = append(records, eventRecord{
 				TS:        ts,
@@ -218,7 +218,7 @@ func runEvents(rawArgs []string) {
 	roots := ResolveRoots(primary, primaryExplicit, args.extraProjectsRoots,
 		args.archiveRoots, args.readConfig)
 	if len(roots) == 0 {
-		// Primary root doesn't exist — emit nothing, exit 0 (matches cost-mode
+		// Primary root doesn't exist - emit nothing, exit 0 (matches cost-mode
 		// empty-fleet behavior).
 		return
 	}
@@ -261,7 +261,7 @@ func runEvents(rawArgs []string) {
 		records = append(records, v...)
 	}
 
-	// Sort for deterministic output: (ts, session_id, model) — matches the
+	// Sort for deterministic output: (ts, session_id, model) - matches the
 	// multiset tiebreaker in SPEC §events §Ordering.
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].TS != records[j].TS {

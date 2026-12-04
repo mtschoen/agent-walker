@@ -235,124 +235,7 @@ type message struct {
 	Role  lenientString `json:"role"`
 	ID    lenientString `json:"id"`
 	Model lenientString `json:"model"`
-	Usage *usage        `json:"usage"`
-}
-
-type usage struct {
-	InputTokens              lenientCount   `json:"input_tokens"`
-	OutputTokens             lenientCount   `json:"output_tokens"`
-	CacheReadInputTokens     lenientCount   `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens lenientCount   `json:"cache_creation_input_tokens"`
-	ServerToolUse            *serverToolUse `json:"server_tool_use"`
-}
-
-// serverToolUse is the nested usage.server_tool_use object; nil when absent.
-type serverToolUse struct {
-	WebSearchRequests lenientCount `json:"web_search_requests"`
-}
-
-// lenientString unmarshals a JSON string; any other type is an absent field.
-type lenientString string
-
-func (s *lenientString) UnmarshalJSON(b []byte) error {
-	var v string
-	if err := sonic.Unmarshal(b, &v); err == nil {
-		*s = lenientString(v)
-	}
-	return nil
-}
-
-// lenientCount accepts any JSON number, truncated toward zero; values outside
-// [0, math.MaxUint64] and non-number tokens are treated as absent (0).
-type lenientCount uint64
-
-func (c *lenientCount) UnmarshalJSON(b []byte) error {
-	var u uint64
-	if err := sonic.Unmarshal(b, &u); err == nil {
-		*c = lenientCount(u)
-		return nil
-	}
-	var f float64
-	if err := sonic.Unmarshal(b, &f); err == nil && f >= 0 && f < 18446744073709551616.0 {
-		*c = lenientCount(uint64(f))
-	}
-	return nil
-}
-
-// UnmarshalJSON on usage absorbs a non-object value as an absent subtree.
-func (u *usage) UnmarshalJSON(b []byte) error {
-	type usageAlias usage // drops the method set, avoiding recursion
-	var a usageAlias
-	if err := sonic.Unmarshal(b, &a); err == nil {
-		*u = usage(a)
-	}
-	return nil
-}
-
-// UnmarshalJSON on serverToolUse absorbs a non-object value the same way.
-func (s *serverToolUse) UnmarshalJSON(b []byte) error {
-	type stuAlias serverToolUse
-	var a stuAlias
-	if err := sonic.Unmarshal(b, &a); err == nil {
-		*s = serverToolUse(a)
-	}
-	return nil
-}
-
-// sonnet5StandardFrom is the intro->standard boundary for Sonnet 5. Intro
-// pricing runs through 2026-08-31 inclusive; standard applies from 2026-09-01
-// onward. Selection is a lexicographic compare of the turn's ISO-8601 date
-// prefix ("YYYY-MM-DD") against this string — monotonic for zero-padded dates,
-// no timezone math.
-const sonnet5StandardFrom = "2026-09-01"
-
-// ratesForModel returns (inputPerMTok, outputPerMTok) for a model string.
-// datePrefix is the turn's ISO-8601 timestamp (only its leading 10-char
-// "YYYY-MM-DD" is consulted, and only for the sonnet-5 family).
-func ratesForModel(model, datePrefix string) (float64, float64) {
-	lower := strings.ToLower(model)
-	switch {
-	// fable/mythos first: the Fable family bills at $10/$50 and must win
-	// before any substring that could collide.
-	case strings.Contains(lower, "fable"), strings.Contains(lower, "mythos"):
-		return 10.0, 50.0
-	case strings.Contains(lower, "opus"):
-		return 5.0, 25.0
-	case strings.Contains(lower, "haiku"):
-		return 1.0, 5.0
-	// sonnet-5 BEFORE the generic sonnet default. "sonnet-5" does NOT match
-	// "claude-sonnet-4-5" (no such substring), so Sonnet 4.5 keeps the
-	// generic sonnet rates below, date-independent.
-	case strings.Contains(lower, "sonnet-5"):
-		if len(datePrefix) >= 10 && datePrefix[:10] >= sonnet5StandardFrom {
-			return 3.0, 15.0 // standard
-		}
-		return 2.0, 10.0 // intro
-	default: // sonnet or unknown -> sonnet
-		return 3.0, 15.0
-	}
-}
-
-// webSearchCostUSD is the flat charge per server-side web search request
-// (billed $10 / 1,000), added on top of token cost. Matches SPEC.md.
-const webSearchCostUSD = 0.01
-
-// costForTurn computes the dollar cost of one assistant turn. datePrefix is
-// the turn's ISO-8601 timestamp, threaded through for date-aware sonnet-5.
-func costForTurn(u *usage, model, datePrefix string) float64 {
-	if u == nil {
-		return 0
-	}
-	inputRate, outputRate := ratesForModel(model, datePrefix)
-	tokenCost := (float64(u.InputTokens)*inputRate +
-		float64(u.CacheReadInputTokens)*inputRate*0.10 +
-		float64(u.CacheCreationInputTokens)*inputRate*1.25 +
-		float64(u.OutputTokens)*outputRate) / 1_000_000.0
-	var webSearches uint64
-	if u.ServerToolUse != nil {
-		webSearches = uint64(u.ServerToolUse.WebSearchRequests)
-	}
-	return tokenCost + float64(webSearches)*webSearchCostUSD
+	Usage Usage         `json:"usage"`
 }
 
 // parseISO8601 parses an ISO 8601 timestamp (with optional Z suffix) to a
@@ -434,7 +317,7 @@ func walkGroup(paths []string, periodCutoff, winStart float64) groupResult {
 				continue
 			}
 
-			cost := costForTurn(msg.Usage, string(msg.Model), string(e.Timestamp))
+			cost := costFor(msg.Usage, string(msg.Model))
 			if ts >= periodCutoff {
 				result.trailing += cost
 			}
