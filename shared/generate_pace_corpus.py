@@ -24,6 +24,9 @@ Each scenario directory holds:
 
 The expected values come from `reference_walk` below, an independent Python
 walk over the files this script wrote, following SPEC.md "pace-hourly".
+
+Over 500 lines on purpose: one scenario builder per SPEC rule plus the
+reference walk, kept together so the walk and the fixtures cannot drift.
 """
 
 from __future__ import annotations
@@ -147,13 +150,7 @@ def as_turn(entry: dict) -> tuple[dict, bool] | None:
         return None
     if entry.get("type") == "PLANNER_RESPONSE":
         step_index = entry.get("step_index")
-        is_number = isinstance(step_index, (int, float)) and not isinstance(
-            step_index, bool
-        )
-        sanitized = dict(entry)
-        if not is_number:
-            sanitized.pop("step_index", None)
-        return normalize_antigravity(sanitized), True
+        return normalize_antigravity(entry), True
     message = entry.get("message")
     if isinstance(message, dict) and message.get("role") == "assistant":
         return {"timestamp": entry.get("timestamp"), "message": message}, False
@@ -290,10 +287,10 @@ def repr_number(value: float) -> str:
 def scenario_bucket_edges() -> Scenario:
     scenario = Scenario("bucket_edges")
     start = scenario.win_start
-    # The last offset lands past the final bucket. The brief's `now + 1`
-    # falls inside the last bucket under the floor formula, so it would pin
-    # the SPEC's ambiguity ("after now is dropped") instead of the bucket rule.
-    offsets = [-1, 0, 3599.999, 3600, scenario.now - start, scenario.now - start + 3600]
+    # now + 1 still lands in the last bucket and counts (only the bucket
+    # index is range-checked); now + 3600 is past the last bucket and drops.
+    span = scenario.now - start
+    offsets = [-1, 0, 3599.999, 3600, span, span + 1, span + 3600]
     lines = [
         claude_line(start + offset, SONNET_46, f"edge-{index}", index + 1)
         for index, offset in enumerate(offsets)
@@ -310,8 +307,7 @@ def scenario_single_bucket() -> Scenario:
 
 def scenario_now_before_window() -> Scenario:
     scenario = Scenario("now_before_window", win_start=NOW, now=NOW - 100)
-    # One hour past the start: past the single bucket, so it is dropped under
-    # either reading of "after now" (see bucket_edges).
+    # One hour past the start: past the single bucket, so it is dropped.
     scenario.write("proj/late.jsonl", [claude_line(NOW + 3600, SONNET_46, "late", 1)])
     return scenario
 

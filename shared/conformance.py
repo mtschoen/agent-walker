@@ -1941,6 +1941,8 @@ def _pace_hourly_mismatch(got: dict, expected: dict) -> str | None:
     if not isinstance(hourly, list) or len(hourly) != len(want):
         return f"len(hourly) {len(hourly) if isinstance(hourly, list) else hourly!r} != {len(want)}"
     for index, (got_value, want_value) in enumerate(zip(hourly, want)):
+        if not isinstance(got_value, (int, float)) or isinstance(got_value, bool):
+            return f"hourly[{index}] {got_value!r} is not a number"
         if abs(got_value - want_value) > TOLERANCE:
             return f"hourly[{index}] {got_value} != {want_value}"
     return None

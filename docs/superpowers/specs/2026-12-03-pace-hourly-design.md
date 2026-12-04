@@ -132,8 +132,8 @@ and `pace_walk.py`.
 - **Line shape:** a JSON line whose `type` is `"PLANNER_RESPONSE"` is treated
   as an assistant turn with:
   - timestamp from `created_at` (same ISO 8601 parse);
-  - message id `agy-step:<step_index>` when `step_index` is present, no id
-    otherwise;
+  - message id `agy-step:<step_index>` when `step_index` is present (any
+    non-null value, rendered as its text, number or string), no id otherwise;
   - model from `model`;
   - `input_tokens` from `input_tokens`, cache read from `cache_read_tokens`,
     cache write from `cache_creation_tokens` (no TTL split, so the 5-minute

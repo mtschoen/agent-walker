@@ -304,7 +304,7 @@ treated as an assistant turn, in place of rule 2, with these fields:
 | Turn field          | Source                                                  |
 | ------------------- | ------------------------------------------------------- |
 | timestamp           | `created_at` (same ISO 8601 parse)                      |
-| message id          | `agy-step:<step_index>` when `step_index` is present, none otherwise |
+| message id          | `agy-step:<step_index>` when `step_index` is present (any non-null value, rendered as its text, number or string), none otherwise |
 | model               | `model`                                                 |
 | `input_tokens`      | `input_tokens`                                          |
 | cache read          | `cache_read_tokens`                                     |
@@ -653,7 +653,9 @@ per-group dedup are as in `cost`, including the Antigravity layout.
 - Line-level: the accept rules above with cutoff `ts >= win_start`.
 - **Bucket rule.** Each accepted turn adds its cost to bucket
   `floor((ts - win_start) / 3600)` when that index is inside `[0, buckets)`.
-  A turn timestamped after `now` falls outside and is dropped.
+  A turn timestamped after `now` is dropped only when its index is at or past
+  `buckets`; a turn up to the end of the last bucket (for example `now + 1`)
+  still counts there. There is no separate `ts > now` check.
 - **Id-marking order.** A message id is added to the group's seen set only
   after the line passes every other check (parseable timestamp, in window).
   A truncated or out-of-window copy must not suppress a later valid copy.
