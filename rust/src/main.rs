@@ -7,12 +7,14 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::transcript::{cost_for, discover_groups, Entry};
+use crate::pricing::cost_for;
+use crate::transcript::{discover_groups, Entry};
 
 mod archive;
 mod beacons;
 mod content;
 mod events;
+mod pricing;
 mod search;
 mod transcript;
 mod walker_roots;
@@ -225,9 +227,9 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if ts < earliest {
                 continue;
             }
-            let usage = msg.usage.unwrap_or_default();
+            let usage = msg.usage;
             let model = msg.model.unwrap_or_default();
-            let c = cost_for(&usage, &model, &ts_str);
+            let c = cost_for(&usage, &model);
             if ts >= period_cutoff {
                 trailing += c;
             }

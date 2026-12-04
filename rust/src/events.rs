@@ -8,7 +8,8 @@ use serde::Serialize;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use crate::transcript::{cost_for, discover_groups, Entry};
+use crate::pricing::cost_for;
+use crate::transcript::{discover_groups, Entry};
 use crate::{current_unix, parse_iso8601, walker_roots};
 
 // ── Output record ─────────────────────────────────────────────────────────────
@@ -183,9 +184,9 @@ fn walk_group_events(
                 continue;
             }
 
-            let usage = msg.usage.unwrap_or_default();
+            let usage = msg.usage;
             let model = msg.model.unwrap_or_default().to_ascii_lowercase();
-            let usd = cost_for(&usage, &model, &ts_str);
+            let usd = cost_for(&usage, &model);
 
             records.push(EventRecord {
                 ts,
