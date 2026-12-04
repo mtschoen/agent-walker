@@ -70,6 +70,15 @@ where
     }
 }
 
+/// Usage from an already-parsed `usage` member; non-objects count as zero.
+pub(crate) fn lenient_usage(value: serde_json::Value) -> Usage {
+    if value.is_object() {
+        Usage::deserialize(value).unwrap_or_default()
+    } else {
+        Usage::default()
+    }
+}
+
 /// A JSON number in [0, 2^64) is truncated; other values count as zero.
 pub(crate) fn lenient_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     serde_json::Value::deserialize(deserializer).map(coerce_count)

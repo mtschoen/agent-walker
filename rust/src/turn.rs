@@ -1,10 +1,10 @@
 use std::fmt;
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{value::RawValue, Value};
+use serde_json::Value;
 
-use crate::pricing::{coerce_count, lenient_object, Usage};
+use crate::pricing::{coerce_count, lenient_usage, Usage};
 
 #[derive(Default)]
 pub(crate) struct Turn {
@@ -15,16 +15,112 @@ pub(crate) struct Turn {
     pub is_antigravity: bool,
 }
 
-#[derive(Deserialize)]
+/// The `message` object of a Claude transcript line, parsed in the same pass
+/// as the line itself. Anything that is not a well-formed message (wrong JSON
+/// type, repeated known member, wrong tuple arity) yields `None` without
+/// failing the line, matching the previous two-pass behavior.
+#[derive(Default)]
 struct Message {
-    #[serde(default, deserialize_with = "lenient_string")]
     role: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
     id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
     model: Option<String>,
-    #[serde(default, deserialize_with = "lenient_object")]
     usage: Usage,
+}
+
+struct MaybeMessage(Option<Message>);
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum MessageField {
+    Role,
+    Id,
+    Model,
+    Usage,
+    #[serde(other)]
+    Other,
+}
+
+struct MessageVisitor;
+
+impl<'de> Visitor<'de> for MessageVisitor {
+    type Value = MaybeMessage;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a message")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut fields: M) -> Result<Self::Value, M::Error> {
+        let mut message = Message::default();
+        let mut seen = [false; 4];
+        let mut valid = true;
+        while let Some(field) = fields.next_key()? {
+            let slot = match field {
+                MessageField::Role => 0,
+                MessageField::Id => 1,
+                MessageField::Model => 2,
+                MessageField::Usage => 3,
+                MessageField::Other => {
+                    fields.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            valid &= !seen[slot];
+            seen[slot] = true;
+            match slot {
+                0 => message.role = string_value(fields.next_value()?),
+                1 => message.id = string_value(fields.next_value()?),
+                2 => message.model = string_value(fields.next_value()?),
+                _ => message.usage = lenient_usage(fields.next_value()?),
+            }
+        }
+        Ok(MaybeMessage(valid.then_some(message)))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
+        let mut values = Vec::with_capacity(4);
+        while let Some(value) = items.next_element::<Value>()? {
+            values.push(value);
+        }
+        let Ok([role, id, model, usage]) = <[Value; 4]>::try_from(values) else {
+            return Ok(MaybeMessage(None));
+        };
+        Ok(MaybeMessage(Some(Message {
+            role: string_value(role),
+            id: string_value(id),
+            model: string_value(model),
+            usage: lenient_usage(usage),
+        })))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(MaybeMessage(None))
+    }
+}
+
+impl<'de> Deserialize<'de> for MaybeMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(MessageVisitor)
+    }
 }
 
 fn string_value(value: Value) -> Option<String> {
@@ -32,10 +128,6 @@ fn string_value(value: Value) -> Option<String> {
         Value::String(text) => Some(text),
         _ => None,
     }
-}
-
-fn lenient_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    Value::deserialize(deserializer).map(string_value)
 }
 
 fn step_id(value: Value) -> Option<String> {
@@ -82,7 +174,7 @@ impl<'de> Visitor<'de> for TurnVisitor {
 
     fn visit_map<M: MapAccess<'de>>(self, mut fields: M) -> Result<Self::Value, M::Error> {
         let mut claude_timestamp = None;
-        let mut message: Option<&RawValue> = None;
+        let mut message: Option<Message> = None;
         let mut planner = Turn::default();
 
         while let Some(field) = fields.next_key()? {
@@ -92,7 +184,7 @@ impl<'de> Visitor<'de> for TurnVisitor {
                         fields.next_value::<Value>()?.as_str() == Some("PLANNER_RESPONSE");
                 }
                 Field::Timestamp => claude_timestamp = string_value(fields.next_value()?),
-                Field::Message => message = Some(fields.next_value()?),
+                Field::Message => message = fields.next_value::<MaybeMessage>()?.0,
                 Field::CreatedAt => planner.timestamp = string_value(fields.next_value()?),
                 Field::StepIndex => planner.message_id = step_id(fields.next_value()?),
                 Field::Model => planner.model = string_value(fields.next_value()?),
@@ -117,7 +209,6 @@ impl<'de> Visitor<'de> for TurnVisitor {
             return Ok(AssistantTurn(Some(planner)));
         }
         let claude = message
-            .and_then(|raw| serde_json::from_str::<Message>(raw.get()).ok())
             .filter(|message| message.role.as_deref() == Some("assistant"))
             .map(|message| Turn {
                 timestamp: claude_timestamp,
@@ -172,6 +263,41 @@ mod tests {
             odd.usage.input_tokens + odd.usage.cache_read_input_tokens + odd.usage.output_tokens,
             0
         );
+    }
+
+    #[test]
+    fn malformed_messages_are_skipped_without_failing_the_line() {
+        let wrap = |message: &str| {
+            read_turn(&format!(
+                r#"{{"timestamp":"t","message":{message},"type":"assistant"}}"#
+            ))
+        };
+        let good =
+            r#"{"role":"assistant","id":"m","model":"x","usage":{"input_tokens":5},"extra":[1]}"#;
+        let turn = wrap(good).unwrap();
+        assert_eq!(turn.message_id.as_deref(), Some("m"));
+        assert_eq!(turn.usage.input_tokens, 5);
+        for bad in [
+            "true",
+            "-1",
+            "1",
+            "1.5",
+            r#""assistant""#,
+            "null",
+            r#"["assistant","m","x"]"#,
+            r#"["assistant","m","x",{},1]"#,
+            r#"{"role":"assistant","role":"assistant"}"#,
+            r#"{"role":"assistant","usage":{},"usage":{}}"#,
+        ] {
+            assert!(wrap(bad).is_none(), "{bad}");
+        }
+        let tuple = wrap(r#"["assistant","m",7,{"input_tokens":3}]"#).unwrap();
+        assert_eq!(tuple.message_id.as_deref(), Some("m"));
+        assert!(tuple.model.is_none());
+        assert_eq!(tuple.usage.input_tokens, 3);
+        let lenient = wrap(r#"{"role":"assistant","usage":5,"id":"","model":{}}"#).unwrap();
+        assert!(lenient.message_id.is_none() && lenient.model.is_none());
+        assert_eq!(lenient.usage.input_tokens, 0);
     }
 
     #[test]
