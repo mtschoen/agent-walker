@@ -1,0 +1,14 @@
+{
+  "args": [
+    "--win-start",
+    "1779989200",
+    "--now",
+    "1780000000",
+    "--projects-root",
+    "{root}",
+    "--pool",
+    "banana"
+  ],
+  "exit": 2,
+  "stderr_contains": "--pool"
+}

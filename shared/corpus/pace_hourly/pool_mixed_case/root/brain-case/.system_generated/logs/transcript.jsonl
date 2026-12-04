@@ -1,0 +1,2 @@
+{"type":"PLANNER_RESPONSE","created_at":"2026-05-28T17:28:20.000Z","input_tokens":100000,"cache_read_tokens":50000,"cache_creation_tokens":10000,"output_tokens":20000,"step_index":1,"model":"Gemini-3-Pro"}
+{"type":"PLANNER_RESPONSE","created_at":"2026-05-28T18:28:20.000Z","input_tokens":200000,"cache_read_tokens":100000,"cache_creation_tokens":20000,"output_tokens":40000,"step_index":2,"model":"Claude-Opus-5-5"}

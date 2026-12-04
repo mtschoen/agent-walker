@@ -48,6 +48,7 @@ COST_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "cost_archive"
 SEARCH_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "search_archive"
 ARCHIVE_SUBCOMMANDS_CORPUS = ROOT / "shared" / "corpus" / "archive_subcommands"
 EVENTS_CORPUS = ROOT / "shared" / "corpus" / "events"
+PACE_HOURLY_CORPUS = ROOT / "shared" / "corpus" / "pace_hourly"
 EVENTS_EXPECTED = EVENTS_CORPUS / "expected_events.json"
 EXPECTED_LATEST = BEACON_CORPUS / "expected_latest.json"
 EXPECTED_HISTORY = BEACON_CORPUS / "expected_history.json"
@@ -1895,6 +1896,102 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
     return all_ok
 
 
+def _pace_hourly_expected_buckets(expected: dict) -> list[float]:
+    """Dense hourly list from either expected form (dense or sparse)."""
+    if "hourly" in expected:
+        return expected["hourly"]
+    dense = [0.0] * expected["buckets"]
+    for index, value in expected["nonzero"].items():
+        dense[int(index)] = value
+    return dense
+
+
+def _stage_pace_hourly_roots(scenario: Path, expected: dict, staging: Path) -> dict:
+    """Copy the scenario trees into `staging` and re-pin the aged mtimes.
+
+    Git checkout resets every mtime to checkout time, so the files the prune
+    must skip are aged here at run time, 30 days before `--win-start`.
+    """
+    source = scenario / "root"
+    if "source_tree" in expected:
+        source = CORPUS / expected["source_tree"]
+    roots = {"{root}": staging / "root", "{root2}": staging / "root2"}
+    for token, destination in roots.items():
+        origin = source if token == "{root}" else scenario / "root2"
+        if origin.is_dir():
+            shutil.copytree(origin, destination)
+        else:
+            destination.mkdir()
+    args = expected["args"]
+    win_start = (
+        float(args[args.index("--win-start") + 1]) if "--win-start" in args else 0.0
+    )
+    aged = win_start - 30 * 86400
+    for relative in expected.get("aged_files", []):
+        os.utime(roots["{root}"] / relative, (aged, aged))
+    return roots
+
+
+def _pace_hourly_mismatch(got: dict, expected: dict) -> str | None:
+    """First difference between a pace-hourly result and the expectation."""
+    want = _pace_hourly_expected_buckets(expected)
+    hourly = got.get("hourly")
+    if got.get("buckets") != expected["buckets"]:
+        return f"buckets {got.get('buckets')} != {expected['buckets']}"
+    if not isinstance(hourly, list) or len(hourly) != len(want):
+        return f"len(hourly) {len(hourly) if isinstance(hourly, list) else hourly!r} != {len(want)}"
+    for index, (got_value, want_value) in enumerate(zip(hourly, want)):
+        if abs(got_value - want_value) > TOLERANCE:
+            return f"hourly[{index}] {got_value} != {want_value}"
+    return None
+
+
+def check_pace_hourly(lang: str, binary: Path) -> bool:
+    """Run `pace-hourly` against every scenario in corpus/pace_hourly."""
+    if not PACE_HOURLY_CORPUS.is_dir():
+        print(
+            f"  [{lang:>4s}] pace-hourly corpus missing -- run generate_pace_corpus.py"
+        )
+        return False
+    all_ok = True
+    for scenario in sorted(
+        path for path in PACE_HOURLY_CORPUS.iterdir() if path.is_dir()
+    ):
+        expected = json.loads((scenario / "expected.json").read_text(encoding="utf-8"))
+        label = f"pace-hourly/{scenario.name}"
+        with tempfile.TemporaryDirectory(prefix="walker-pace-") as tmp:
+            roots = _stage_pace_hourly_roots(scenario, expected, Path(tmp))
+            args = [
+                str(roots[arg]) if arg in roots else arg for arg in expected["args"]
+            ]
+            result = run_captured(
+                [str(binary), "pace-hourly", *args, "--no-config"],
+                text=True,
+                encoding="utf-8",
+                timeout=SEARCH_TEST_TIMEOUT,
+            )
+        problem = None
+        if result.returncode != expected["exit"]:
+            problem = f"exit {result.returncode} != {expected['exit']}"
+        elif expected["exit"] == 2 and (
+            expected.get("stderr_contains", "") not in result.stderr
+            or not result.stderr.strip()
+        ):
+            problem = f"exit 2 stderr lacks {expected.get('stderr_contains', '')!r}"
+        elif expected["exit"] == 0:
+            try:
+                problem = _pace_hourly_mismatch(
+                    json.loads(result.stdout.strip().splitlines()[-1]), expected
+                )
+            except (IndexError, json.JSONDecodeError) as exc:
+                problem = f"unparseable stdout: {exc}"
+        print(f"  [{lang:>4s}] {label:38s} {'FAIL' if problem else ' OK '}")
+        if problem:
+            print(f"        {problem}")
+            all_ok = False
+    return all_ok
+
+
 def check_help(lang: str, binary: Path) -> bool:
     """Parity guard for the friendly help / default output.
 
@@ -1908,6 +2005,7 @@ def check_help(lang: str, binary: Path) -> bool:
         "cost",
         "search",
         "events",
+        "pace-hourly",
         "beacons-latest",
         "beacons-history",
         "--period",
@@ -2397,6 +2495,37 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             ["search", "hello", "--now", "x", "--no-config"],
             2,
             "--now",
+        ),
+        # pace-hourly takes --win-start (required) and --pool, never --period.
+        (
+            "pace-hourly: missing --win-start",
+            ["pace-hourly", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: unparseable --win-start",
+            ["pace-hourly", "--win-start", "x", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: --win-start missing value",
+            ["pace-hourly", "--win-start"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: --now missing value",
+            ["pace-hourly", "--win-start", "0", "--now"],
+            2,
+            "--now",
+        ),
+        (
+            "pace-hourly: unknown --pool",
+            ["pace-hourly", "--win-start", "0", "--pool", "banana", "--no-config"],
+            2,
+            "--pool",
         ),
         ("--version (cost)", ["--version"], 0, None),
         ("--version (events)", ["events", "--version"], 0, None),
@@ -4277,6 +4406,8 @@ def main():
         if not check_search_transcript_format(lang, binary):
             overall_ok = False
         if not check_events(lang, binary):
+            overall_ok = False
+        if not check_pace_hourly(lang, binary):
             overall_ok = False
         if not check_help(lang, binary):
             overall_ok = False

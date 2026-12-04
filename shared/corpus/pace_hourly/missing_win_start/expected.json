@@ -1,0 +1,10 @@
+{
+  "args": [
+    "--now",
+    "1780000000",
+    "--projects-root",
+    "{root}"
+  ],
+  "exit": 2,
+  "stderr_contains": "--win-start"
+}

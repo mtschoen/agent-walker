@@ -1,0 +1,3 @@
+{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":100000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":10000,"output_tokens":20000},"id":"carry-1","model":"claude-opus-5-5"},"timestamp":"2026-05-28T17:28:20.000Z"}
+{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":100000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":10000,"output_tokens":20000},"id":"carry-2","model":"claude-haiku-4-5"},"timestamp":"2026-05-28T16:26:40.000Z"}
+{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":200000,"cache_read_input_tokens":100000,"cache_creation_input_tokens":20000,"output_tokens":40000},"id":"carry-3"},"timestamp":"2026-05-28T18:28:20.000Z"}
