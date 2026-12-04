@@ -205,7 +205,7 @@ static int run_cost(const std::vector<std::string> &argv) {
       args.projects_root, args.extra_projects_roots, args.archive_roots,
       args.read_config);
 
-  GroupMap groups = discover_groups(roots, earliest);
+  GroupMap groups = discover_groups(roots, earliest, true);
 
   size_t total_files = 0;
   for (auto &[key, paths] : groups)

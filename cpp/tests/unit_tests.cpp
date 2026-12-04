@@ -621,6 +621,183 @@ void test_parse_usage() {
          "an undecodable key inside cache_creation is skipped");
 }
 
+// Parses one line with read_turn; the returned strings are copied out because
+// the parser buffer is reused by the next call.
+struct TurnRead {
+  bool parsed = false;
+  walker::TurnFields fields;
+  std::string message_id;
+  std::string timestamp;
+  std::string model;
+};
+
+TurnRead turn_from_json(const char *json) {
+  static simdjson::ondemand::parser parser;
+  static std::string id_storage;
+  TurnRead read;
+  simdjson::padded_string text{std::string_view(json)};
+  simdjson::ondemand::document document;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS) {
+    expect(false, "turn fixture parses");
+    return read;
+  }
+  read.parsed = walker::read_turn(document, read.fields, id_storage);
+  read.message_id = std::string(read.fields.message_id);
+  read.timestamp = std::string(read.fields.timestamp);
+  read.model = std::string(read.fields.model);
+  return read;
+}
+
+std::string planner_line(const char *step_index_member) {
+  return std::string(R"({"type":"PLANNER_RESPONSE",)") + step_index_member +
+         R"("created_at":"2026-05-10T11:30:00.000Z","model":"carbon",)"
+         R"("input_tokens":1000,"cache_read_tokens":2000,)"
+         R"("cache_creation_tokens":500,"output_tokens":100})";
+}
+
+void test_read_turn_planner_response() {
+  TurnRead zero = turn_from_json(planner_line(R"("step_index":0,)").c_str());
+  expect(zero.parsed && zero.fields.is_assistant && zero.fields.is_antigravity,
+         "PLANNER_RESPONSE is an Antigravity assistant turn");
+  expect(zero.message_id == "agy-step:0", "step_index 0 gives agy-step:0");
+  expect(zero.timestamp == "2026-05-10T11:30:00.000Z" && zero.model == "carbon",
+         "created_at and model map to timestamp and model");
+  expect(zero.fields.usage.input_tokens == 1000 &&
+             zero.fields.usage.cache_read_tokens == 2000 &&
+             zero.fields.usage.cache_write_tokens == 500 &&
+             zero.fields.usage.output_tokens == 100 &&
+             zero.fields.usage.cache_write_5m_tokens == 0 &&
+             zero.fields.usage.cache_write_1h_tokens == 0 &&
+             zero.fields.usage.web_search_requests == 0,
+         "usage maps to flat cache write with no TTL split");
+  expect(turn_from_json(planner_line("").c_str()).message_id.empty(),
+         "absent step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":null,)").c_str())
+             .message_id.empty(),
+         "null step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":"7",)").c_str())
+                 .message_id == "agy-step:7",
+         "string step_index renders verbatim");
+  expect(turn_from_json(planner_line(R"("step_index":"",)").c_str())
+                 .message_id == "agy-step:",
+         "empty string step_index is still an id");
+  expect(turn_from_json(planner_line(R"("step_index":-3,)").c_str())
+                 .message_id == "agy-step:-3",
+         "negative integer step_index renders its text");
+  expect(turn_from_json(planner_line(R"("step_index":18446744073709551615,)")
+                            .c_str())
+                 .message_id == "agy-step:18446744073709551615",
+         "unsigned 64-bit step_index renders its text");
+  expect(turn_from_json(planner_line(R"("step_index":7.5,)").c_str())
+             .message_id.empty(),
+         "float step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":true,)").c_str())
+             .message_id.empty(),
+         "bool step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":{"a":1},)").c_str())
+             .message_id.empty(),
+         "object step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":1,"step_index":2,)")
+                            .c_str())
+                 .message_id == "agy-step:2",
+         "the last step_index wins");
+  expect(turn_from_json(planner_line(R"("step_index":1,"step_index":null,)")
+                            .c_str())
+             .message_id.empty(),
+         "a later null step_index clears the id");
+
+  TurnRead type_last = turn_from_json(
+      R"({"step_index":4,"created_at":"2026-05-10T11:30:00Z","input_tokens":9,)"
+      R"("type":"PLANNER_RESPONSE"})");
+  expect(type_last.fields.is_antigravity && type_last.message_id == "agy-step:4" &&
+             type_last.fields.usage.input_tokens == 9,
+         "type may follow the fields it selects");
+  TurnRead lenient = turn_from_json(
+      R"({"type":"PLANNER_RESPONSE","created_at":5,"model":7,)"
+      R"("input_tokens":"3","cache_read_tokens":-1,"cache_creation_tokens":2.9,)"
+      R"("output_tokens":true})");
+  expect(lenient.timestamp.empty() && lenient.model.empty() &&
+             lenient.fields.usage.input_tokens == 0 &&
+             lenient.fields.usage.cache_read_tokens == 0 &&
+             lenient.fields.usage.cache_write_tokens == 2 &&
+             lenient.fields.usage.output_tokens == 0,
+         "planner fields are coerced leniently");
+  TurnRead overrides_message = turn_from_json(
+      R"({"type":"PLANNER_RESPONSE","message":{"role":"user","id":"m"}})");
+  expect(overrides_message.fields.is_assistant && overrides_message.message_id.empty(),
+         "a PLANNER_RESPONSE line ignores any message object");
+  TurnRead other_type = turn_from_json(
+      R"({"type":"USER_INPUT","step_index":1,"created_at":"2026-05-10T11:30:00Z"})");
+  expect(other_type.parsed && !other_type.fields.is_assistant &&
+             !other_type.fields.is_antigravity,
+         "other Antigravity line types are not turns");
+  expect(!turn_from_json(R"({"type":5,"created_at":"x"})").fields.is_antigravity,
+         "a non-string type is not a planner response");
+  expect(turn_from_json(R"({"\ud800":1,"type":"PLANNER_RESPONSE"})")
+             .fields.is_antigravity,
+         "an undecodable top-level key is skipped");
+}
+
+void test_read_turn_claude_message() {
+  TurnRead assistant = turn_from_json(
+      R"({"timestamp":"2026-05-10T11:30:00Z","message":{"role":"assistant",)"
+      R"("id":"msg-1","model":"claude-opus-4-8","usage":{"input_tokens":5,)"
+      R"("cache_creation":{"ephemeral_1h_input_tokens":6}}}})");
+  expect(assistant.parsed && assistant.fields.is_assistant &&
+             !assistant.fields.is_antigravity && assistant.message_id == "msg-1" &&
+             assistant.model == "claude-opus-4-8" &&
+             assistant.timestamp == "2026-05-10T11:30:00Z" &&
+             assistant.fields.usage.input_tokens == 5 &&
+             assistant.fields.usage.cache_write_1h_tokens == 6,
+         "a Claude assistant line maps its message fields");
+  expect(!turn_from_json(R"({"message":{"role":"user"}})").fields.is_assistant,
+         "a user message is not an assistant turn");
+  expect(!turn_from_json(R"({"role":"assistant"})").fields.is_assistant,
+         "a line without a message object is not an assistant turn");
+  expect(!turn_from_json(R"({"message":"assistant"})").fields.is_assistant,
+         "a non-object message is not an assistant turn");
+  TurnRead odd = turn_from_json(
+      R"({"timestamp":5,"message":{"role":3,"id":"","model":9,"usage":4,)"
+      R"("\ud800":1,"role":"assistant"},"\ud800":2})");
+  expect(odd.fields.is_assistant && odd.message_id.empty() && odd.model.empty() &&
+             odd.timestamp.empty(),
+         "mistyped or undecodable message members are skipped");
+  expect(!turn_from_json("[1]").parsed, "a non-object line does not parse as a turn");
+}
+
+void test_discover_antigravity_brain() {
+  fs::path root = make_temp_dir("brain");
+  fs::remove_all(root);
+  write_file(root / "brain-a" / ".system_generated" / "logs" / "transcript.jsonl",
+             "{}\n");
+  write_file(root / "brain-b" / "notes.txt", "x");
+  write_file(root / "brain-c" / ".system_generated" / "logs" / "other.jsonl",
+             "{}\n");
+  fs::create_directories(root / "brain-d" / ".system_generated" / "logs" /
+                         "transcript.jsonl");
+  write_file(root / "stray.txt", "x");
+  write_file(root / "proj" / "sess.jsonl", "{}\n");
+
+  walker::GroupMap without = walker::discover_groups({{root, false}}, -1e308);
+  expect(without.count(walker::group_key("antigravity", "brain-a")) == 0 &&
+             without.count(walker::group_key("proj", "sess")) == 1,
+         "Antigravity groups are opt-in");
+  walker::GroupMap groups = walker::discover_groups({{root, false}}, -1e308, true);
+  auto found = groups.find(walker::group_key("antigravity", "brain-a"));
+  expect(groups.size() == 2 && found != groups.end() && found->second.size() == 1 &&
+             found->second[0] == root / "brain-a" / ".system_generated" /
+                                     "logs" / "transcript.jsonl",
+         "a brain directory yields its transcript under (antigravity, name)");
+  walker::GroupMap pruned =
+      walker::discover_groups({{root, false}}, 1e12, true);
+  expect(pruned.empty(), "the mtime prune applies to Antigravity transcripts");
+  walker::GroupMap twice =
+      walker::discover_groups({{root, false}, {root, false}}, -1e308, true);
+  expect(twice[walker::group_key("antigravity", "brain-a")].size() == 1,
+         "the first root to claim an Antigravity session wins");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -632,6 +809,9 @@ int main() {
   test_gemini_pro_matcher();
   test_prompt_tokens_and_saturation();
   test_parse_usage();
+  test_read_turn_planner_response();
+  test_read_turn_claude_message();
+  test_discover_antigravity_brain();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();

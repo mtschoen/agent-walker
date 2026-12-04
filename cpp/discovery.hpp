@@ -90,6 +90,29 @@ inline void for_each_transcript(const std::vector<ResolvedRoot> &roots,
   }
 }
 
+// Antigravity layout: a directory directly under a root that holds
+// .system_generated/logs/transcript.jsonl is one session. on_file(brain_id,
+// entry) gets the directory name and the transcript's directory entry.
+template <typename OnFile>
+inline void for_each_antigravity_transcript(
+    const std::vector<ResolvedRoot> &roots, OnFile &&on_file) {
+  for (const ResolvedRoot &resolved : roots) {
+    std::error_code iter_ec;
+    for (auto const &brain : fs::directory_iterator(resolved.path, iter_ec)) {
+      std::error_code type_ec;
+      if (!brain.is_directory(type_ec))
+        continue;
+      std::error_code transcript_ec;
+      fs::directory_entry transcript(
+          brain.path() / ".system_generated" / "logs" / "transcript.jsonl",
+          transcript_ec);
+      if (!transcript.is_regular_file(transcript_ec))
+        continue;
+      on_file(brain.path().filename().string(), transcript);
+    }
+  }
+}
+
 using GroupMap = std::unordered_map<std::string, std::vector<fs::path>>;
 
 // True when the entry's mtime is readable and earlier than `earliest`.
@@ -106,8 +129,11 @@ inline bool entry_mtime_before(const fs::directory_entry &entry,
 // Group transcripts by group_key(slug, session_id), pruning files whose
 // mtime is before `earliest`. Pass -infinity to disable the prune (skips
 // the mtime fetch entirely - beacons-history must see every transcript).
+// include_antigravity adds the ("antigravity", <directory>) groups; only the
+// modes that count Antigravity turns (cost, events) ask for them.
 inline GroupMap discover_groups(const std::vector<ResolvedRoot> &roots,
-                                double earliest) {
+                                double earliest,
+                                bool include_antigravity = false) {
   GroupMap groups;
   std::unordered_set<std::string> claimed;
   const bool prune = earliest > -std::numeric_limits<double>::infinity();
@@ -127,6 +153,21 @@ inline GroupMap discover_groups(const std::vector<ResolvedRoot> &roots,
           return;
         groups[group_key(slug, session_id)].push_back(entry.path());
       });
+  if (include_antigravity) {
+    for_each_antigravity_transcript(
+        roots, [&](const std::string &brain_id,
+                   const fs::directory_entry &entry) {
+          if (prune && entry_mtime_before(entry, earliest))
+            return;
+          std::string key = "antigravity";
+          key.push_back('\0');
+          key.append(brain_id);
+          key.push_back('\0');
+          if (!claimed.insert(std::move(key)).second)
+            return;
+          groups[group_key("antigravity", brain_id)].push_back(entry.path());
+        });
+  }
   return groups;
 }
 

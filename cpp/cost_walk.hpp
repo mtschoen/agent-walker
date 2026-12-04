@@ -8,6 +8,7 @@
 #include "archive.hpp"
 #include "common.hpp"
 #include "pricing.hpp"
+#include "turn.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -42,6 +43,7 @@ inline GroupResult walk_group(const std::vector<fs::path> &paths,
   double earliest = std::min(period_cutoff, win_start_unix);
   GroupResult result;
   std::unordered_set<std::string> seen_ids;
+  std::string id_storage;
 
   simdjson::ondemand::parser parser;
 
@@ -82,90 +84,26 @@ inline GroupResult walk_group(const std::vector<fs::path> &paths,
       if (parser.iterate(view).get(doc) != simdjson::SUCCESS)
         continue;
 
-      simdjson::ondemand::object root;
-      if (doc.get_object().get(root) != simdjson::SUCCESS)
+      walker::TurnFields turn;
+      if (!walker::read_turn(doc, turn, id_storage) || !turn.is_assistant)
         continue;
 
-      std::string_view timestamp_view;
-      bool has_timestamp = false;
-
-      bool is_assistant = false;
-      std::string_view message_id_view;
-      bool has_message_id = false;
-      std::string model;
-      Usage usage;
-      bool message_seen = false;
-
-      for (auto root_field : root) {
-        std::string_view key;
-        if (root_field.unescaped_key().get(key) != simdjson::SUCCESS)
-          continue;
-
-        if (key == "timestamp") {
-          if (root_field.value().get_string().get(timestamp_view) ==
-              simdjson::SUCCESS) {
-            has_timestamp = !timestamp_view.empty();
-          }
-        } else if (key == "message") {
-          simdjson::ondemand::object msg_obj;
-          if (root_field.value().get_object().get(msg_obj) != simdjson::SUCCESS)
-            continue;
-          message_seen = true;
-
-          for (auto msg_field : msg_obj) {
-            std::string_view msg_key;
-            if (msg_field.unescaped_key().get(msg_key) != simdjson::SUCCESS)
-              continue;
-
-            if (msg_key == "role") {
-              std::string_view role_view;
-              if (msg_field.value().get_string().get(role_view) ==
-                  simdjson::SUCCESS) {
-                is_assistant = (role_view == "assistant");
-              }
-            } else if (msg_key == "id") {
-              std::string_view id_view;
-              if (msg_field.value().get_string().get(id_view) == simdjson::SUCCESS) {
-                if (!id_view.empty()) {
-                  message_id_view = id_view;
-                  has_message_id = true;
-                }
-              }
-            } else if (msg_key == "model") {
-              std::string_view model_view;
-              if (msg_field.value().get_string().get(model_view) ==
-                  simdjson::SUCCESS) {
-                model.assign(model_view.data(), model_view.size());
-              }
-            } else if (msg_key == "usage") {
-              simdjson::ondemand::object usage_obj;
-              if (msg_field.value().get_object().get(usage_obj) != simdjson::SUCCESS)
-                continue;
-              usage = walker::parse_usage(usage_obj);
-            }
-          }
-        }
-      }
-
-      if (!message_seen || !is_assistant)
-        continue;
-
-      if (has_message_id) {
-        std::string mid(message_id_view);
+      if (!turn.message_id.empty()) {
+        std::string mid(turn.message_id);
         if (!seen_ids.insert(std::move(mid)).second)
           continue;
       }
 
-      if (!has_timestamp)
+      if (turn.timestamp.empty())
         continue;
-      auto ts_opt = parse_iso8601(timestamp_view);
+      auto ts_opt = parse_iso8601(turn.timestamp);
       if (!ts_opt)
         continue;
       double ts = *ts_opt;
       if (ts < earliest)
         continue;
 
-      double cost = cost_for(usage, model);
+      double cost = cost_for(turn.usage, turn.model);
 
       if (ts >= period_cutoff)
         result.trailing += cost;
