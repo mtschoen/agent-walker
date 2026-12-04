@@ -44,6 +44,9 @@ echo installed %WALKER_BIN% -^> %INSTALL_DIR%\agent-walker.exe ^(alias: claude-w
 REM Smoke test: bare-flag invocation routes to cost mode.
 "%INSTALL_DIR%\agent-walker.exe" --period 86400 --win-start 0 >nul || goto :smoke_failed
 echo smoke test ok
+REM Smoke test: the pace-hourly subcommand exits 0 over an empty window.
+"%INSTALL_DIR%gent-walker.exe" pace-hourly --win-start 0 --now 10 >nul || goto :smoke_failed
+echo pace-hourly smoke test ok
 
 copy /Y "%SCRIPT_DIR%search\session_search.py" "%INSTALL_DIR%\agent-walker-search.py" >nul || goto :error
 copy /Y "%SCRIPT_DIR%search\opencode_search.py" "%INSTALL_DIR%\opencode_search.py" >nul || goto :error

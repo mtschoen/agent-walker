@@ -93,6 +93,14 @@ else
     exit 1
 fi
 
+# Smoke test: the pace-hourly subcommand exits 0 over an empty window.
+if "$target" pace-hourly --win-start 0 --now 10 >/dev/null; then
+    echo "pace-hourly smoke test ok"
+else
+    echo "pace-hourly smoke test FAILED" >&2
+    exit 1
+fi
+
 # The session-search CLI needs Python 3.10+. Hosts expose it as python3,
 # python, or only a versioned python3.N, so probe each candidate and bake the
 # first usable one into the installed launcher.

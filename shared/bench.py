@@ -3,7 +3,7 @@
 Usage:
     python shared/bench.py [--runs 5] [--mode MODE] [--all-modes]
                            [--corpus DIR] [--target-mb 150] [--regen]
-                           [--interleave] [--no-python] [--live] [<lang> ...]
+                           [--interleave] [--live] [<lang> ...]
 
 By default the bench runs against a FIXED synthetic perf corpus
 (`shared/corpus-perf/`, auto-generated via generate_perf_corpus.py if absent)
@@ -19,12 +19,6 @@ Modes (`--mode`, or `--all-modes` for every applicable one):
     beacons-latest  newest beacon in one pinned session (corpus only)
     search          full-text scan for the pinned pattern (corpus only)
 
-In `cost` mode the Python reference is the real shipping statusline parallel
-fleet-walk (`statusline_lib.pace._walk_pace_hourly`), pointed at the corpus
-and summed to a USD total -- the only remaining pure-Python fleet walker.
-The other modes have no Python implementation (statusline shells out to the
-native walker), so their Python row is skipped.
-
 By default the native impls run sequentially (rust x N, then cpp x N, ...);
 `--interleave` round-robins them after a warm-up so background noise smears
 evenly. Reports min / median / max wall-clock, the median walker-reported
@@ -36,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import time
@@ -45,7 +38,6 @@ from pathlib import Path
 from process_safe import run_captured, run_inherit
 
 ROOT = Path(__file__).resolve().parent.parent
-HOME = Path(os.path.expanduser("~"))
 DEFAULT_CORPUS = ROOT / "shared" / "corpus-perf"
 
 CANDIDATES = {
@@ -275,30 +267,6 @@ def time_binaries_interleaved(specs: list, mode: str, ctx: dict, runs: int):
     return elapsed, walker, heads, errors
 
 
-def time_python_cost(ctx: dict, runs: int):
-    """Bench the shipping statusline parallel Python fleet-walk against the corpus.
-
-    `_walk_pace_hourly` is the only remaining pure-Python fleet walker; it
-    resolves roots via `_walker_root_list`, which we monkeypatch to the corpus.
-    Summing its hourly buckets yields a USD total comparable to native cost mode.
-    """
-    sys.path.insert(0, str(HOME / "schoen-claude-status"))
-    try:
-        import statusline_lib.pace as pace
-    except ImportError as e:
-        return None, None, f"could not import statusline_lib.pace: {e}"
-    if ctx["root"] is not None:
-        root = str(ctx["root"])
-        pace._walker_root_list = lambda: [root]
-    elapsed, total = [], 0.0
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        hourly = pace._walk_pace_hourly(ctx["win_start"])
-        elapsed.append((time.perf_counter() - t0) * 1000)
-        total = sum(hourly)
-    return elapsed, f"trailing=${total:.2f} (hourly-pace fleet walk)", None
-
-
 def fmt_stats(label: str, elapsed: list, walker: list, head: str):
     e = sorted(elapsed)
     median = e[len(e) // 2]
@@ -314,21 +282,11 @@ def fmt_stats(label: str, elapsed: list, walker: list, head: str):
     return line, median
 
 
-def run_mode(
-    mode: str, specs: list, ctx: dict, runs: int, interleave: bool, do_python: bool
-):
+def run_mode(mode: str, specs: list, ctx: dict, runs: int, interleave: bool):
     print(f"\n=== mode: {mode} ===")
     medians: dict[str, float] = {}
 
-    if mode == "cost" and do_python:
-        elapsed, head, err = time_python_cost(ctx, runs)
-        if err:
-            print(f"  {'python':18s}  SKIP  {err}")
-        else:
-            line, m = fmt_stats("python (parallel)", elapsed, [], head)
-            print(line)
-            medians["python"] = m
-    elif mode in CORPUS_ONLY_MODES and ctx["live"]:
+    if mode in CORPUS_ONLY_MODES and ctx["live"]:
         print(f"  (skipped: {mode} needs the corpus manifest's pinned id/pattern)")
         return medians
 
@@ -392,7 +350,6 @@ def main():
         help="Bench the live ~/.claude/projects fleet instead of the fixed corpus",
     )
     parser.add_argument("--interleave", action="store_true")
-    parser.add_argument("--no-python", action="store_true")
     parser.add_argument("langs", nargs="*", default=None)
     args = parser.parse_args()
 
@@ -424,7 +381,7 @@ def main():
         specs.append((lang, binary))
 
     for mode in modes:
-        run_mode(mode, specs, ctx, args.runs, args.interleave, not args.no_python)
+        run_mode(mode, specs, ctx, args.runs, args.interleave)
 
 
 if __name__ == "__main__":

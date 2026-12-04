@@ -70,9 +70,11 @@ Help is shown (full overview to stdout, exit 0) when **any** of:
 3. The first argument is a known subcommand and the *next* argument is
    `-h` or `--help` (e.g. `walker search --help`).
 
-The overview lists every subcommand with a one-line description and the
-**cost**-mode flag table (the common case). Per-subcommand flag tables are
-out of scope for now: `walker search --help` shows the same overview.
+The overview lists every subcommand with a one-line description, the
+**cost**-mode flag table (the common case) and a short `PACE-HOURLY OPTIONS`
+block, since that mode takes `--pool` and no `--period`. Other
+per-subcommand flag tables are out of scope for now: `walker search --help`
+shows the same overview.
 Exact wording is per-impl and NOT conformance-pinned; the parity guard
 asserts only structure: exit 0, and stdout containing `USAGE`, every
 subcommand name, and `--period`. The reference text:
@@ -241,8 +243,8 @@ probes exact filenames instead of enumerating and emits no such line at all.
 Group by `(parent_dir_name, session_id)` where `session_id` is the parent
 file's stem or the subagent's grandparent dir name.
 
-**Antigravity layout.** In addition to the layout above, under any claude-code
-layout root a directory `<root>/<id>/` that contains
+**Antigravity layout.** In addition to the layout above, under any root (live
+or expanded from an archive) a directory `<root>/<id>/` that contains
 `.system_generated/logs/transcript.jsonl` contributes that file as the group
 `("antigravity", <id>)`, with session key `("antigravity", <id>)`. The same
 mtime prune applies. Antigravity discovery applies to `cost`, `events` and
@@ -304,13 +306,18 @@ treated as an assistant turn, in place of rule 2, with these fields:
 | Turn field          | Source                                                  |
 | ------------------- | ------------------------------------------------------- |
 | timestamp           | `created_at` (same ISO 8601 parse)                      |
-| message id          | `agy-step:<step_index>` when `step_index` is present (any non-null value, rendered as its text, number or string), none otherwise |
+| message id          | `agy-step:<step_index>` when `step_index` is an integer or string (see below), none otherwise |
 | model               | `model`                                                 |
 | `input_tokens`      | `input_tokens`                                          |
 | cache read          | `cache_read_tokens`                                     |
 | cache write         | `cache_creation_tokens` (no TTL split: flat write form) |
 | `output_tokens`     | `output_tokens`                                         |
 | web searches        | none (0)                                                |
+
+`step_index` renders as text only for a JSON integer that fits a signed or
+unsigned 64-bit value (printed in decimal) or a JSON string (its decoded text,
+possibly empty). Floats (`7.0`, `7e0`), booleans, null, arrays, objects and
+integers outside the 64-bit range give no id, so the turn skips dedup.
 
 Lenient per-field parsing applies as for Claude lines. The remaining rules
 (dedup, timestamp, window) apply unchanged. This shape applies to `cost`,
@@ -353,7 +360,8 @@ the lowercased model id; first match wins, in this order:
   `gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro`.
 - Implementations without a regex engine on this path (C++, Zig) hand-write
   these matchers; the fixtures hold them to the regexes.
-- Model ids are lowercased and scanned as ASCII (ASCII whitespace and digits only), so every language matches the C++ reference on unusual ids.
+- Model ids are lowercased and scanned as ASCII (ASCII whitespace and digits
+  only), so every language matches the C++ reference on unusual ids.
 - Sonnet 5 is 2.0/10.0 on every date; no other row consults the timestamp.
 - Prompt tokens, for the Haiku 5.5 tier only:
   `input_tokens + cache_read_input_tokens + write`, where `write` is
@@ -642,10 +650,14 @@ flags and config resolution behave exactly as in `cost` mode.
 | `groups`       | no       | u32     | Diagnostic                                     |
 | `elapsed_ms`   | no       | u64     | Diagnostic                                     |
 
-`--win-start` and `--now` parse strictly: the whole value must be a number, so
-trailing text such as `12abc` exits 2 with a usage line. A non-finite
-`--win-start` or `--now` (nan, inf), or a window of more than 1,000,000
-buckets, exits 2 with a usage line.
+`--win-start` and `--now` parse strictly: the whole value must be a decimal
+number, so trailing text such as `12abc` exits 2 with a usage line. The
+grammar is an optional sign (`+` or `-`), digits with an optional fraction
+(`5.`, `.5` and `5.25` all count) and an optional exponent (`e` or `E`, an
+optional sign, digits). Hex (`0x10`, `0x1p3`), digit separators (`1_0`),
+surrounding whitespace and the empty string exit 2 in every implementation.
+A non-finite `--win-start` or `--now` (nan, inf), or a window of more than
+1,000,000 buckets, exits 2 with a usage line.
 
 No groups found: `hourly` is all zeros at the right length. No usable root
 produces the same output as the other modes produce for an empty root (zeros,
@@ -710,10 +722,10 @@ pattern is an error.
 | `--archive-root <path>` | none | Compressed archive root; repeatable. Adds a `claude-archive` root. |
 | `--transcript-format <claude-code\|codex\|qwen-code>` | all | Restrict roots before discovery, matching, counts, and limits. |
 
-**Discovery.** Search ignores Antigravity transcripts. For `claude-code` roots, search walks parent transcripts
-(`<root>/<slug>/<sid>.jsonl`) AND subagent transcripts
-(`<root>/<slug>/<session>/subagents/agent-*.jsonl`) in every resolved
-root, mirroring `## Discovery`. A subagent hit reports `session_id` =
+**Discovery.** Search ignores Antigravity transcripts. For `claude-code`
+roots, search walks parent transcripts (`<root>/<slug>/<sid>.jsonl`) AND
+subagent transcripts (`<root>/<slug>/<session>/subagents/agent-*.jsonl`) in
+every resolved root, mirroring `## Discovery`. A subagent hit reports `session_id` =
 the enclosing session directory name (its parent session), so subagent
 hits group with their parent in `sessions_matched`. `--cwd <slug>`
 restricts both forms; the `--since` mtime fast-path prune applies per
@@ -756,7 +768,9 @@ wrong-typed fields, and non-`response_item` envelopes are ignored. In particular
 `item_completed` message mirrors are not indexed, so they cannot duplicate the
 canonical assistant response. The record's top-level `timestamp` supplies search
 ordering and time filtering. Claude Code extraction remains unchanged.
-Empty string blocks contribute separators; only messages whose joined text is empty (including zero accepted string blocks) are skipped, so two empty blocks remain a turn containing `"\n"`.
+Empty string blocks contribute separators; only messages whose joined text is
+empty (including zero accepted string blocks) are skipped, so two empty blocks
+remain a turn containing `"\n"`.
 
 Search preserves distinct `event_msg` and `response_item` records even when
 their role and text match. These envelopes do not provide a shared message

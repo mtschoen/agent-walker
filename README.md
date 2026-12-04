@@ -9,7 +9,10 @@ historical session search. The native walker is implemented side-by-side in
 Walks `~/.claude/projects/**/*.jsonl` (parent transcripts + their
 `subagents/agent-*.jsonl` siblings), filters to a time range, dedupes
 assistant turns by `message.id`, and prices each turn against the canonical
-Anthropic per-MTok rate table. Emits two dollar totals on stdout.
+per-MTok rate table (Anthropic models plus the Gemini rows used by Antigravity
+turns, whose transcripts live at `<root>/<id>/.system_generated/logs/transcript.jsonl`).
+Emits two dollar totals on stdout. The `pace-hourly` subcommand emits the same
+spend as hourly buckets since a window start, for the weekly pace needle.
 
 The `agent-walker-search` CLI is broader: it searches Claude Code JSONLs, Codex
 rollouts, Qwen Code chat JSONLs, and OpenCode's SQLite session store by default, labels every hit by
@@ -116,7 +119,7 @@ time, distribution friction.
 shared/
   corpus/        JSONL fixtures with expected outputs (the ground truth)
   conformance.py runs each binary, asserts ±$0.01 agreement
-  bench.py       times each binary on the live ~/.claude/projects fleet
+  bench.py       times each binary on a fixed synthetic corpus (or --live)
 rust/            cargo, simd-json or sonic-rs
 go/              go modules, encoding/json or sonic-go
 cpp/             cmake, simdjson
