@@ -14,6 +14,7 @@
 #include "../beacons.cpp"
 #include "../cost_walk.hpp"
 #include "../events.cpp"
+#include "../pace_hourly.cpp"
 #include "../search.cpp"
 
 #include <cassert>
@@ -798,6 +799,185 @@ void test_discover_antigravity_brain() {
   fs::remove_all(root);
 }
 
+void test_pool_for_model() {
+  using walker::Pool;
+  expect(walker::pool_for_model("Claude-Opus-5-5") == Pool::ThirdParty,
+         "pool_for_model: mixed-case claude is 3p");
+  expect(walker::pool_for_model("Gemini-3-Pro") == Pool::Gemini,
+         "pool_for_model: mixed-case gemini is gemini");
+  expect(walker::pool_for_model("gpt-9") == Pool::None,
+         "pool_for_model: unknown model has no pool");
+  expect(walker::pool_for_model("") == Pool::None,
+         "pool_for_model: empty model has no pool");
+  expect(walker::pool_for_model("mythos") == Pool::ThirdParty,
+         "pool_for_model: a needle equal to the whole text matches");
+  expect(walker::pool_for_model("FLASH") == Pool::Gemini &&
+             walker::pool_for_model("x-neon-y") == Pool::Gemini,
+         "pool_for_model: later gemini needles match");
+  expect(walker::pool_for_model("gemini-claude") == Pool::ThirdParty,
+         "pool_for_model: the 3p list is tried first");
+  expect(walker::pool_for_model("clau") == Pool::None &&
+             walker::pool_for_model("clauXde") == Pool::None,
+         "pool_for_model: partial needles do not match");
+}
+
+namespace ph = walker::pace_hourly;
+
+void test_pace_hourly_parse_args() {
+  ph::Args ok = ph::parse_args(
+      {"--win-start", "12.5", "--now", "99", "--pool", "gemini",
+       "--projects-root", "p", "--extra-projects-root", "e", "--archive-root",
+       "a", "--no-config"});
+  expect(ok.error.empty() && ok.win_start_unix == 12.5 && *ok.now_unix == 99 &&
+             *ok.pool == walker::Pool::Gemini && *ok.projects_root == "p" &&
+             ok.extra_projects_roots.size() == 1 &&
+             ok.archive_roots.size() == 1 && !ok.read_config,
+         "pace-hourly parses every flag");
+  expect(*ph::parse_args({"--win-start", "0", "--pool", "3p"}).pool ==
+             walker::Pool::ThirdParty,
+         "pace-hourly --pool 3p");
+  expect(ph::parse_args({"--version"}).show_version, "pace-hourly --version");
+  expect(ph::parse_args({}).error.find("--win-start") != std::string::npos,
+         "pace-hourly requires --win-start");
+  expect(ph::parse_args({"--win-start"}).error.find("needs a value") !=
+             std::string::npos,
+         "pace-hourly flag without a value");
+  expect(ph::parse_args({"--win-start", "x"}).error.find("--win-start") !=
+             std::string::npos,
+         "pace-hourly invalid --win-start");
+  expect(ph::parse_args({"--win-start", "0", "--now", "x"}).error.find("--now") !=
+             std::string::npos,
+         "pace-hourly invalid --now");
+  expect(ph::parse_args({"--win-start", "0", "--pool", "b"}).error.find("--pool") !=
+             std::string::npos,
+         "pace-hourly unknown --pool");
+  expect(ph::parse_args({"--win-start", "0", "--period", "5"}).error.find(
+             "unknown flag") != std::string::npos,
+         "pace-hourly rejects --period");
+}
+
+void test_pace_hourly_buckets_and_output() {
+  expect(ph::bucket_count(0, 7199) == 2 && ph::bucket_count(0, 7200) == 3,
+         "bucket_count floors whole hours and adds one");
+  expect(ph::bucket_count(100, 50) == 1, "bucket_count is at least one");
+  std::vector<double> hourly(3, 0.0);
+  ph::merge_sparse(hourly, {{0, 1.5}, {2, 0.25}});
+  ph::merge_sparse(hourly, {{2, 0.25}});
+  expect(near(hourly[0], 1.5) && near(hourly[1], 0.0) && near(hourly[2], 0.5),
+         "merge_sparse adds each group into the dense array");
+  expect(ph::format_output({0.0, 1.25}, 1780000000, 3, 2, 7) ==
+             "{\"hourly\":[0.000000,1.250000],\"win_start\":1780000000,"
+             "\"buckets\":2,\"files_walked\":3,\"groups\":2,"
+             "\"elapsed_ms\":7}\n",
+         "pace-hourly output keys and order");
+}
+
+std::string pace_line(const char *timestamp, const char *id, const char *model,
+                      int input_tokens) {
+  std::string line = std::string("{\"timestamp\":\"") + timestamp +
+                     "\",\"message\":{\"role\":\"assistant\"";
+  if (*id)
+    line += std::string(",\"id\":\"") + id + "\"";
+  if (*model)
+    line += std::string(",\"model\":\"") + model + "\"";
+  return line + ",\"usage\":{\"input_tokens\":" +
+         std::to_string(input_tokens) + "}}}\n";
+}
+
+std::string planner_response(const char *timestamp, const char *model,
+                             int input_tokens) {
+  std::string line = std::string("{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"") +
+                     timestamp + "\",\"input_tokens\":" +
+                     std::to_string(input_tokens);
+  if (*model)
+    line += std::string(",\"model\":\"") + model + "\"";
+  return line + "}\n";
+}
+
+// opus 5.5 input is 4 USD per million tokens (sonnet default 3 USD).
+void test_pace_hourly_walk() {
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path root = make_temp_dir("pace-walk");
+  fs::remove_all(root);
+  fs::path first = root / "proj" / "a.jsonl";
+  fs::path second = root / "proj" / "b.jsonl";
+  write_file(first,
+             pace_line("2026-05-10T00:10:00Z", "m1", "claude-opus-5-5", 1000000) +
+             "not json\n\n" +
+             pace_line("2026-05-10T01:10:00Z", "", "", 1000000) +
+             pace_line("2026-05-09T23:00:00Z", "early", "claude-opus-5-5", 5) +
+             pace_line("2026-05-10T00:20:00Z", "m1", "claude-opus-5-5", 9) +
+             pace_line("", "no-time", "claude-opus-5-5", 5) +
+             pace_line("2026-05-10T09:00:00Z", "late", "claude-opus-5-5", 5) +
+             "{\"message\":{\"role\":\"user\"}}\n[1]\n");
+  write_file(second,
+             pace_line("2026-05-10T00:30:00Z", "m1", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:40:00Z", "", "", 1000000));
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 3;
+
+  ph::SparseBuckets all = ph::walk_group({first, second, root / "gone.jsonl"},
+                                          settings);
+  expect(all.size() == 2 && all[0].first == 0 && all[1].first == 1 &&
+             near(all[1].second, 4.0),
+         "pace-hourly walk: dedup across the group, drops, sparse buckets");
+  // Bucket 0: m1 (4 USD) plus the carry-less empty-model turn in file b
+  // (sonnet default, 3 USD).
+  expect(near(all[0].second, 7.0),
+         "pace-hourly walk: a model never carries across files");
+  expect(all[1].first == 1,
+         "pace-hourly walk: an empty model takes the file's carried model");
+
+  // A truncated copy must not poison the id: the first copy has no timestamp.
+  fs::path poisoned = root / "poison" / "c.jsonl";
+  write_file(poisoned,
+             pace_line("", "dup", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:05:00Z", "dup", "claude-opus-5-5", 1000000));
+  ph::SparseBuckets poison_result = ph::walk_group({poisoned}, settings);
+  expect(poison_result.size() == 1 && near(poison_result[0].second, 4.0),
+         "pace-hourly walk: an invalid copy does not suppress a valid one");
+
+  // A turn past the last bucket is dropped; its model still carries forward.
+  fs::path overflow = root / "overflow" / "d.jsonl";
+  write_file(overflow,
+             pace_line("2026-05-10T05:00:00Z", "", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:05:00Z", "", "", 1000000));
+  ph::SparseBuckets overflow_result = ph::walk_group({overflow}, settings);
+  expect(overflow_result.size() == 1 && near(overflow_result[0].second, 4.0),
+         "pace-hourly walk: out-of-range turns still feed the model carry");
+
+  // Pool filter: only Antigravity turns whose carried model is in the pool.
+  fs::path pooled = root / "antigravity" / "e.jsonl";
+  write_file(pooled,
+             planner_response("2026-05-10T00:05:00Z", "gemini-3-pro", 1000000) +
+             planner_response("2026-05-10T00:06:00Z", "", 1000000) +
+             planner_response("2026-05-10T01:05:00Z", "claude-opus-5-5", 1000000) +
+             pace_line("2026-05-10T02:05:00Z", "", "gemini-3-pro", 1000000));
+  settings.pool = walker::Pool::Gemini;
+  ph::SparseBuckets gemini = ph::walk_group({pooled}, settings);
+  expect(gemini.size() == 1 && gemini[0].first == 0,
+         "pace-hourly walk: --pool gemini counts only Antigravity gemini turns");
+  settings.pool = walker::Pool::ThirdParty;
+  ph::SparseBuckets third_party = ph::walk_group({pooled}, settings);
+  expect(third_party.size() == 1 && third_party[0].first == 1 &&
+             near(third_party[0].second, 4.0),
+         "pace-hourly walk: --pool 3p counts only Antigravity 3p turns");
+  settings.pool.reset();
+  expect(ph::walk_group({pooled}, settings).size() == 3,
+         "pace-hourly walk: without --pool every accepted turn counts");
+
+  // The full command over the same tree, with exit codes and stdout.
+  const std::string win = std::to_string(static_cast<long long>(win_start));
+  const std::string now = std::to_string(static_cast<long long>(win_start) + 7200);
+  expect(ph::run({"--win-start", win, "--now", now, "--projects-root",
+                  root.string(), "--no-config"}) == 0,
+         "pace-hourly run succeeds over a transcript tree");
+  expect(ph::run({"--version"}) == 0, "pace-hourly run prints the version");
+  expect(ph::run({"--no-config"}) == 2, "pace-hourly run rejects a usage error");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -812,6 +992,10 @@ int main() {
   test_read_turn_planner_response();
   test_read_turn_claude_message();
   test_discover_antigravity_brain();
+  test_pool_for_model();
+  test_pace_hourly_parse_args();
+  test_pace_hourly_buckets_and_output();
+  test_pace_hourly_walk();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();

@@ -103,7 +103,7 @@ per-implementation commands below remain the deeper language-specific checks:
   cmake -S cpp -B cpp/build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   clang-tidy -p cpp/build --header-filter='\.hpp$' \
     -checks='-*,bugprone-*,performance-*,clang-analyzer-*' \
-    cpp/main.cpp cpp/beacons.cpp cpp/events.cpp cpp/search.cpp
+    cpp/main.cpp cpp/beacons.cpp cpp/events.cpp cpp/pace_hourly.cpp cpp/search.cpp
   ```
   The `clang-analyzer-unix.Errno` finding originates in vendored simdjson
   (`build/_deps/`) — not our code; ignore it.

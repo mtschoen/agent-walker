@@ -9,6 +9,7 @@
 #include "pricing.hpp"
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -170,6 +171,55 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
   out.model = claude.model;
   out.usage = claude.usage;
   return true;
+}
+
+// Quota pool a model id belongs to, by case-insensitive substring (ASCII
+// folding only, per SPEC). The 3p list is tried before the gemini list.
+// Mirrors shared/pricing_model.py pool_for_model.
+enum class Pool { None, Gemini, ThirdParty };
+
+namespace turn_detail {
+
+inline bool contains_ascii_folded(std::string_view text,
+                                  std::string_view lowercase_needle) {
+  if (text.size() < lowercase_needle.size())
+    return false;
+  for (size_t start = 0; start + lowercase_needle.size() <= text.size();
+       ++start) {
+    size_t offset = 0;
+    while (offset < lowercase_needle.size()) {
+      unsigned char byte = static_cast<unsigned char>(text[start + offset]);
+      if (byte >= 'A' && byte <= 'Z')
+        byte = static_cast<unsigned char>(byte - 'A' + 'a');
+      if (byte != static_cast<unsigned char>(lowercase_needle[offset]))
+        break;
+      ++offset;
+    }
+    if (offset == lowercase_needle.size())
+      return true;
+  }
+  return false;
+}
+
+inline bool contains_any(std::string_view text,
+                         std::initializer_list<std::string_view> needles) {
+  for (std::string_view needle : needles) {
+    if (contains_ascii_folded(text, needle))
+      return true;
+  }
+  return false;
+}
+
+} // namespace turn_detail
+
+inline Pool pool_for_model(std::string_view model) {
+  if (turn_detail::contains_any(model, {"claude", "opus", "sonnet", "haiku",
+                                        "fable", "mythos"}))
+    return Pool::ThirdParty;
+  if (turn_detail::contains_any(model, {"gemini", "orchestrator", "carbon",
+                                        "neon", "argon", "hydrogen", "flash"}))
+    return Pool::Gemini;
+  return Pool::None;
 }
 
 } // namespace walker
