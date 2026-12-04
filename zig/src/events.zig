@@ -7,6 +7,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const main = @import("main.zig");
+const pricing = @import("pricing.zig");
+const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 
 // ─── Args ────────────────────────────────────────────────────────────────────
@@ -140,103 +142,29 @@ fn processLine(
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return;
 
-    var scanner = std.json.Scanner.initCompleteInput(alloc, line);
-    defer scanner.deinit();
-
-    if (!(main.enterObject(&scanner) catch return)) return;
-
-    var role_assistant = false;
-    var id_str: ?[]const u8 = null;
-    var ts_value: ?f64 = null;
-    // Raw timestamp string, retained for date-aware sonnet-5 pricing.
-    var ts_date: []const u8 = "";
-    var model: []const u8 = "";
-    var inp: u64 = 0;
-    var out_: u64 = 0;
-    var cr: u64 = 0;
-    var cw: u64 = 0;
-    var web_searches: u64 = 0;
-
-    while (true) {
-        const key = (main.parseObjectKey(&scanner, alloc) catch return) orelse break;
-        if (std.mem.eql(u8, key, "message")) {
-            if (!(main.enterObject(&scanner) catch return)) continue;
-            while (true) {
-                const mkey = (main.parseObjectKey(&scanner, alloc) catch return) orelse break;
-                if (std.mem.eql(u8, mkey, "role")) {
-                    const v = main.parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| role_assistant = std.mem.eql(u8, s, "assistant");
-                } else if (std.mem.eql(u8, mkey, "id")) {
-                    id_str = main.parseStringValue(&scanner, alloc) catch return;
-                } else if (std.mem.eql(u8, mkey, "model")) {
-                    const v = main.parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| model = s;
-                } else if (std.mem.eql(u8, mkey, "usage")) {
-                    if (!(main.enterObject(&scanner) catch return)) continue;
-                    while (true) {
-                        const ukey = (main.parseObjectKey(&scanner, alloc) catch return) orelse break;
-                        if (std.mem.eql(u8, ukey, "input_tokens")) {
-                            inp = main.parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "output_tokens")) {
-                            out_ = main.parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_read_input_tokens")) {
-                            cr = main.parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_creation_input_tokens")) {
-                            cw = main.parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "server_tool_use")) {
-                            // Nested object: descend for web_search_requests.
-                            if (main.enterObject(&scanner) catch return) {
-                                while (true) {
-                                    const skey = (main.parseObjectKey(&scanner, alloc) catch return) orelse break;
-                                    if (std.mem.eql(u8, skey, "web_search_requests")) {
-                                        web_searches = main.parseU64Value(&scanner, alloc) catch return;
-                                    } else {
-                                        scanner.skipValue() catch return;
-                                    }
-                                }
-                            }
-                        } else {
-                            scanner.skipValue() catch return;
-                        }
-                    }
-                } else {
-                    scanner.skipValue() catch return;
-                }
-            }
-        } else if (std.mem.eql(u8, key, "timestamp")) {
-            const v = main.parseStringValue(&scanner, alloc) catch return;
-            if (v) |s| {
-                ts_value = main.parseTs(s) catch null;
-                ts_date = s;
-            }
-        } else {
-            scanner.skipValue() catch return;
-        }
-    }
+    const turn = turn_reader.readTurn(alloc, line) orelse return;
 
     // Filter 1: assistant role only.
-    if (!role_assistant) return;
+    if (!turn.is_assistant) return;
 
     // Filter 2: dedup by message.id within this group.
-    if (id_str) |id| {
-        if (id.len > 0) {
-            if (seen.contains(id)) return;
-            // alloc is a worker arena: on a put failure the duped key is
-            // reclaimed at arena deinit, so no manual free is needed.
-            const k = alloc.dupe(u8, id) catch return;
-            seen.put(k, {}) catch return;
-        }
+    if (turn.message_id.len > 0) {
+        if (seen.contains(turn.message_id)) return;
+        // alloc is a worker arena: on a put failure the duped key is
+        // reclaimed at arena deinit, so no manual free is needed.
+        const k = alloc.dupe(u8, turn.message_id) catch return;
+        seen.put(k, {}) catch return;
     }
 
     // Filter 3 + 4: timestamp must parse and pass the window predicate.
-    const ts = ts_value orelse return;
+    const ts = main.parseTs(turn.timestamp) catch return;
     if (ts < cutoff) return;
 
-    const usd = main.modelCost(inp, out_, cr, cw, web_searches, model, ts_date);
+    const usd = pricing.costFor(turn.usage, turn.model);
 
     // model is emitted lowercased (SPEC: "Lowercased model id ...").
-    const model_lower = alloc.alloc(u8, model.len) catch return;
-    _ = std.ascii.lowerString(model_lower, model);
+    const model_lower = alloc.alloc(u8, turn.model.len) catch return;
+    _ = std.ascii.lowerString(model_lower, turn.model);
 
     out.append(alloc, .{
         .ts = ts,

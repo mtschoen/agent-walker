@@ -10,6 +10,8 @@ const Allocator = std.mem.Allocator;
 const beacons = @import("beacons.zig");
 const search = @import("search.zig");
 const events = @import("events.zig");
+const pricing = @import("pricing.zig");
+const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 const archive = @import("archive.zig");
 
@@ -342,6 +344,12 @@ test "first-line reader stops near metadata newline" {
     try std.testing.expectEqual(@as(usize, 12288), source.bytes_read);
 }
 
+// Tests in imported files only run when something references the file.
+test {
+    _ = pricing;
+    _ = turn_reader;
+}
+
 // ─── mtime filter ────────────────────────────────────────────────────────────
 
 fn mtimeOk(alloc: Allocator, path: []const u8, earliest: f64) bool {
@@ -648,52 +656,6 @@ fn wantsHelp(argv: [][]const u8) bool {
     return false;
 }
 
-// ─── Pricing ─────────────────────────────────────────────────────────────────
-
-/// Flat charge per server-side web search request (billed $10 / 1,000),
-/// added on top of token cost. Matches SPEC.md and the Python reference.
-pub const WEB_SEARCH_COST_USD: f64 = 0.01;
-
-/// Sonnet 5 intro->standard boundary. Intro pricing runs through 2026-08-31
-/// inclusive; standard applies from 2026-09-01 onward. Selection is a
-/// lexicographic compare of the turn's ISO-8601 date prefix ("YYYY-MM-DD")
-/// against this string — monotonic for zero-padded dates, no timezone math.
-pub const SONNET5_STANDARD_FROM = "2026-09-01";
-
-/// `date_prefix` is the turn's ISO-8601 timestamp (only its leading 10-char
-/// "YYYY-MM-DD" is consulted, and only for the sonnet-5 family).
-pub fn modelCost(inp: u64, out_: u64, cr: u64, cw: u64, web_searches: u64, model: []const u8, date_prefix: []const u8) f64 {
-    var buf: [256]u8 = undefined;
-    const n = @min(model.len, buf.len);
-    const lo = std.ascii.lowerString(buf[0..n], model[0..n]);
-    // Ordered family match; see SPEC.md. fable/mythos first ($10/$50), then
-    // opus, haiku, then date-aware sonnet-5, then the generic sonnet default.
-    var ir: f64 = 3.0;
-    var or_: f64 = 15.0;
-    if (std.mem.indexOf(u8, lo, "fable") != null or std.mem.indexOf(u8, lo, "mythos") != null) {
-        ir = 10.0;
-        or_ = 50.0;
-    } else if (std.mem.indexOf(u8, lo, "opus") != null) {
-        ir = 5.0;
-        or_ = 25.0;
-    } else if (std.mem.indexOf(u8, lo, "haiku") != null) {
-        ir = 1.0;
-        or_ = 5.0;
-    } else if (std.mem.indexOf(u8, lo, "sonnet-5") != null) {
-        // "sonnet-5" does NOT match "claude-sonnet-4-5" (no such substring),
-        // so Sonnet 4.5 keeps the generic sonnet default below.
-        const standard = date_prefix.len >= 10 and
-            std.mem.order(u8, date_prefix[0..10], SONNET5_STANDARD_FROM) != .lt;
-        ir = if (standard) 3.0 else 2.0;
-        or_ = if (standard) 15.0 else 10.0;
-    }
-    const token_cost = (@as(f64, @floatFromInt(inp)) * ir +
-        @as(f64, @floatFromInt(cr)) * ir * 0.10 +
-        @as(f64, @floatFromInt(cw)) * ir * 1.25 +
-        @as(f64, @floatFromInt(out_)) * or_) / 1_000_000.0;
-    return token_cost + @as(f64, @floatFromInt(web_searches)) * WEB_SEARCH_COST_USD;
-}
-
 // ─── ISO 8601 ────────────────────────────────────────────────────────────────
 
 pub fn parseTs(s: []const u8) !f64 {
@@ -842,8 +804,8 @@ pub fn parseU64Value(scanner: *std.json.Scanner, alloc: Allocator) !u64 {
         .number, .allocated_number => |s| s,
         else => return 0,
     };
-    if (std.fmt.parseInt(i64, slice, 10)) |n| {
-        return if (n >= 0) @intCast(n) else 0;
+    if (std.fmt.parseInt(u64, slice, 10)) |n| {
+        return n;
     } else |_| {}
     // A scanner `.number` token is always a valid JSON number, which
     // parseFloat accepts; the same-line catch keeps the impossible-failure
@@ -895,97 +857,21 @@ fn processLine(
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return;
 
-    var scanner = std.json.Scanner.initCompleteInput(alloc, line);
-    defer scanner.deinit();
+    const turn = turn_reader.readTurn(alloc, line) orelse return;
+    if (!turn.is_assistant) return;
 
-    if (!(enterObject(&scanner) catch return)) return;
-
-    var role_assistant = false;
-    var id_str: ?[]const u8 = null;
-    var ts_value: ?f64 = null;
-    // Raw timestamp string, retained for date-aware sonnet-5 pricing. The
-    // slice points into `line` or the arena; both outlive the modelCost call.
-    var ts_date: []const u8 = "";
-    var model: []const u8 = "";
-    var inp: u64 = 0;
-    var out_: u64 = 0;
-    var cr: u64 = 0;
-    var cw: u64 = 0;
-    var web_searches: u64 = 0;
-
-    while (true) {
-        const key = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-        if (std.mem.eql(u8, key, "message")) {
-            if (!(enterObject(&scanner) catch return)) continue;
-            while (true) {
-                const mkey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                if (std.mem.eql(u8, mkey, "role")) {
-                    const v = parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| role_assistant = std.mem.eql(u8, s, "assistant");
-                } else if (std.mem.eql(u8, mkey, "id")) {
-                    id_str = parseStringValue(&scanner, alloc) catch return;
-                } else if (std.mem.eql(u8, mkey, "model")) {
-                    const v = parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| model = s;
-                } else if (std.mem.eql(u8, mkey, "usage")) {
-                    if (!(enterObject(&scanner) catch return)) continue;
-                    while (true) {
-                        const ukey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                        if (std.mem.eql(u8, ukey, "input_tokens")) {
-                            inp = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "output_tokens")) {
-                            out_ = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_read_input_tokens")) {
-                            cr = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_creation_input_tokens")) {
-                            cw = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "server_tool_use")) {
-                            // Nested object: descend for web_search_requests.
-                            if (enterObject(&scanner) catch return) {
-                                while (true) {
-                                    const skey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                                    if (std.mem.eql(u8, skey, "web_search_requests")) {
-                                        web_searches = parseU64Value(&scanner, alloc) catch return;
-                                    } else {
-                                        scanner.skipValue() catch return;
-                                    }
-                                }
-                            }
-                        } else {
-                            scanner.skipValue() catch return;
-                        }
-                    }
-                } else {
-                    scanner.skipValue() catch return;
-                }
-            }
-        } else if (std.mem.eql(u8, key, "timestamp")) {
-            const v = parseStringValue(&scanner, alloc) catch return;
-            if (v) |s| {
-                ts_value = parseTs(s) catch null;
-                ts_date = s;
-            }
-        } else {
-            scanner.skipValue() catch return;
-        }
+    if (turn.message_id.len > 0) {
+        if (seen.contains(turn.message_id)) return;
+        // alloc is a worker arena: on a put failure the duped key is
+        // reclaimed at arena deinit, so no manual free is needed.
+        const k = alloc.dupe(u8, turn.message_id) catch return;
+        seen.put(k, {}) catch return;
     }
 
-    if (!role_assistant) return;
-
-    if (id_str) |id| {
-        if (id.len > 0) {
-            if (seen.contains(id)) return;
-            // alloc is a worker arena: on a put failure the duped key is
-            // reclaimed at arena deinit, so no manual free is needed.
-            const k = alloc.dupe(u8, id) catch return;
-            seen.put(k, {}) catch return;
-        }
-    }
-
-    const ts = ts_value orelse return;
+    const ts = parseTs(turn.timestamp) catch return;
     if (ts < earliest) return;
 
-    const c = modelCost(inp, out_, cr, cw, web_searches, model, ts_date);
+    const c = pricing.costFor(turn.usage, turn.model);
     if (ts >= pc) trailing.* += c;
     if (ts >= ws) window.* += c;
 }
