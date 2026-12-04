@@ -17,11 +17,8 @@ import (
 	"os"
 	"runtime"
 	"sort"
-	"strings"
 	"sync"
 	"time"
-
-	"github.com/bytedance/sonic"
 )
 
 // eventsArguments mirrors cost-mode arguments, but --win-start is OPTIONAL here
@@ -149,40 +146,28 @@ func walkGroupEvents(paths []string, slug, sessionID string, cutoff float64) []e
 		scanner.Buffer(buf, 4*1024*1024)
 
 		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
+			turn, ok := readTurn(scanner.Bytes())
+			if !ok || !turn.isAssistant {
 				continue
 			}
 
-			var e entry
-			if err := sonic.Unmarshal([]byte(line), &e); err != nil {
-				continue
-			}
-
-			msg := e.Message
-			if msg == nil || msg.Role != "assistant" {
-				continue
-			}
-
-			// Dedup by message ID (if present).
-			if msg.ID != "" {
-				if _, already := seenIDs[string(msg.ID)]; already {
+			if turn.messageID != "" {
+				if _, already := seenIDs[turn.messageID]; already {
 					continue
 				}
-				seenIDs[string(msg.ID)] = struct{}{}
+				seenIDs[turn.messageID] = struct{}{}
 			}
 
-			// Timestamp must be parseable and in range.
-			if e.Timestamp == "" {
+			if turn.timestamp == "" {
 				continue
 			}
-			ts, ok := parseISO8601(string(e.Timestamp))
+			ts, ok := parseISO8601(turn.timestamp)
 			if !ok || ts < cutoff {
 				continue
 			}
 
-			model := lowercaseASCII(string(msg.Model))
-			usd := costFor(msg.Usage, model)
+			model := lowercaseASCII(turn.model)
+			usd := costFor(turn.usage, model)
 
 			records = append(records, eventRecord{
 				TS:        ts,
@@ -223,7 +208,7 @@ func runEvents(rawArgs []string) {
 		return
 	}
 
-	groups := discoverGroups(roots, cutoff)
+	groups := discoverGroups(roots, cutoff, true)
 
 	// Collect groups (key + paths) for concurrent processing.
 	type groupWork struct {

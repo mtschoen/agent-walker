@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -13,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/bytedance/sonic"
 )
 
 const version = "go/0.1.1"
@@ -220,24 +217,6 @@ func defaultProjectsRoot() string {
 	return filepath.Join(".claude", "projects")
 }
 
-// JSON structures for a JSONL line.
-//
-// Wrong-typed fields are treated as absent rather than poisoning the line,
-// per SPEC.md "Lenient per-field parsing": the lenient* wrapper types absorb
-// type mismatches instead of failing the whole-entry unmarshal.
-
-type entry struct {
-	Timestamp lenientString `json:"timestamp"`
-	Message   *message      `json:"message"`
-}
-
-type message struct {
-	Role  lenientString `json:"role"`
-	ID    lenientString `json:"id"`
-	Model lenientString `json:"model"`
-	Usage Usage         `json:"usage"`
-}
-
 // parseISO8601 parses an ISO 8601 timestamp (with optional Z suffix) to a
 // Unix epoch float64. Returns (0, false) on failure.
 func parseISO8601(timestamp string) (float64, bool) {
@@ -282,42 +261,27 @@ func walkGroup(paths []string, periodCutoff, winStart float64) groupResult {
 		scanner.Buffer(buf, 4*1024*1024)
 
 		for scanner.Scan() {
-			// scanner.Bytes() aliases the scanner buffer (no allocation); the
-			// parse consumes it before the next Scan(), so aliasing is safe.
-			// Avoids the Text()+[]byte() double copy per line.
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
+			turn, ok := readTurn(scanner.Bytes())
+			if !ok || !turn.isAssistant {
 				continue
 			}
 
-			var e entry
-			if err := sonic.Unmarshal(line, &e); err != nil {
-				continue
-			}
-
-			msg := e.Message
-			if msg == nil || msg.Role != "assistant" {
-				continue
-			}
-
-			// Dedup by message ID (if present).
-			if msg.ID != "" {
-				if _, already := seenIDs[string(msg.ID)]; already {
+			if turn.messageID != "" {
+				if _, already := seenIDs[turn.messageID]; already {
 					continue
 				}
-				seenIDs[string(msg.ID)] = struct{}{}
+				seenIDs[turn.messageID] = struct{}{}
 			}
 
-			// Timestamp must be parseable and in range.
-			if e.Timestamp == "" {
+			if turn.timestamp == "" {
 				continue
 			}
-			ts, ok := parseISO8601(string(e.Timestamp))
+			ts, ok := parseISO8601(turn.timestamp)
 			if !ok || ts < earliest {
 				continue
 			}
 
-			cost := costFor(msg.Usage, string(msg.Model))
+			cost := costFor(turn.usage, turn.model)
 			if ts >= periodCutoff {
 				result.trailing += cost
 			}
@@ -336,14 +300,19 @@ type groupKey struct {
 	sessionID string
 }
 
+func fileModTimeBefore(info os.FileInfo, earliest float64) bool {
+	modTime := info.ModTime()
+	unixSeconds := float64(modTime.Unix()) + float64(modTime.Nanosecond())/1e9
+	return unixSeconds < earliest
+}
+
 // discoverGroups finds all JSONL files under every root, applies the mtime
-// filter, and groups them by (slug, session_id). Groups merge naturally
-// across roots: same (slug, session_id) on two roots concatenates the path
-// lists, and dedup happens later in walkGroup via seenIDs on message.id.
-func discoverGroups(roots []resolvedRoot, earliest float64) map[groupKey][]string {
+// filter, and groups them by (slug, session_id). When includeAntigravity is
+// true, <root>/<id>/.system_generated/logs/transcript.jsonl is added under
+// ("antigravity", <id>).
+func discoverGroups(roots []resolvedRoot, earliest float64, includeAntigravity bool) map[groupKey][]string {
 	groups := make(map[groupKey][]string)
 	claimed := make(map[string]struct{})
-	earliestTime := time.Unix(0, int64(earliest*1e9))
 
 	for _, resolved := range roots {
 		root := resolved.Path
@@ -362,19 +331,19 @@ func discoverGroups(roots []resolvedRoot, earliest float64) map[groupKey][]strin
 			if err != nil {
 				continue
 			}
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					sessionID, ok := parentSessionID(entry.Name())
+			for _, dirEntry := range entries {
+				if !dirEntry.IsDir() {
+					sessionID, ok := parentSessionID(dirEntry.Name())
 					if !ok {
 						skippedSuffixes++
 						continue
 					}
-					path := filepath.Join(slugDir, entry.Name())
-					info, err := entry.Info()
+					path := filepath.Join(slugDir, dirEntry.Name())
+					info, err := dirEntry.Info()
 					if err != nil || !info.Mode().IsRegular() {
 						continue
 					}
-					if info.ModTime().Before(earliestTime) {
+					if fileModTimeBefore(info, earliest) {
 						continue
 					}
 					key := slug + "\x00" + sessionID + "\x00"
@@ -386,37 +355,9 @@ func discoverGroups(roots []resolvedRoot, earliest float64) map[groupKey][]strin
 					groups[group] = append(groups[group], path)
 					continue
 				}
-				sessionID := entry.Name()
+				sessionID := dirEntry.Name()
 				subagentsDir := filepath.Join(slugDir, sessionID, "subagents")
-				subEntries, err := os.ReadDir(subagentsDir)
-				if err != nil {
-					continue
-				}
-				for _, subEntry := range subEntries {
-					if subEntry.IsDir() {
-						continue
-					}
-					agentID, ok := subagentAgentID(subEntry.Name())
-					if !ok {
-						skippedSuffixes++
-						continue
-					}
-					info, err := subEntry.Info()
-					if err != nil || !info.Mode().IsRegular() {
-						continue
-					}
-					if info.ModTime().Before(earliestTime) {
-						continue
-					}
-					key := slug + "\x00" + sessionID + "\x00" + agentID
-					if _, exists := claimed[key]; exists {
-						continue
-					}
-					claimed[key] = struct{}{}
-					group := groupKey{slug: slug, sessionID: sessionID}
-					groups[group] = append(groups[group],
-						filepath.Join(subagentsDir, subEntry.Name()))
-				}
+				skippedSuffixes += discoverSubagentFiles(subagentsDir, slug, sessionID, earliest, claimed, groups)
 			}
 		}
 		if resolved.FromArchive && skippedSuffixes > 0 {
@@ -425,7 +366,73 @@ func discoverGroups(roots []resolvedRoot, earliest float64) map[groupKey][]strin
 				root, skippedSuffixes)
 		}
 	}
+	if includeAntigravity {
+		discoverAntigravityGroups(roots, earliest, claimed, groups)
+	}
 	return groups
+}
+
+func discoverSubagentFiles(subagentsDir, slug, sessionID string, earliest float64, claimed map[string]struct{}, groups map[groupKey][]string) int {
+	subEntries, err := os.ReadDir(subagentsDir)
+	if err != nil {
+		return 0
+	}
+	skipped := 0
+	for _, subEntry := range subEntries {
+		if subEntry.IsDir() {
+			continue
+		}
+		agentID, ok := subagentAgentID(subEntry.Name())
+		if !ok {
+			skipped++
+			continue
+		}
+		info, err := subEntry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if fileModTimeBefore(info, earliest) {
+			continue
+		}
+		key := slug + "\x00" + sessionID + "\x00" + agentID
+		if _, exists := claimed[key]; exists {
+			continue
+		}
+		claimed[key] = struct{}{}
+		group := groupKey{slug: slug, sessionID: sessionID}
+		groups[group] = append(groups[group], filepath.Join(subagentsDir, subEntry.Name()))
+	}
+	return skipped
+}
+
+func discoverAntigravityGroups(roots []resolvedRoot, earliest float64, claimed map[string]struct{}, groups map[groupKey][]string) {
+	for _, resolved := range roots {
+		entries, err := os.ReadDir(resolved.Path)
+		if err != nil {
+			continue
+		}
+		for _, brainEntry := range entries {
+			if !brainEntry.IsDir() {
+				continue
+			}
+			brainID := brainEntry.Name()
+			transcriptPath := filepath.Join(resolved.Path, brainID, ".system_generated", "logs", "transcript.jsonl")
+			info, err := os.Stat(transcriptPath)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if fileModTimeBefore(info, earliest) {
+				continue
+			}
+			key := "antigravity\x00" + brainID + "\x00"
+			if _, exists := claimed[key]; exists {
+				continue
+			}
+			claimed[key] = struct{}{}
+			group := groupKey{slug: "antigravity", sessionID: brainID}
+			groups[group] = append(groups[group], transcriptPath)
+		}
+	}
 }
 
 // output is the JSON shape we print to stdout.
@@ -490,7 +497,7 @@ func runCost(rawArgs []string) {
 
 	roots := ResolveRoots(args.projectsRoot, args.projectsRootExplicit,
 		args.extraProjectsRoots, args.archiveRoots, args.readConfig)
-	groups := discoverGroups(roots, earliest)
+	groups := discoverGroups(roots, earliest, true)
 
 	// Count totals before we consume the map.
 	totalGroups := uint64(len(groups))
@@ -556,12 +563,8 @@ func runCost(rawArgs []string) {
 		ElapsedMS:   elapsedMS,
 	}
 
-	// Marshal with 6-decimal precision matching the Rust reference output.
-	// encoding/json will use shortest representation, so we format manually.
 	fmt.Printf(
 		"{\"trailing_usd\":%.6f,\"window_usd\":%.6f,\"files_walked\":%d,\"groups\":%d,\"elapsed_ms\":%d}\n",
 		out.TrailingUSD, out.WindowUSD, out.FilesWalked, out.Groups, out.ElapsedMS,
 	)
-
-	_ = out // fields printed above via fmt.Printf
 }

@@ -1,11 +1,13 @@
-// Price model for assistant turns, shared across cost, events, and pace-hourly.
-// Mirrors SPEC.md "Pricing", shared/pricing_model.py, and cpp/pricing.hpp.
+// Price model and turn line parser shared across cost, events, and pace-hourly.
+// Mirrors SPEC.md "Pricing" / "Antigravity lines", shared/pricing_model.py, cpp/pricing.hpp, and cpp/turn.hpp.
 package main
 
 import (
+	"bytes"
 	"math"
 	"math/bits"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -253,4 +255,113 @@ func poolForModel(model string) string {
 		}
 	}
 	return ""
+}
+
+// stepIndexField renders an integer or string JSON step_index into text;
+// null, floats, booleans, arrays, and objects leave hasValue false.
+type stepIndexField struct {
+	hasValue bool
+	text     string
+}
+
+func (field *stepIndexField) UnmarshalJSON(raw []byte) error {
+	*field = stepIndexField{}
+	trimmed := string(bytes.TrimSpace(raw))
+	if strings.HasPrefix(trimmed, "\"") {
+		var textValue string
+		if err := sonic.Unmarshal(raw, &textValue); err == nil {
+			field.hasValue = true
+			field.text = textValue
+		}
+		return nil
+	}
+	if signedValue, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		field.hasValue = true
+		field.text = strconv.FormatInt(signedValue, 10)
+		return nil
+	}
+	if unsignedValue, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+		field.hasValue = true
+		field.text = strconv.FormatUint(unsignedValue, 10)
+	}
+	return nil
+}
+
+type claudeMessage struct {
+	Role  lenientString `json:"role"`
+	ID    lenientString `json:"id"`
+	Model lenientString `json:"model"`
+	Usage Usage         `json:"usage"`
+}
+
+func (messageValue *claudeMessage) UnmarshalJSON(raw []byte) error {
+	*messageValue = claudeMessage{}
+	type alias claudeMessage
+	var parsed alias
+	if err := sonic.Unmarshal(raw, &parsed); err == nil {
+		*messageValue = claudeMessage(parsed)
+	}
+	return nil
+}
+
+type rawTurnLine struct {
+	Timestamp           lenientString  `json:"timestamp"`
+	Message             claudeMessage  `json:"message"`
+	Type                lenientString  `json:"type"`
+	CreatedAt           lenientString  `json:"created_at"`
+	StepIndex           stepIndexField `json:"step_index"`
+	Model               lenientString  `json:"model"`
+	InputTokens         lenientCount   `json:"input_tokens"`
+	CacheReadTokens     lenientCount   `json:"cache_read_tokens"`
+	CacheCreationTokens lenientCount   `json:"cache_creation_tokens"`
+	OutputTokens        lenientCount   `json:"output_tokens"`
+}
+
+type turnFields struct {
+	messageID     string
+	timestamp     string
+	model         string
+	usage         Usage
+	isAssistant   bool
+	isAntigravity bool
+}
+
+// readTurn parses one JSONL line into turnFields. Returns false when the line
+// is empty, malformed, or not a JSON object. A top-level type of
+// "PLANNER_RESPONSE" selects the Antigravity turn shape.
+func readTurn(line []byte) (turnFields, bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return turnFields{}, false
+	}
+	var raw rawTurnLine
+	if err := sonic.Unmarshal(trimmed, &raw); err != nil {
+		return turnFields{}, false
+	}
+	if raw.Type == "PLANNER_RESPONSE" {
+		messageID := ""
+		if raw.StepIndex.hasValue {
+			messageID = "agy-step:" + raw.StepIndex.text
+		}
+		return turnFields{
+			messageID: messageID,
+			timestamp: string(raw.CreatedAt),
+			model:     string(raw.Model),
+			usage: Usage{
+				InputTokens:      uint64(raw.InputTokens),
+				OutputTokens:     uint64(raw.OutputTokens),
+				CacheReadTokens:  uint64(raw.CacheReadTokens),
+				CacheWriteTokens: uint64(raw.CacheCreationTokens),
+			},
+			isAssistant:   true,
+			isAntigravity: true,
+		}, true
+	}
+	return turnFields{
+		messageID:   string(raw.Message.ID),
+		timestamp:   string(raw.Timestamp),
+		model:       string(raw.Message.Model),
+		usage:       raw.Message.Usage,
+		isAssistant: raw.Message.Role == "assistant",
+	}, true
 }
