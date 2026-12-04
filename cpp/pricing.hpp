@@ -214,12 +214,12 @@ inline uint64_t prompt_tokens(const Usage &usage) {
 }
 
 // First match wins, in the order of SPEC.md "Pricing". `model` may be any
-// case; `prompt_tokens` only matters for the Haiku 5.5 tier.
-inline PriceRow price_row(std::string_view model, uint64_t prompt_tokens) {
+// case; `prompt_token_count` only matters for the Haiku 5.5 tier.
+inline PriceRow price_row(std::string_view model, uint64_t prompt_token_count) {
     using namespace price_detail;
     const std::string id = lowercase(model);
     const bool haiku_5_5 = contains_versioned(id, "haiku-5", "5");
-    if (haiku_5_5 && prompt_tokens > HAIKU_5_5_TIER_TOKENS)
+    if (haiku_5_5 && prompt_token_count > HAIKU_5_5_TIER_TOKENS)
         return {0.50, 2.50, CACHE_READ_MULTIPLIER};
     if (is_fable_version(id, "2")) return {8.0, 40.0, 0.025};
     if (is_fable_version(id, "1")) return {10.0, 50.0, 0.025};

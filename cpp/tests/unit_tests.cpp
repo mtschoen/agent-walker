@@ -1,3 +1,4 @@
+// This file exceeds 500 lines because every unit test shares one TU that #includes the production sources.
 // Native unit tests for the C++ walker. Drives the error arms the
 // conformance harness cannot reach portably: unreadable files (chmod 000),
 // dangling-symlink mtimes, the worker-count seam, and the lenient numeric
@@ -614,6 +615,10 @@ void test_parse_usage() {
       R"("cache_creation":3,"server_tool_use":"x"})");
   expect(not_objects.cache_write_5m_tokens == 0 && not_objects.web_search_requests == 0,
          "a later non-object nested value prices as zero");
+  walker::Usage undecodable_key = usage_from_json(
+      R"({"cache_creation":{"\ud800":1,"ephemeral_5m_input_tokens":5}})");
+  expect(undecodable_key.cache_write_5m_tokens == 5,
+         "an undecodable key inside cache_creation is skipped");
 }
 
 } // namespace

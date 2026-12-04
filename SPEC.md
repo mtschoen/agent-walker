@@ -353,6 +353,7 @@ the lowercased model id; first match wins, in this order:
   `gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro`.
 - Implementations without a regex engine on this path (C++, Zig) hand-write
   these matchers; the fixtures hold them to the regexes.
+- Model ids are lowercased and scanned as ASCII (ASCII whitespace and digits only), so every language matches the C++ reference on unusual ids.
 - Sonnet 5 is 2.0/10.0 on every date; no other row consults the timestamp.
 - Prompt tokens, for the Haiku 5.5 tier only:
   `input_tokens + cache_read_input_tokens + write`, where `write` is
