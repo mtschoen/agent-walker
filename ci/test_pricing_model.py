@@ -1,0 +1,109 @@
+import unittest
+
+from shared.pricing_model import (
+    cost_for,
+    normalize_antigravity,
+    pool_for_model,
+)
+
+MILLION = 1_000_000
+
+COST_CASES = (
+    ("claude-fable-5-2", {"input_tokens": 1000, "cache_read_input_tokens": MILLION, "output_tokens": 1000}, 0.248),
+    ("claude-mythos-5.1", {"cache_read_input_tokens": MILLION}, 0.25),
+    ("claude-fable-5", {"cache_read_input_tokens": MILLION}, 1.0),
+    ("claude-opus-5-5", {"input_tokens": MILLION}, 4.0),
+    ("claude-opus-5-5", {"cache_read_input_tokens": MILLION}, 0.2),
+    ("claude-opus-4-20250514", {"input_tokens": MILLION}, 15.0),
+    ("claude-opus-4-1", {"input_tokens": MILLION}, 15.0),
+    ("claude-opus-4-1-v1:0", {"input_tokens": MILLION}, 15.0),
+    ("claude-opus-4[1m]", {"input_tokens": MILLION}, 15.0),
+    ("claude-opus-4-5", {"input_tokens": MILLION}, 5.0),
+    ("claude-opus-4-8", {"input_tokens": MILLION}, 5.0),
+    ("claude-sonnet-5", {"input_tokens": MILLION}, 2.0),
+    ("claude-sonnet-5-5", {"cache_read_input_tokens": MILLION}, 0.1),
+    ("claude-sonnet-4-5", {"input_tokens": MILLION}, 3.0),
+    ("claude-haiku-5-5", {"input_tokens": 100_000}, 0.01),
+    ("claude-haiku-5-5", {"input_tokens": 100_001}, 0.0500005),
+    ("claude-haiku-5-5", {"input_tokens": 1, "cache_read_input_tokens": 100_000}, 0.0050005),
+    ("claude-3-5-haiku-20241022", {"input_tokens": MILLION}, 0.8),
+    ("claude-haiku-4-5", {"input_tokens": MILLION}, 1.0),
+    ("carbon-1", {"input_tokens": MILLION}, 8.0),
+    ("gemini-3.5-pro", {"input_tokens": MILLION}, 3.0),
+    ("gemini 3 pro", {"input_tokens": MILLION}, 3.0),
+    ("gemini-pro", {"input_tokens": MILLION}, 3.0),
+    ("neon", {"input_tokens": MILLION}, 3.0),
+    ("argon-2", {"input_tokens": MILLION}, 2.0),
+    ("gemini-3-flash", {"input_tokens": MILLION}, 0.5),
+    ("mystery-model", {"input_tokens": MILLION}, 3.0),
+    ("claude-sonnet-4-6", {"cache_creation": {"ephemeral_1h_input_tokens": MILLION}}, 6.0),
+    ("claude-sonnet-4-6", {"cache_creation": {"ephemeral_5m_input_tokens": MILLION}}, 3.75),
+    ("claude-sonnet-4-6", {"cache_creation_input_tokens": MILLION}, 3.75),
+    (
+        "claude-sonnet-4-6",
+        {
+            "cache_creation_input_tokens": MILLION,
+            "cache_creation": {"ephemeral_1h_input_tokens": 400_000},
+        },
+        2.4,
+    ),
+    ("claude-sonnet-4-6", {"server_tool_use": {"web_search_requests": 3}}, 0.03),
+)
+
+
+class CostForTests(unittest.TestCase):
+    def test_price_table(self) -> None:
+        for model_id, usage, expected in COST_CASES:
+            with self.subTest(model=model_id, usage=usage):
+                self.assertAlmostEqual(cost_for(usage, model_id), expected, places=9)
+
+    def test_lenient_token_coercion(self) -> None:
+        usage = {"input_tokens": "5", "output_tokens": True, "cache_read_input_tokens": -1}
+        self.assertEqual(cost_for(usage, "claude-sonnet-4-6"), 0.0)
+        self.assertAlmostEqual(
+            cost_for({"input_tokens": 1_000_000.9}, "claude-sonnet-4-6"), 3.0, places=9
+        )
+
+
+class PoolTests(unittest.TestCase):
+    def test_pools(self) -> None:
+        self.assertEqual(pool_for_model("Claude-Opus-5-5"), "3p")
+        self.assertEqual(pool_for_model("Gemini-3-Pro"), "gemini")
+        self.assertEqual(pool_for_model("gpt-9"), "")
+
+
+class NormalizeAntigravityTests(unittest.TestCase):
+    ENTRY = {
+        "type": "PLANNER_RESPONSE",
+        "step_index": 0,
+        "created_at": "2026-06-01T00:00:00Z",
+        "model": "carbon",
+        "input_tokens": 5,
+        "cache_read_tokens": 6,
+        "cache_creation_tokens": 7,
+        "output_tokens": 8,
+    }
+
+    def test_maps_fields(self) -> None:
+        turn = normalize_antigravity(self.ENTRY)
+        self.assertEqual(turn["timestamp"], "2026-06-01T00:00:00Z")
+        self.assertEqual(turn["message"]["role"], "assistant")
+        self.assertEqual(turn["message"]["id"], "agy-step:0")
+        self.assertEqual(turn["message"]["model"], "carbon")
+        self.assertEqual(
+            turn["message"]["usage"],
+            {
+                "input_tokens": 5,
+                "cache_read_input_tokens": 6,
+                "cache_creation_input_tokens": 7,
+                "output_tokens": 8,
+            },
+        )
+
+    def test_missing_step_index_has_no_id(self) -> None:
+        entry = {key: value for key, value in self.ENTRY.items() if key != "step_index"}
+        self.assertIsNone(normalize_antigravity(entry)["message"]["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()
