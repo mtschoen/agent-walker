@@ -5,6 +5,7 @@ use chrono::{DateTime, NaiveDateTime};
 use rayon::prelude::*;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::pricing::cost_for;
@@ -15,18 +16,20 @@ mod archive;
 mod beacons;
 mod content;
 mod events;
+mod pace_hourly;
 mod pricing;
 mod search;
 mod transcript;
 mod turn;
 mod walker_roots;
 
-const SUBCOMMANDS: [&str; 5] = [
+const SUBCOMMANDS: [&str; 6] = [
     "cost",
     "beacons-latest",
     "beacons-history",
     "search",
     "events",
+    "pace-hourly",
 ];
 
 const HELP: &str = r#"agent-walker - fast cost & progress walker over Claude Code transcripts
@@ -40,6 +43,7 @@ SUBCOMMANDS:
     cost              Trailing + window USD over the transcript fleet (default)
     search <pattern>  Cross-root/-machine content search over transcripts
     events            One NDJSON line per assistant turn (ts, usd, model, session)
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
 
@@ -51,6 +55,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. First hour of the window.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -260,9 +269,10 @@ enum Subcommand {
     BeaconsHistory,
     Search,
     Events,
+    PaceHourly,
 }
 
-fn main() {
+fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if wants_help(&raw) {
         print!("{HELP}");
@@ -275,6 +285,7 @@ fn main() {
         Some("beacons-history") => (Subcommand::BeaconsHistory, &raw[1..]),
         Some("search") => (Subcommand::Search, &raw[1..]),
         Some("events") => (Subcommand::Events, &raw[1..]),
+        Some("pace-hourly") => (Subcommand::PaceHourly, &raw[1..]),
         Some(s) if !s.starts_with('-') => {
             eprintln!("walker: unknown subcommand: {}", s);
             usage_pointer();
@@ -292,7 +303,17 @@ fn main() {
         Subcommand::BeaconsHistory => beacons::run_history(rest),
         Subcommand::Search => search::run(rest),
         Subcommand::Events => std::process::exit(events::run(rest)),
+        Subcommand::PaceHourly => return ExitCode::from(pace_hourly::run(rest) as u8),
     }
+    ExitCode::SUCCESS
+}
+
+fn walk_pool() -> rayon::ThreadPool {
+    let workers = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .expect("rayon pool")
 }
 
 fn run_cost(args: &[String]) {
@@ -322,19 +343,7 @@ fn run_cost(args: &[String]) {
 
     let group_paths: Vec<Vec<PathBuf>> = groups.into_values().collect();
 
-    // Cap pool so the small-corpus case doesn't pay startup tax for nothing.
-    let workers = std::cmp::min(
-        8,
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4),
-    );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .expect("rayon pool");
-
-    let (trailing, window) = pool
+    let (trailing, window) = walk_pool()
         .install(|| {
             group_paths
                 .par_iter()
