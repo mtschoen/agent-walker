@@ -253,6 +253,190 @@
         "session_id": "sess-014",
         "slug": "project-omicron"
       }
+    ],
+    "15-price-rows": [
+      {
+        "ts": 1747899941.0,
+        "usd": 0.25,
+        "model": "claude-mythos-5.1",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899942.0,
+        "usd": 1.0,
+        "model": "claude-fable-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899943.0,
+        "usd": 4.0,
+        "model": "claude-opus-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899944.0,
+        "usd": 0.2,
+        "model": "claude-opus-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899945.0,
+        "usd": 15.0,
+        "model": "claude-opus-4-20250514",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899946.0,
+        "usd": 15.0,
+        "model": "claude-opus-4-1",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899947.0,
+        "usd": 15.0,
+        "model": "claude-opus-4-1-v1:0",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899948.0,
+        "usd": 15.0,
+        "model": "claude-opus-4[1m]",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899949.0,
+        "usd": 5.0,
+        "model": "claude-opus-4-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899950.0,
+        "usd": 5.0,
+        "model": "claude-opus-4-8",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899951.0,
+        "usd": 2.0,
+        "model": "claude-sonnet-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899952.0,
+        "usd": 0.1,
+        "model": "claude-sonnet-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899953.0,
+        "usd": 3.0,
+        "model": "claude-sonnet-4-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899954.0,
+        "usd": 0.01,
+        "model": "claude-haiku-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899955.0,
+        "usd": 0.050001,
+        "model": "claude-haiku-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899956.0,
+        "usd": 0.005,
+        "model": "claude-haiku-5-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899957.0,
+        "usd": 0.8,
+        "model": "claude-3-5-haiku-20241022",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899958.0,
+        "usd": 1.0,
+        "model": "claude-haiku-4-5",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899959.0,
+        "usd": 8.0,
+        "model": "carbon-1",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899960.0,
+        "usd": 3.0,
+        "model": "gemini-3.5-pro",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899961.0,
+        "usd": 3.0,
+        "model": "gemini 3 pro",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899962.0,
+        "usd": 3.0,
+        "model": "gemini-pro",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899963.0,
+        "usd": 3.0,
+        "model": "neon",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899964.0,
+        "usd": 2.0,
+        "model": "argon-2",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899965.0,
+        "usd": 0.5,
+        "model": "gemini-3-flash",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      },
+      {
+        "ts": 1747899966.0,
+        "usd": 3.0,
+        "model": "mystery-model",
+        "session_id": "sess-015",
+        "slug": "project-pi"
+      }
     ]
   }
 }

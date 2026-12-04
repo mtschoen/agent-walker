@@ -187,7 +187,9 @@ def check_fixture(
         # Recreate <tmp>/<fixture_name>/... from <CORPUS>/<fixture_name>/...
         # Walker's discovery expects <root>/<slug>/<session>.jsonl, with the
         # fixture directory acting as the slug.
-        shutil.copytree(CORPUS / fixture_name, Path(tmp) / fixture_name)
+        # A root-layout fixture (Antigravity brain dirs) is itself the root.
+        destination = Path(tmp) if target.get("root_layout") else Path(tmp) / fixture_name
+        shutil.copytree(CORPUS / fixture_name, destination, dirs_exist_ok=True)
         try:
             got = run_walker(lang, binary, meta, Path(tmp))
         except Exception as e:

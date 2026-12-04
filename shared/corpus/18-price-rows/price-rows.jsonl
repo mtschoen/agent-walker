@@ -1,0 +1,26 @@
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr01", "model": "claude-mythos-5.1", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr02", "model": "claude-fable-5", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr03", "model": "claude-opus-5-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr04", "model": "claude-opus-5-5", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr05", "model": "claude-opus-4-20250514", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr06", "model": "claude-opus-4-1", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr07", "model": "claude-opus-4-1-v1:0", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr08", "model": "claude-opus-4[1m]", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr09", "model": "claude-opus-4-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr10", "model": "claude-opus-4-8", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr11", "model": "claude-sonnet-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr12", "model": "claude-sonnet-5-5", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr13", "model": "claude-sonnet-4-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr14", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr15", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100001}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr16", "model": "claude-haiku-5-5", "usage": {"input_tokens": 1, "cache_read_input_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr17", "model": "claude-3-5-haiku-20241022", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr18", "model": "claude-haiku-4-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr19", "model": "carbon-1", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr20", "model": "gemini-3.5-pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr21", "model": "gemini 3 pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr22", "model": "gemini-pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr23", "model": "neon", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr24", "model": "argon-2", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr25", "model": "gemini-3-flash", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr26", "model": "mystery-model", "usage": {"input_tokens": 1000000}}}

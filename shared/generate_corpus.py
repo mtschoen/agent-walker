@@ -13,8 +13,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from pricing_model import cost_for, normalize_antigravity
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# The price table lives with the model's unit tests (ci/test_pricing_model.py);
+# the price fixtures reuse its rows so the table has one home.
+from ci.test_pricing_model import COST_CASES  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 CORPUS = ROOT / "corpus"
@@ -24,64 +35,6 @@ EXPECTED_PATH = ROOT / "expected.json"
 NOW_UNIX = 1778414400.0
 PERIOD_SECONDS = 86400  # 1 day -> period_cutoff = NOW - 1 day
 WIN_START_UNIX = NOW_UNIX - 6 * 3600  # 6 hours ago
-
-# Pricing: must match SPEC.md.
-WEB_SEARCH_COST_USD = 0.01  # flat charge per server-side web search request
-
-# Sonnet 5 introductory pricing runs through 2026-08-31 inclusive; standard
-# pricing applies from 2026-09-01 onward. We select via a lexicographic
-# compare on the ISO-8601 date prefix (first 10 chars, "YYYY-MM-DD"), which
-# is monotonic for zero-padded dates and sidesteps timezone hair-splitting.
-SONNET5_STANDARD_FROM = "2026-09-01"
-SONNET5_INTRO_RATES = (2.0, 10.0)
-SONNET5_STANDARD_RATES = (3.0, 15.0)
-
-
-def rates_for(model_id: str, date_prefix: str = "") -> tuple[float, float]:
-    name = (model_id or "").lower()
-    # fable/mythos first: the Fable family bills at $10/$50 and must win
-    # before any substring that could collide.
-    if "fable" in name or "mythos" in name:
-        return (10.0, 50.0)
-    if "opus" in name:
-        return (5.0, 25.0)
-    if "haiku" in name:
-        return (1.0, 5.0)
-    # sonnet-5 BEFORE the generic sonnet fallback. "sonnet-5" does NOT match
-    # "claude-sonnet-4-5" (no "sonnet-5" substring there), so 4-5 keeps the
-    # generic sonnet rates below.
-    if "sonnet-5" in name:
-        if date_prefix and date_prefix[:10] >= SONNET5_STANDARD_FROM:
-            return SONNET5_STANDARD_RATES
-        return SONNET5_INTRO_RATES
-    # sonnet — and any unknown model — falls back to sonnet rates.
-    return (3.0, 15.0)
-
-
-def cost_for(usage: dict, model_id: str, date_prefix: str = "") -> float:
-    inp, out = rates_for(model_id, date_prefix)
-
-    def as_int(value) -> int:
-        # SPEC "Lenient per-field parsing": any JSON number is truncated
-        # toward zero and used iff it lands in [0, 2^64); everything else
-        # (strings, objects, out-of-range values) prices as zero.
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return 0
-        whole = int(value)  # truncates floats toward zero
-        return whole if 0 <= whole < 2**64 else 0
-
-    i = as_int(usage.get("input_tokens", 0))
-    r = as_int(usage.get("cache_read_input_tokens", 0))
-    w = as_int(usage.get("cache_creation_input_tokens", 0))
-    o = as_int(usage.get("output_tokens", 0))
-    server_tool_use = usage.get("server_tool_use")
-    web = as_int(
-        server_tool_use.get("web_search_requests", 0)
-        if isinstance(server_tool_use, dict)
-        else 0
-    )
-    token_cost = (i * inp + r * inp * 0.10 + w * inp * 1.25 + o * out) / 1_000_000
-    return token_cost + web * WEB_SEARCH_COST_USD
 
 
 def iso(unix: float) -> str:
@@ -178,9 +131,7 @@ FRESH = NOW_UNIX - 1800  # 30 min ago: in trailing AND in window
 RECENT = NOW_UNIX - 5 * 3600  # 5h ago: in trailing AND in window
 PRE_WIN = NOW_UNIX - 12 * 3600  # 12h ago: in trailing, NOT in window
 OLD = NOW_UNIX - 2 * 86400  # 2 days ago: out of trailing AND window
-# Future anchor past the Sonnet 5 intro->standard boundary (2026-09-01). It is
-# after NOW so it lands in BOTH buckets (no upper bound on ts), letting the
-# standard-rate branch be exercised and priced.
+# Future anchor after NOW so it lands in BOTH buckets (no upper bound on ts).
 SONNET5_STANDARD_TS = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
 
 
@@ -881,35 +832,16 @@ def fixture_14_mythos():
     return slug, {f"{sid}.jsonl": turns}
 
 
-def fixture_15_sonnet5_intro():
-    """Sonnet 5 at an intro-window timestamp (before 2026-09-01) -> $2/$10.
-    FRESH is 2026-05 so it is intro-priced and lands in both buckets."""
-    slug = "15-sonnet5-intro"
-    sid = "sonnet5intro"
+def fixture_15_sonnet5():
+    """Sonnet 5 prices at $2/$10 regardless of the turn date (the dated
+    intro/standard switch is gone). FRESH lands in both buckets."""
+    slug = "15-sonnet5"
+    sid = "sonnet5"
     turns = [
         turn(
             "claude-sonnet-5",
             FRESH,
             msg_id="s5i1",
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read=10000,
-            cache_write=2000,
-        ),
-    ]
-    return slug, {f"{sid}.jsonl": turns}
-
-
-def fixture_16_sonnet5_standard():
-    """Sonnet 5 at/after the 2026-09-01 boundary -> standard $3/$15.
-    Dated 2026-09-15 (after NOW, so still counted in both buckets)."""
-    slug = "16-sonnet5-standard"
-    sid = "sonnet5std"
-    turns = [
-        turn(
-            "claude-sonnet-5",
-            SONNET5_STANDARD_TS,
-            msg_id="s5s1",
             input_tokens=1000,
             output_tokens=500,
             cache_read=10000,
@@ -947,6 +879,131 @@ def fixture_17_sonnet45_noncollision():
         ),
     ]
     return slug, {f"{sid}.jsonl": turns}
+
+
+def raw_turn(model: str, ts_unix: float, msg_id: str, usage: dict) -> dict:
+    """An assistant turn carrying `usage` verbatim (nested cache_creation etc.)."""
+    return {
+        "type": "assistant",
+        "timestamp": iso(ts_unix),
+        "message": {"role": "assistant", "id": msg_id, "model": model, "usage": usage},
+    }
+
+
+def _checked_cases(selector) -> list[tuple[str, dict]]:
+    """Rows of the pricing table picked by `selector`, each cross-checked
+    against the table's expected dollars so a drifting model fails loudly."""
+    rows = []
+    for model, usage, expected in COST_CASES:
+        if selector(model, usage):
+            assert abs(cost_for(usage, model) - expected) < 1e-9, (model, usage)
+            rows.append((model, usage))
+    return rows
+
+
+def is_input_or_read_only(usage: dict) -> bool:
+    return set(usage) <= {"input_tokens", "cache_read_input_tokens"}
+
+
+def price_row_cases() -> list[tuple[str, dict]]:
+    """Every table row priced by input and/or cache-read tokens alone."""
+    return _checked_cases(lambda _model, usage: is_input_or_read_only(usage))
+
+
+def price_row_turns(id_prefix: str) -> list[dict]:
+    return [
+        raw_turn(model, FRESH, f"{id_prefix}{index:02d}", usage)
+        for index, (model, usage) in enumerate(price_row_cases(), start=1)
+    ]
+
+
+def fixture_18_price_rows():
+    """One turn per input-or-cache-read-only row of the pricing table."""
+    return "18-price-rows", {"price-rows.jsonl": price_row_turns("pr")}
+
+
+def fixture_19_cache_write_ttl():
+    """The cache-write rows: 1h, 5m, flat, and flat plus a 1h split."""
+    cases = _checked_cases(
+        lambda _model, usage: "cache_creation" in usage
+        or "cache_creation_input_tokens" in usage
+    )
+    turns = [
+        raw_turn(model, FRESH, f"cw{index:02d}", usage)
+        for index, (model, usage) in enumerate(cases, start=1)
+    ]
+    return "19-cache-write-ttl", {"cache-write.jsonl": turns}
+
+
+def fixture_20_haiku55_tiers():
+    """The three Haiku 5.5 rows: at, over and cache-read-over the 100k tier."""
+    cases = _checked_cases(lambda model, _usage: "haiku-5-5" in model)
+    turns = [
+        raw_turn(model, FRESH, f"hk{index:02d}", usage)
+        for index, (model, usage) in enumerate(cases, start=1)
+    ]
+    return "20-haiku55-tiers", {"haiku55.jsonl": turns}
+
+
+def planner_response(step_index: int, ts_unix: float, **tokens: int) -> dict:
+    return {
+        "type": "PLANNER_RESPONSE",
+        "step_index": step_index,
+        "created_at": iso(ts_unix),
+        "model": "carbon",
+        **tokens,
+    }
+
+
+def fixture_21_antigravity():
+    """A root holding a normal session and an Antigravity brain transcript.
+    Step 2 repeats with different tokens, so dedup must keep the first."""
+    transcript = [
+        {"type": "USER_INPUT", "step_index": 0, "created_at": iso(FRESH)},
+        planner_response(
+            1,
+            FRESH,
+            input_tokens=1000,
+            cache_read_tokens=2000,
+            cache_creation_tokens=500,
+            output_tokens=100,
+        ),
+        planner_response(
+            2,
+            RECENT,
+            input_tokens=3000,
+            cache_read_tokens=4000,
+            cache_creation_tokens=0,
+            output_tokens=200,
+        ),
+        planner_response(
+            2,
+            RECENT,
+            input_tokens=9000,
+            cache_read_tokens=9000,
+            cache_creation_tokens=9000,
+            output_tokens=9000,
+        ),
+    ]
+    normal = [
+        turn(
+            "claude-sonnet-4-6",
+            FRESH,
+            msg_id="agy-normal",
+            input_tokens=500,
+            output_tokens=100,
+        )
+    ]
+    return "21-antigravity", {
+        "proj/normal.jsonl": normal,
+        "brain-a/.system_generated/logs/transcript.jsonl": transcript,
+    }
+
+
+# Fixtures whose directory is itself a layout root (Antigravity brain
+# directories sit beside the slug directories, not inside one). The aggregate
+# run walks corpus/ as a root, so these are checked per fixture only.
+ROOT_LAYOUT_FIXTURES = {"21-antigravity"}
 
 
 CORPUS_COST_ARCHIVE = ROOT / "corpus" / "cost_archive"
@@ -1095,9 +1152,12 @@ FIXTURES = [
     fixture_12_wrong_typed_usage,
     fixture_13_fable,
     fixture_14_mythos,
-    fixture_15_sonnet5_intro,
-    fixture_16_sonnet5_standard,
+    fixture_15_sonnet5,
     fixture_17_sonnet45_noncollision,
+    fixture_18_price_rows,
+    fixture_19_cache_write_ttl,
+    fixture_20_haiku55_tiers,
+    fixture_21_antigravity,
 ]
 
 
@@ -1119,6 +1179,8 @@ def walk_group(files: dict[str, list]) -> tuple[float, float]:
                     continue  # malformed JSON
             if not isinstance(entry, dict):
                 continue  # non-object root (e.g., JSON array)
+            if entry.get("type") == "PLANNER_RESPONSE":
+                entry = normalize_antigravity(entry)
             msg = entry.get("message") or {}
             if not isinstance(msg, dict):
                 continue  # message is a bare string / wrong type
@@ -1147,7 +1209,7 @@ def walk_group(files: dict[str, list]) -> tuple[float, float]:
             model = msg.get("model")
             if not isinstance(model, str):
                 model = ""  # wrong-typed model behaves as absent -> sonnet
-            c = cost_for(usage, model, ts_str[:10])
+            c = cost_for(usage, model)
             if ts >= period_cutoff:
                 trailing += c
             if ts >= WIN_START_UNIX:
@@ -1200,6 +1262,10 @@ def main():
             "window_usd": round(w, 6),
             "files": sorted(files.keys()),
         }
+        if slug in ROOT_LAYOUT_FIXTURES:
+            expected["fixtures"][slug]["root_layout"] = True
+            file_count -= len(files)
+            continue
         agg_t += t
         agg_w += w
 
@@ -1207,7 +1273,7 @@ def main():
         "trailing_usd": round(agg_t, 6),
         "window_usd": round(agg_w, 6),
         "files_walked_min": file_count,  # may be lower if any are mtime-pruned
-        "groups": len(FIXTURES),
+        "groups": len(FIXTURES) - len(ROOT_LAYOUT_FIXTURES),
     }
 
     with open(EXPECTED_PATH, "w", encoding="utf-8") as f:
