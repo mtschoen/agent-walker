@@ -36,7 +36,13 @@ type paceHourlyArguments struct {
 	errorMessage         string
 }
 
+// parseFiniteFloat accepts only the decimal grammar the other ports accept:
+// optional sign, digits with an optional fraction, optional exponent. The
+// character screen keeps ParseFloat's hex floats and underscores out.
 func parseFiniteFloat(raw string) (float64, bool) {
+	if strings.Trim(raw, "0123456789+-.eE") != "" {
+		return 0, false
+	}
 	value, err := strconv.ParseFloat(raw, 64)
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, false

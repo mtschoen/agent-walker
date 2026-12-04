@@ -42,7 +42,12 @@ fn takesValue(flag: []const u8) bool {
     return false;
 }
 
+// Decimal grammar only (sign, digits, fraction, exponent), like the other
+// ports: std.fmt.parseFloat would also take hex floats and underscores.
 fn parseFinite(text: []const u8) ?f64 {
+    for (text) |character| {
+        if (std.mem.indexOfScalar(u8, "0123456789+-.eE", character) == null) return null;
+    }
     const value = std.fmt.parseFloat(f64, text) catch return null;
     return if (std.math.isFinite(value)) value else null;
 }
@@ -327,6 +332,10 @@ test "parseArgs reports usage errors" {
     try std.testing.expectEqualStrings("--now needs a value", try parseFailure(&arena, &.{ "--win-start", "0", "--now" }));
     try std.testing.expectEqualStrings("--win-start: invalid number", try parseFailure(&arena, &.{ "--win-start", "x" }));
     try std.testing.expectEqualStrings("--win-start: invalid number", try parseFailure(&arena, &.{ "--win-start", "nan" }));
+    try std.testing.expectEqualStrings("--win-start: invalid number", try parseFailure(&arena, &.{ "--win-start", "0x10" }));
+    try std.testing.expectEqualStrings("--win-start: invalid number", try parseFailure(&arena, &.{ "--win-start", "0x1p3" }));
+    try std.testing.expectEqualStrings("--now: invalid number", try parseFailure(&arena, &.{ "--win-start", "0", "--now", "1_0" }));
+    try std.testing.expectEqualStrings("--win-start: invalid number", try parseFailure(&arena, &.{ "--win-start", " 10" }));
     try std.testing.expectEqualStrings("--now: invalid number", try parseFailure(&arena, &.{ "--win-start", "0", "--now", "inf" }));
     try std.testing.expectEqualStrings("--pool: expected gemini or 3p", try parseFailure(&arena, &.{ "--win-start", "0", "--pool", "x" }));
     try std.testing.expectEqualStrings("unknown flag: --period", try parseFailure(&arena, &.{ "--win-start", "0", "--period", "5" }));
