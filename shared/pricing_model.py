@@ -86,9 +86,7 @@ def prompt_tokens(usage: dict) -> int:
     if not usage:
         return 0
     five_minute, one_hour = _cache_creation_split(usage)
-    write = as_int(usage.get("cache_creation_input_tokens")) or (
-        five_minute + one_hour
-    )
+    write = as_int(usage.get("cache_creation_input_tokens")) or (five_minute + one_hour)
     return (
         as_int(usage.get("input_tokens"))
         + as_int(usage.get("cache_read_input_tokens"))
@@ -123,7 +121,9 @@ def _write_cost(usage: dict, input_rate: float) -> float:
     if five_minute or one_hour:
         weighted = five_minute * WRITE_MULTIPLIER_5M + one_hour * WRITE_MULTIPLIER_1H
     else:
-        weighted = as_int(usage.get("cache_creation_input_tokens")) * WRITE_MULTIPLIER_5M
+        weighted = (
+            as_int(usage.get("cache_creation_input_tokens")) * WRITE_MULTIPLIER_5M
+        )
     return weighted * input_rate / 1_000_000.0
 
 

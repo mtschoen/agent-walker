@@ -503,7 +503,10 @@ mod tests {
             .iter()
             .map(|record| (record.ts, record.model.as_str(), record.usd))
             .collect();
-        assert_eq!(records, [(2.0, "carbon", 8.0), (4.0, "", 3.0), (5.0, "", 3.0)]);
+        assert_eq!(
+            records,
+            [(2.0, "carbon", 8.0), (4.0, "", 3.0), (5.0, "", 3.0)]
+        );
     }
 
     #[test]

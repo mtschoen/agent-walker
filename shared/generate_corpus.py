@@ -925,8 +925,9 @@ def fixture_18_price_rows():
 def fixture_19_cache_write_ttl():
     """The cache-write rows: 1h, 5m, flat, and flat plus a 1h split."""
     cases = _checked_cases(
-        lambda _model, usage: "cache_creation" in usage
-        or "cache_creation_input_tokens" in usage
+        lambda _model, usage: (
+            "cache_creation" in usage or "cache_creation_input_tokens" in usage
+        )
     )
     turns = [
         raw_turn(model, FRESH, f"cw{index:02d}", usage)
