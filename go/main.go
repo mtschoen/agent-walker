@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "go/0.1.1"
+const version = "go/0.2.0"
 
 const helpText = `agent-walker - fast cost & progress walker over Claude Code transcripts
 
@@ -27,6 +27,7 @@ SUBCOMMANDS:
     cost              Trailing + window USD over the transcript fleet (default)
     search <pattern>  Cross-root/-machine content search over transcripts
     events            One NDJSON line per assistant turn (ts, usd, model, session)
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
 
@@ -38,6 +39,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. First hour of the window.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -61,7 +67,7 @@ func wantsHelp(raw []string) bool {
 		return true
 	}
 	switch raw[0] {
-	case "cost", "beacons-latest", "beacons-history", "search", "events":
+	case "cost", "beacons-latest", "beacons-history", "search", "events", "pace-hourly":
 		return len(raw) > 1 && isHelpFlag(raw[1])
 	}
 	return false
@@ -469,6 +475,8 @@ func main() {
 		case "events":
 			runEvents(raw[1:])
 			return
+		case "pace-hourly":
+			os.Exit(runPaceHourly(raw[1:]))
 		}
 		first := raw[0]
 		// Any non-flag first positional that didn't match a subcommand is

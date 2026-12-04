@@ -117,6 +117,9 @@ func TestWantsHelp(t *testing.T) {
 	if !wantsHelp([]string{"search", "-h"}) {
 		t.Error("wantsHelp(search -h) should be true")
 	}
+	if !wantsHelp([]string{"pace-hourly", "--help"}) {
+		t.Error("wantsHelp(pace-hourly --help) should be true")
+	}
 	if wantsHelp([]string{"--period", "60"}) {
 		t.Error("wantsHelp(--period 60) should be false")
 	}
