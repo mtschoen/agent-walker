@@ -161,7 +161,7 @@ static Args parse_args(const std::vector<std::string> &argv) {
   return args;
 }
 
-// Shared helpers from common.hpp + pricing.hpp. Pricing (rates_for/cost_for),
+// Shared helpers from common.hpp + pricing.hpp. Pricing (price_row/cost_for),
 // group_key, and file_mtime_to_unix are shared verbatim with events.cpp.
 using walker::cost_for;
 using walker::walk_group;

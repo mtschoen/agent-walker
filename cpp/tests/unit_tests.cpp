@@ -16,6 +16,7 @@
 #include "../search.cpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -407,11 +408,225 @@ void test_load_transcript_inflates_and_rejects() {
   fs::remove_all(root);
 }
 
+bool near(double actual, double expected) {
+  return std::fabs(actual - expected) < 1e-9;
+}
+
+walker::Usage usage_from_json(const char *json) {
+  static simdjson::ondemand::parser parser;
+  simdjson::padded_string text{std::string_view(json)};
+  simdjson::ondemand::document document;
+  simdjson::ondemand::object object;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS ||
+      document.get_object().get(object) != simdjson::SUCCESS) {
+    expect(false, "usage fixture parses");
+    return {};
+  }
+  return walker::parse_usage(object);
+}
+
+// Task 2's table (COST_CASES in ci/test_pricing_model.py), row for row.
+void test_price_rows() {
+  constexpr uint64_t million = 1'000'000;
+  struct Case {
+    const char *model;
+    walker::Usage usage;
+    double expected;
+  };
+  auto input = [](uint64_t tokens) {
+    walker::Usage usage;
+    usage.input_tokens = tokens;
+    return usage;
+  };
+  auto cache_read = [](uint64_t tokens) {
+    walker::Usage usage;
+    usage.cache_read_tokens = tokens;
+    return usage;
+  };
+  walker::Usage fable_mix;
+  fable_mix.input_tokens = 1000;
+  fable_mix.cache_read_tokens = million;
+  fable_mix.output_tokens = 1000;
+  walker::Usage haiku_mix;
+  haiku_mix.input_tokens = 1;
+  haiku_mix.cache_read_tokens = 100'000;
+  walker::Usage write_1h;
+  write_1h.cache_write_1h_tokens = million;
+  walker::Usage write_5m;
+  write_5m.cache_write_5m_tokens = million;
+  walker::Usage write_total;
+  write_total.cache_write_tokens = million;
+  walker::Usage write_split_wins;
+  write_split_wins.cache_write_tokens = million;
+  write_split_wins.cache_write_1h_tokens = 400'000;
+  walker::Usage searches;
+  searches.web_search_requests = 3;
+
+  const Case cases[] = {
+      {"claude-fable-5-2", fable_mix, 0.248},
+      {"claude-mythos-5.1", cache_read(million), 0.25},
+      {"claude-fable-5", cache_read(million), 1.0},
+      {"claude-opus-5-5", input(million), 4.0},
+      {"claude-opus-5-5", cache_read(million), 0.2},
+      {"claude-opus-4-20250514", input(million), 15.0},
+      {"claude-opus-4-1", input(million), 15.0},
+      {"claude-opus-4-1-v1:0", input(million), 15.0},
+      {"claude-opus-4[1m]", input(million), 15.0},
+      {"claude-opus-4-5", input(million), 5.0},
+      {"claude-opus-4-8", input(million), 5.0},
+      {"claude-sonnet-5", input(million), 2.0},
+      {"claude-sonnet-5-5", cache_read(million), 0.1},
+      {"claude-sonnet-4-5", input(million), 3.0},
+      {"claude-haiku-5-5", input(100'000), 0.01},
+      {"claude-haiku-5-5", input(100'001), 0.0500005},
+      {"claude-haiku-5-5", haiku_mix, 0.0050005},
+      {"claude-3-5-haiku-20241022", input(million), 0.8},
+      {"claude-haiku-4-5", input(million), 1.0},
+      {"carbon-1", input(million), 8.0},
+      {"gemini-3.5-pro", input(million), 3.0},
+      {"gemini 3 pro", input(million), 3.0},
+      {"gemini-pro", input(million), 3.0},
+      {"neon", input(million), 3.0},
+      {"argon-2", input(million), 2.0},
+      {"gemini-3-flash", input(million), 0.5},
+      {"mystery-model", input(million), 3.0},
+      {"claude-sonnet-4-6", write_1h, 6.0},
+      {"claude-sonnet-4-6", write_5m, 3.75},
+      {"claude-sonnet-4-6", write_total, 3.75},
+      {"claude-sonnet-4-6", write_split_wins, 2.4},
+      {"claude-sonnet-4-6", searches, 0.03},
+  };
+  for (const Case &row : cases)
+    expect(near(walker::cost_for(row.usage, row.model), row.expected), row.model);
+}
+
+// Branches of the scanners and the row order that the table does not reach.
+void test_price_row_branches() {
+  auto input_rate = [](const char *model, uint64_t tokens = 0) {
+    return walker::price_row(model, tokens).input_rate;
+  };
+  expect(input_rate("CLAUDE-OPUS-5-5") == 4.0, "ids are lowercased");
+  expect(input_rate("claude-haiku-5.5", 100'001) == 0.50, "haiku 5.5 dotted high tier");
+  expect(input_rate("claude-haiku-5.5", 100'000) == 0.10, "haiku 5.5 dotted low tier");
+  expect(input_rate("haiku-5x haiku-5-5") == 0.10, "later versioned occurrence matches");
+  expect(input_rate("haiku-5-") == 1.0, "version stem at end of id");
+  expect(input_rate("haiku-5-6") == 1.0, "version stem with other minor");
+  expect(input_rate("haiku-5_5") == 1.0, "version stem with other separator");
+  expect(input_rate("mythos-5-2") == 8.0, "mythos 5.2");
+  expect(input_rate("fable-5.1") == 10.0, "fable 5.1 dotted");
+  expect(walker::price_row("fable-5.1", 0).cache_read_multiplier == 0.025, "fable 5.1 read multiplier");
+  expect(input_rate("opus-5.5") == 4.0, "opus 5.5 dotted");
+  expect(input_rate("sonnet-5.5") == 2.0, "sonnet 5.5 dotted");
+  expect(walker::price_row("sonnet-5.5", 0).cache_read_multiplier == 0.05, "sonnet 5.5 read multiplier");
+  expect(walker::price_row("sonnet-5-5", 0).cache_read_multiplier == 0.05, "sonnet 5-5 read multiplier");
+  expect(walker::price_row("sonnet-5[1m]", 0).input_rate == 2.0, "sonnet-5 then bracket");
+  expect(walker::price_row("sonnet-5-20260101", 0).input_rate == 2.0, "sonnet-5 then dash");
+  expect(walker::price_row("sonnet-5\n", 0).input_rate == 2.0, "sonnet-5 before final newline");
+  expect(walker::price_row("sonnet-50", 0).input_rate == 3.0, "sonnet-50 is not sonnet-5");
+  expect(walker::price_row("sonnet-50 sonnet-5", 0).input_rate == 2.0, "second sonnet-5 occurrence");
+  expect(input_rate("claude-3-5-haiku") == 0.8, "3-5-haiku");
+  expect(input_rate("orchestrator-1") == 3.0, "orchestrator");
+  expect(input_rate("hydrogen") == 0.5, "hydrogen");
+  expect(input_rate("claude-fable-4") == 10.0, "fable family");
+  expect(input_rate("claude-mythos") == 10.0, "mythos family");
+  expect(input_rate("claude-opus-4-1-5") == 5.0, "opus family");
+  expect(input_rate("claude-3-haiku") == 1.0, "haiku family");
+  expect(input_rate("gemini-3-flash") == 0.5, "gemini flash is not gemini pro");
+}
+
+void test_opus4_matcher() {
+  auto is_opus4 = [](const char *model) {
+    return walker::price_row(model, 0).input_rate == 15.0;
+  };
+  for (const char *accepted :
+       {"claude-opus-4", "claude-opus-4-1", "claude-opus-4-20250514",
+        "claude-opus-4-1-20250805", "claude-opus-4-1-v1:0",
+        "claude-opus-4@20250514", "claude-opus-4[1m]",
+        "anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4-v2",
+        "claude-opus-4-5 claude-opus-4", "claude-opus-4\n"})
+    expect(is_opus4(accepted), accepted);
+  for (const char *rejected :
+       {"claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-1-5",
+        "claude-opus-40", "claude-opus-4-", "claude-opus-4-2025",
+        "claude-opus-4-202505141", "claude-opus-4-v", "claude-opus-4-v1:",
+        "claude-opus-4-1x", "claude-opus-4-5 claude-opus-4-5"})
+    expect(!is_opus4(rejected), rejected);
+}
+
+void test_gemini_pro_matcher() {
+  // Row 10 and the sonnet default share a rate, so test the scanner itself.
+  auto is_pro = [](const char *model) {
+    return walker::price_detail::is_gemini_pro(model);
+  };
+  for (const char *accepted :
+       {"gemini-pro", "gemini pro", "gemini-3-pro", "gemini 3.5 pro",
+        "gemini-3.5-pro", "gemini3pro", "gemini--  3 -pro",
+        "gemini-x gemini-pro", "gemini-10.25pro"})
+    expect(is_pro(accepted), accepted);
+  for (const char *rejected :
+       {"gemini", "gemini-", "gemini-3", "gemini-3.", "gemini-3.pro",
+        "gemini-3.5.pro", "gemini-ultra", "gemini-3-flash"})
+    expect(!is_pro(rejected), rejected);
+}
+
+void test_prompt_tokens_and_saturation() {
+  walker::Usage usage;
+  usage.input_tokens = 1;
+  usage.cache_read_tokens = 2;
+  usage.output_tokens = 1000;
+  usage.cache_write_5m_tokens = 4;
+  usage.cache_write_1h_tokens = 8;
+  expect(walker::prompt_tokens(usage) == 15, "split writes count without a total");
+  usage.cache_write_tokens = 16;
+  expect(walker::prompt_tokens(usage) == 19, "total write wins over the split");
+  usage.input_tokens = UINT64_MAX;
+  expect(walker::prompt_tokens(usage) == UINT64_MAX, "prompt tokens saturate");
+  walker::Usage huge_split;
+  huge_split.cache_write_5m_tokens = UINT64_MAX;
+  huge_split.cache_write_1h_tokens = 1;
+  expect(walker::prompt_tokens(huge_split) == UINT64_MAX, "split write sum saturates");
+  expect(walker::price_row("haiku-5-5", walker::prompt_tokens(huge_split)).input_rate == 0.50,
+         "saturated prompt lands in the high tier");
+}
+
+void test_parse_usage() {
+  walker::Usage full = usage_from_json(
+      R"({"input_tokens":1,"output_tokens":2.9,"cache_read_input_tokens":3,)"
+      R"("cache_creation_input_tokens":4,"extra":"x",)"
+      R"("cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":6,"other":7},)"
+      R"("server_tool_use":{"web_search_requests":8,"other":9}})");
+  expect(full.input_tokens == 1 && full.output_tokens == 2 &&
+             full.cache_read_tokens == 3 && full.cache_write_tokens == 4 &&
+             full.cache_write_5m_tokens == 5 && full.cache_write_1h_tokens == 6 &&
+             full.web_search_requests == 8,
+         "parse_usage reads every field including nested objects");
+  walker::Usage lenient = usage_from_json(
+      R"({"input_tokens":"5","output_tokens":true,"cache_read_input_tokens":-1,)"
+      R"("cache_creation_input_tokens":1e30})");
+  expect(lenient.input_tokens == 0 && lenient.output_tokens == 0 &&
+             lenient.cache_read_tokens == 0 && lenient.cache_write_tokens == 0,
+         "parse_usage coerces non-numbers and out-of-range values to zero");
+  expect(near(walker::cost_for(usage_from_json(R"({"input_tokens":1000000.9})"),
+                               "claude-sonnet-4-6"), 3.0),
+         "fractional token counts truncate");
+  walker::Usage not_objects = usage_from_json(
+      R"({"cache_creation":{"ephemeral_5m_input_tokens":5},"server_tool_use":{"web_search_requests":2},)"
+      R"("cache_creation":3,"server_tool_use":"x"})");
+  expect(not_objects.cache_write_5m_tokens == 0 && not_objects.web_search_requests == 0,
+         "a later non-object nested value prices as zero");
+}
+
 } // namespace
 
 int main() {
   test_effective_workers();
   test_lenient_count();
+  test_price_rows();
+  test_price_row_branches();
+  test_opus4_matcher();
+  test_gemini_pro_matcher();
+  test_prompt_tokens_and_saturation();
+  test_parse_usage();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();
