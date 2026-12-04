@@ -8,13 +8,11 @@
 #include "archive.hpp"
 #include "common.hpp"
 #include "discovery.hpp"
-#include "json_writer.hpp"
 #include "pricing.hpp"
 #include "turn.hpp"
 #include "walker_roots.hpp"
 
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -71,12 +69,16 @@ static Args parse_args(const std::vector<std::string> &argv) {
       } catch (...) {
         args.error = "--win-start: invalid number";
       }
+      if (args.error.empty() && !std::isfinite(args.win_start_unix))
+        args.error = "--win-start: invalid number";
     } else if (flag == "--now") {
       try {
         args.now_unix = std::stod(argv[++i]);
       } catch (...) {
         args.error = "--now: invalid number";
       }
+      if (args.error.empty() && !std::isfinite(*args.now_unix))
+        args.error = "--now: invalid number";
     } else if (flag == "--pool") {
       const std::string &value = argv[++i];
       if (value == "gemini")
@@ -109,9 +111,16 @@ static Args parse_args(const std::vector<std::string> &argv) {
 // Buckets
 // ---------------------------------------------------------------------------
 
-// max(1, floor((now - win_start) / 3600) + 1)
-static size_t bucket_count(double win_start_unix, double now_unix) {
+// Upper bound on the bucket count (about 114 years of hours), so a huge
+// --now cannot ask for a giant allocation.
+static constexpr double MAXIMUM_BUCKETS = 1000000.0;
+
+// max(1, floor((now - win_start) / 3600) + 1), or nullopt past the bound.
+static std::optional<size_t> bucket_count(double win_start_unix,
+                                          double now_unix) {
   double hours = std::floor((now_unix - win_start_unix) / 3600.0) + 1.0;
+  if (hours > MAXIMUM_BUCKETS)
+    return std::nullopt;
   return hours < 1.0 ? 1 : static_cast<size_t>(hours);
 }
 
@@ -225,7 +234,7 @@ static std::string format_output(const std::vector<double> &hourly,
     std::snprintf(number, sizeof(number), "%.6f", hourly[i]);
     out += number;
   }
-  std::snprintf(number, sizeof(number), "%.15g", win_start_unix);
+  std::snprintf(number, sizeof(number), "%.17g", win_start_unix);
   out += "],\"win_start\":";
   out += number;
   out += ",\"buckets\":" + std::to_string(hourly.size());
@@ -257,7 +266,15 @@ int run(const std::vector<std::string> &argv) {
   double now_unix = args.now_unix.value_or(current_unix());
   WalkSettings settings;
   settings.win_start_unix = args.win_start_unix;
-  settings.buckets = bucket_count(args.win_start_unix, now_unix);
+  std::optional<size_t> buckets = bucket_count(args.win_start_unix, now_unix);
+  if (!buckets) {
+    std::cerr << "walker: pace-hourly: window too long (more than 1000000 "
+                 "hourly buckets between --win-start and --now)\n"
+              << "usage: agent-walker pace-hourly --win-start <unix> "
+                 "[--now <unix>] [--pool gemini|3p] [root flags]\n";
+    return 2;
+  }
+  settings.buckets = *buckets;
   settings.pool = args.pool;
 
   std::vector<ResolvedRoot> roots = resolve_roots(

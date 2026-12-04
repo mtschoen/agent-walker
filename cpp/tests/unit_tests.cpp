@@ -857,14 +857,25 @@ void test_pace_hourly_parse_args() {
 }
 
 void test_pace_hourly_buckets_and_output() {
-  expect(ph::bucket_count(0, 7199) == 2 && ph::bucket_count(0, 7200) == 3,
+  expect(*ph::bucket_count(0, 7199) == 2 && *ph::bucket_count(0, 7200) == 3,
          "bucket_count floors whole hours and adds one");
-  expect(ph::bucket_count(100, 50) == 1, "bucket_count is at least one");
+  expect(*ph::bucket_count(100, 50) == 1, "bucket_count is at least one");
+  expect(*ph::bucket_count(0, 3600.0 * 999999) == 1000000 &&
+             !ph::bucket_count(0, 3600.0 * 1000000).has_value(),
+         "bucket_count is capped at 1000000");
+  expect(ph::parse_args({"--win-start", "nan"}).error.find("--win-start") !=
+                 std::string::npos &&
+             ph::parse_args({"--win-start", "0", "--now", "inf"}).error.find(
+                 "--now") != std::string::npos,
+         "pace-hourly rejects non-finite --win-start and --now");
   std::vector<double> hourly(3, 0.0);
   ph::merge_sparse(hourly, {{0, 1.5}, {2, 0.25}});
   ph::merge_sparse(hourly, {{2, 0.25}});
   expect(near(hourly[0], 1.5) && near(hourly[1], 0.0) && near(hourly[2], 0.5),
          "merge_sparse adds each group into the dense array");
+  expect(ph::format_output({0.0}, 1780000000.123456, 0, 0, 0).find(
+             "\"win_start\":1780000000.123456,") != std::string::npos,
+         "pace-hourly prints win_start so it round-trips");
   expect(ph::format_output({0.0, 1.25}, 1780000000, 3, 2, 7) ==
              "{\"hourly\":[0.000000,1.250000],\"win_start\":1780000000,"
              "\"buckets\":2,\"files_walked\":3,\"groups\":2,"
@@ -967,6 +978,20 @@ void test_pace_hourly_walk() {
   expect(ph::walk_group({pooled}, settings).size() == 3,
          "pace-hourly walk: without --pool every accepted turn counts");
 
+  // CRLF line endings, an unparseable timestamp, and an out-of-window copy
+  // followed by an in-window copy of the same id.
+  fs::path crlf = root / "crlf" / "f.jsonl";
+  std::string crlf_line = pace_line("2026-05-10T00:05:00Z", "", "claude-opus-5-5", 1000000);
+  crlf_line.insert(crlf_line.size() - 1, "\r");
+  write_file(crlf,
+             crlf_line + pace_line("not-a-time", "bad", "claude-opus-5-5", 9) +
+             pace_line("2026-05-09T23:00:00Z", "twin", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:06:00Z", "twin", "claude-opus-5-5", 1000000));
+  ph::SparseBuckets crlf_result = ph::walk_group({crlf}, settings);
+  expect(crlf_result.size() == 1 && near(crlf_result[0].second, 8.0),
+         "pace-hourly walk: CRLF lines count, bad timestamps drop, an in-window "
+         "copy follows an out-of-window one");
+
   // The full command over the same tree, with exit codes and stdout.
   const std::string win = std::to_string(static_cast<long long>(win_start));
   const std::string now = std::to_string(static_cast<long long>(win_start) + 7200);
@@ -975,6 +1000,8 @@ void test_pace_hourly_walk() {
          "pace-hourly run succeeds over a transcript tree");
   expect(ph::run({"--version"}) == 0, "pace-hourly run prints the version");
   expect(ph::run({"--no-config"}) == 2, "pace-hourly run rejects a usage error");
+  expect(ph::run({"--win-start", "0", "--now", "1e15", "--no-config"}) == 2,
+         "pace-hourly run rejects a window over the bucket bound");
   fs::remove_all(root);
 }
 
