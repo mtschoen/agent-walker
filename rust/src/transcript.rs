@@ -1,48 +1,12 @@
-
 use std::collections::{HashMap, HashSet};
 use std::fs::{read_dir, DirEntry};
 use std::path::PathBuf;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Deserializer};
+use crate::walker_roots::ResolvedRoot;
 
-use crate::pricing::{lenient_object, Usage};
-
-// â”€â”€ Entry types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//
-// Wrong-typed fields are treated as absent rather than poisoning the line,
-// per SPEC.md Â§"Lenient per-field parsing". The lenient_* helpers below back
-// the deserialize_with attributes.
-
-#[derive(Deserialize)]
-pub(crate) struct Entry {
-    #[serde(default, deserialize_with = "lenient_string")]
-    pub(crate) timestamp: Option<String>,
-    pub(crate) message: Option<Message>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Message {
-    #[serde(default, deserialize_with = "lenient_string")]
-    pub(crate) role: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
-    pub(crate) id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
-    pub(crate) model: Option<String>,
-    #[serde(default, deserialize_with = "lenient_object")]
-    pub(crate) usage: Usage,
-}
-
-/// Non-string values are treated as an absent field.
-fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let value = serde_json::Value::deserialize(d)?;
-    Ok(match value {
-        serde_json::Value::String(s) => Some(s),
-        _ => None,
-    })
-}
-
-// â”€â”€ Discovery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+type Groups = HashMap<(String, String), Vec<PathBuf>>;
+const ANTIGRAVITY_SLUG: &str = "antigravity";
 
 /// True when the entry's mtime is readable and earlier than `earliest`.
 /// Unreadable mtimes err on the side of inclusion (matches the prior glob
@@ -52,7 +16,11 @@ pub(crate) fn entry_mtime_before(entry: &DirEntry, earliest: f64) -> bool {
     // and_then folds the unreadable-metadata and no-mtime failures into one
     // arm (reachable when the entry is deleted after listing); a pre-epoch
     // mtime fails duration_since. All failures err on the side of inclusion.
-    match entry.metadata().and_then(|meta| meta.modified()) {
+    mtime_before(entry.metadata().and_then(|meta| meta.modified()), earliest)
+}
+
+fn mtime_before(modified: std::io::Result<SystemTime>, earliest: f64) -> bool {
+    match modified {
         Ok(mtime) => match mtime.duration_since(UNIX_EPOCH) {
             Ok(d) => d.as_secs_f64() < earliest,
             Err(_) => false,
@@ -73,10 +41,11 @@ pub(crate) fn entry_mtime_before(entry: &DirEntry, earliest: f64) -> bool {
 pub(crate) type SessionKey = (String, String, Option<String>);
 
 pub(crate) fn discover_groups(
-    roots: &[crate::walker_roots::ResolvedRoot],
+    roots: &[ResolvedRoot],
     earliest: f64,
-) -> HashMap<(String, String), Vec<PathBuf>> {
-    let mut groups: HashMap<(String, String), Vec<PathBuf>> = HashMap::new();
+    include_antigravity: bool,
+) -> Groups {
+    let mut groups = Groups::new();
     let mut claimed: HashSet<SessionKey> = HashSet::new();
     let prune = earliest > f64::NEG_INFINITY;
 
@@ -91,7 +60,11 @@ pub(crate) fn discover_groups(
             Err(_) => continue,
         };
         for slug_entry in slug_entries.flatten() {
-            if !slug_entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            if !slug_entry
+                .file_type()
+                .map(|kind| kind.is_dir())
+                .unwrap_or(false)
+            {
                 continue;
             }
             let slug = slug_entry.file_name().to_string_lossy().to_string();
@@ -140,11 +113,7 @@ pub(crate) fn discover_groups(
                         if prune && entry_mtime_before(&sub, earliest) {
                             continue;
                         }
-                        let key = (
-                            slug.clone(),
-                            session_id.clone(),
-                            Some(agent_id.to_string()),
-                        );
+                        let key = (slug.clone(), session_id.clone(), Some(agent_id.to_string()));
                         if !claimed.insert(key) {
                             continue;
                         }
@@ -165,14 +134,52 @@ pub(crate) fn discover_groups(
         }
     }
 
+    if include_antigravity {
+        add_antigravity_groups(roots, earliest, prune, &mut claimed, &mut groups);
+    }
     groups
+}
+
+fn add_antigravity_groups(
+    roots: &[ResolvedRoot],
+    earliest: f64,
+    prune: bool,
+    claimed: &mut HashSet<SessionKey>,
+    groups: &mut Groups,
+) {
+    // Run after Claude discovery so its parent files keep their claims.
+    for brain in roots
+        .iter()
+        .filter_map(|root| read_dir(&root.path).ok())
+        .flatten()
+        .flatten()
+    {
+        let directory = brain.path();
+        if !directory.is_dir() {
+            continue;
+        }
+        let path = directory
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || (prune && mtime_before(metadata.modified(), earliest)) {
+            continue;
+        }
+        let identifier = brain.file_name().to_string_lossy().into_owned();
+        let slug = ANTIGRAVITY_SLUG.to_owned();
+        if claimed.insert((slug.clone(), identifier.clone(), None)) {
+            groups.entry((slug, identifier)).or_default().push(path);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::SystemTime;
 
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
@@ -184,6 +191,57 @@ mod tests {
         p.push(format!("rust-transcript-test-{suffix}-{pid}-{nanos}"));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn antigravity_discovery_is_opt_in_and_claims_the_first_fresh_file() {
+        use std::time::Duration;
+
+        let base = tempdir_path("antigravity");
+        let primary = base.join("primary");
+        let extra = base.join("extra");
+        let transcript = |root: &std::path::Path, brain: &str| {
+            root.join(brain)
+                .join(".system_generated/logs/transcript.jsonl")
+        };
+        let first = transcript(&primary, "brain");
+        let second = transcript(&extra, "brain");
+        for (path, modified) in [(&first, 100), (&second, 200)] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::File::create(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+        }
+        fs::create_dir_all(primary.join("no-transcript")).unwrap();
+        fs::create_dir_all(transcript(&primary, "not-a-file")).unwrap();
+        fs::write(primary.join("not-a-directory"), "").unwrap();
+        let roots = [
+            ResolvedRoot {
+                path: base.join("missing"),
+                from_archive: false,
+            },
+            ResolvedRoot {
+                path: primary,
+                from_archive: false,
+            },
+            ResolvedRoot {
+                path: extra,
+                from_archive: true,
+            },
+        ];
+        let key = (ANTIGRAVITY_SLUG.to_string(), "brain".to_string());
+        assert!(discover_groups(&roots, f64::NEG_INFINITY, false).is_empty());
+        assert_eq!(
+            discover_groups(&roots, f64::NEG_INFINITY, true),
+            Groups::from([(key.clone(), vec![first])])
+        );
+        assert_eq!(
+            discover_groups(&roots, 150.0, true),
+            Groups::from([(key, vec![second])])
+        );
+        assert!(discover_groups(&roots, 300.0, true).is_empty());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -209,7 +267,7 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = discover_groups(&resolved, far_future);
+        let groups = discover_groups(&resolved, far_future, false);
         assert!(
             groups.is_empty(),
             "future cutoff should prune everything, got {:?}",
@@ -230,7 +288,7 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = discover_groups(&resolved, 0.0);
+        let groups = discover_groups(&resolved, 0.0, false);
         // Subagent file should be discovered under (slug, session-1).
         let key = ("slug".to_string(), "session-1".to_string());
         assert!(
@@ -243,7 +301,7 @@ mod tests {
 
     #[test]
     fn discover_groups_empty_when_no_roots() {
-        let groups = discover_groups(&[], 0.0);
+        let groups = discover_groups(&[], 0.0, false);
         assert!(groups.is_empty());
     }
 
@@ -322,14 +380,11 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
         // Restore before cleanup so the temp dir removal succeeds.
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&root);
-        assert!(
-            groups.is_empty(),
-            "unreadable root should yield no groups"
-        );
+        assert!(groups.is_empty(), "unreadable root should yield no groups");
     }
 
     /// discover_groups skips a slug directory that is unreadable.
@@ -349,7 +404,7 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
 
         fs::set_permissions(&slug, fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&root);
@@ -383,7 +438,7 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
         let _ = fs::remove_dir_all(&root);
 
         // The dangling symlink should not produce any group entry.
@@ -406,7 +461,7 @@ mod tests {
             path: root.clone(),
             from_archive: true,
         }];
-        let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
         let key = ("slug-a".to_string(), "session-1".to_string());
         assert_eq!(groups.get(&key).map(Vec::len), Some(2));
         let _ = fs::remove_dir_all(&root);
@@ -425,10 +480,16 @@ mod tests {
         fs::write(archive_host.join("slug-a").join("session-1.jsonl.zst"), b"").unwrap();
 
         let resolved = vec![
-            crate::walker_roots::ResolvedRoot { path: live.clone(), from_archive: false },
-            crate::walker_roots::ResolvedRoot { path: archive_host.clone(), from_archive: true },
+            crate::walker_roots::ResolvedRoot {
+                path: live.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: archive_host.clone(),
+                from_archive: true,
+            },
         ];
-        let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
         let key = ("slug-a".to_string(), "session-1".to_string());
         let paths = groups.get(&key).expect("group present");
         assert_eq!(paths.len(), 1, "archive twin should be dropped: {paths:?}");
@@ -453,7 +514,7 @@ mod tests {
                 path: root.clone(),
                 from_archive,
             }];
-            let groups = discover_groups(&resolved, f64::NEG_INFINITY);
+            let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
             assert_eq!(groups.len(), 1);
             let _ = fs::remove_dir_all(&root);
         }

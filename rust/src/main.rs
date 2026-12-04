@@ -1,14 +1,15 @@
 // Native pace-walker -- Rust implementation.
 // See ../SPEC.md for the contract every implementation must honor.
 
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDateTime};
 use rayon::prelude::*;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::pricing::cost_for;
-use crate::transcript::{discover_groups, Entry};
+use crate::transcript::discover_groups;
+use crate::turn::read_turn;
 
 mod archive;
 mod beacons;
@@ -17,6 +18,7 @@ mod events;
 mod pricing;
 mod search;
 mod transcript;
+mod turn;
 mod walker_roots;
 
 const SUBCOMMANDS: [&str; 5] = [
@@ -166,6 +168,12 @@ pub(crate) fn parse_iso8601(ts: &str) -> Option<f64> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
         .map(|dt| dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 / 1e9)
+        .or_else(|| {
+            let utc = NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()?
+                .and_utc();
+            Some(utc.timestamp() as f64 + utc.timestamp_subsec_nanos() as f64 / 1e9)
+        })
 }
 
 struct GroupResult {
@@ -200,23 +208,15 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if trimmed.is_empty() {
                 continue;
             }
-            let entry: Entry = match serde_json::from_str(trimmed) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let msg = match entry.message {
-                Some(m) => m,
-                None => continue,
-            };
-            if msg.role.as_deref() != Some("assistant") {
+            let Some(turn) = read_turn(trimmed) else {
                 continue;
-            }
-            if let Some(ref mid) = msg.id {
-                if !seen_ids.insert(mid.clone()) {
+            };
+            if let Some(identifier) = turn.message_id {
+                if !seen_ids.insert(identifier) {
                     continue;
                 }
             }
-            let ts_str = match entry.timestamp {
+            let ts_str = match turn.timestamp {
                 Some(s) if !s.is_empty() => s,
                 _ => continue,
             };
@@ -227,9 +227,8 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if ts < earliest {
                 continue;
             }
-            let usage = msg.usage;
-            let model = msg.model.unwrap_or_default();
-            let c = cost_for(&usage, &model);
+            let model = turn.model.unwrap_or_default();
+            let c = cost_for(&turn.usage, &model);
             if ts >= period_cutoff {
                 trailing += c;
             }
@@ -317,7 +316,7 @@ fn run_cost(args: &[String]) {
         parsed.read_config,
     );
 
-    let groups = discover_groups(&roots, earliest);
+    let groups = discover_groups(&roots, earliest, true);
     let total_files: usize = groups.values().map(|v| v.len()).sum();
     let total_groups = groups.len();
 
@@ -500,6 +499,7 @@ mod tests {
         assert!(parse_iso8601("2025-01-01T00:00:00Z").unwrap() > 0.0);
         assert!(parse_iso8601("2025-01-01T00:00:00+05:30").unwrap() > 0.0);
         assert!(parse_iso8601("2025-01-01T00:00:00.123Z").unwrap() > 0.0);
+        assert_eq!(parse_iso8601("1970-01-01T00:00:01.25"), Some(1.25));
         assert!(parse_iso8601("garbage").is_none());
     }
 

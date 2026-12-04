@@ -72,13 +72,16 @@ where
 
 /// A JSON number in [0, 2^64) is truncated; other values count as zero.
 pub(crate) fn lenient_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_u64().unwrap_or_else(|| {
+    serde_json::Value::deserialize(deserializer).map(coerce_count)
+}
+
+pub(crate) fn coerce_count(value: serde_json::Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| {
         value
             .as_f64()
             .filter(|number| (0.0..18_446_744_073_709_551_616.0).contains(number))
             .map_or(0, |number| number as u64)
-    }))
+    })
 }
 
 fn prompt_tokens(usage: &Usage) -> u64 {
