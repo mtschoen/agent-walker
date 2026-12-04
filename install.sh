@@ -93,8 +93,11 @@ else
     exit 1
 fi
 
-# Smoke test: the pace-hourly subcommand exits 0 over an empty window.
-if "$target" pace-hourly --win-start 0 --now 10 >/dev/null; then
+# Smoke test: pace-hourly exits 0 over an empty window and an empty temporary
+# root (so it does not walk the real transcripts).
+smoke_root="$(mktemp -d)"
+trap 'rmdir "$smoke_root" 2>/dev/null || true' EXIT
+if "$target" pace-hourly --win-start 0 --now 10 --projects-root "$smoke_root" --no-config >/dev/null; then
     echo "pace-hourly smoke test ok"
 else
     echo "pace-hourly smoke test FAILED" >&2
