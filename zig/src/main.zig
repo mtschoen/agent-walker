@@ -1003,6 +1003,14 @@ pub fn listSubdirectories(alloc: Allocator, path: []const u8) ![][]const u8 {
 /// (slug,sid) are merged (seen_ids dedup at walk_group time handles
 /// duplicate entries).
 pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !FileMap {
+    return discoverGroups(alloc, roots, earliest, false);
+}
+
+/// `discover`, plus the Antigravity layout when `include_antigravity` is set:
+/// only the modes that count Antigravity turns (cost, events, pace-hourly) ask
+/// for it; beacons and search ignore it. Claude files of every root are
+/// claimed before any Antigravity transcript, as in cpp/discovery.hpp.
+pub fn discoverGroups(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64, include_antigravity: bool) !FileMap {
     var map = FileMap.init(alloc);
     var claimed = std.StringHashMap(void).init(alloc);
     for (roots) |root| {
@@ -1010,23 +1018,7 @@ pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !F
         var skipped_suffixes: u64 = 0;
         var per_root = discoverOneRoot(alloc, root_path, earliest, &skipped_suffixes) catch continue;
         defer per_root.deinit();
-
-        var it = per_root.iterator();
-        while (it.next()) |kv| {
-            // per_root keys are already "slug\x00sid"; the claim key appends
-            // the agent id so a parent and its subagents claim separately.
-            for (kv.value_ptr.*.items) |path| {
-                const base = std.fs.path.basename(path);
-                const agent_id = archive.subagentAgentId(base) orelse "";
-                const claim_key = try std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ kv.key_ptr.*, agent_id });
-                if (claimed.contains(claim_key)) continue;
-                try claimed.put(claim_key, {});
-                const new_key = try alloc.dupe(u8, kv.key_ptr.*);
-                const gop = try map.getOrPut(new_key);
-                if (!gop.found_existing) gop.value_ptr.* = .empty;
-                try gop.value_ptr.*.append(alloc, path);
-            }
-        }
+        try claimGroups(alloc, &map, &claimed, &per_root);
         if (root.from_archive and skipped_suffixes > 0) {
             const message = try std.fmt.allocPrint(
                 alloc,
@@ -1035,6 +1027,78 @@ pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !F
             );
             writeStderr(message);
         }
+    }
+    if (include_antigravity) {
+        for (roots) |root| {
+            var per_root = discoverAntigravityOneRoot(alloc, root.path, earliest) catch continue;
+            defer per_root.deinit();
+            try claimGroups(alloc, &map, &claimed, &per_root);
+        }
+    }
+    return map;
+}
+
+/// Merge one root's groups into `map`, keeping the first file to claim each
+/// session key. per_root keys are already "slug\x00sid"; the claim key appends
+/// the agent id so a parent and its subagents claim separately.
+fn claimGroups(alloc: Allocator, map: *FileMap, claimed: *std.StringHashMap(void), per_root: *FileMap) !void {
+    var it = per_root.iterator();
+    while (it.next()) |kv| {
+        for (kv.value_ptr.*.items) |path| {
+            const base = std.fs.path.basename(path);
+            const agent_id = archive.subagentAgentId(base) orelse "";
+            const claim_key = try std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ kv.key_ptr.*, agent_id });
+            if (claimed.contains(claim_key)) continue;
+            try claimed.put(claim_key, {});
+            const new_key = try alloc.dupe(u8, kv.key_ptr.*);
+            const gop = try map.getOrPut(new_key);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            try gop.value_ptr.*.append(alloc, path);
+        }
+    }
+}
+
+/// True when `path` names a regular file (not a directory or missing).
+fn isRegularFile(path: []const u8) bool {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    if (is_windows) {
+        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
+        var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
+        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;
+        return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) == 0;
+    } else if (is_darwin) {
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
+        var st: std.c.Stat = undefined;
+        if (std.c.fstatat(std.c.AT.FDCWD, zpath, &st, 0) != 0) return false;
+        return (st.mode & 0o170000) == 0o100000;
+    } else {
+        const linux = platform.linux;
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
+        var statx_buf: linux.Statx = std.mem.zeroes(linux.Statx);
+        const ret = linux.statx(linux.AT.FDCWD, zpath, 0, .{}, &statx_buf);
+        const signed: isize = @bitCast(ret);
+        if (signed < 0) return false;
+        return (statx_buf.mode & 0o170000) == 0o100000;
+    }
+}
+
+/// Antigravity layout: a directory directly under `root_path` that holds
+/// .system_generated/logs/transcript.jsonl is one session, keyed
+/// ("antigravity", <directory name>). The same mtime prune applies. The
+/// directory listing goes through listSubdirectories, so it works on every
+/// platform walker (getdents64, FindFirstFileW, libc readdir).
+pub fn discoverAntigravityOneRoot(alloc: Allocator, root_path: []const u8, earliest: f64) !FileMap {
+    var map = FileMap.init(alloc);
+    const brain_dirs = try listSubdirectories(alloc, root_path);
+    for (brain_dirs) |brain_dir| {
+        const path = try std.fmt.allocPrint(alloc, "{s}{c}.system_generated{c}logs{c}transcript.jsonl", .{ brain_dir, PATH_SEP, PATH_SEP, PATH_SEP });
+        if (!isRegularFile(path) or !mtimeOk(alloc, path, earliest)) {
+            alloc.free(path);
+            continue;
+        }
+        try addFile(alloc, &map, "antigravity", std.fs.path.basename(brain_dir), path);
     }
     return map;
 }
@@ -1449,7 +1513,7 @@ fn runCost(gpa: Allocator, args: [][]const u8) !void {
     const primary = if (cli.root) |r| try alloc.dupe(u8, r) else try defaultRoot(alloc);
     const roots = try walker_roots.resolveRoots(alloc, primary, cli.root != null, cli.extra_roots, cli.archive_roots, cli.read_config);
 
-    var grp_map = try discover(alloc, roots, earliest);
+    var grp_map = try discoverGroups(alloc, roots, earliest, true);
 
     const ngroups = grp_map.count();
     var nfiles: usize = 0;

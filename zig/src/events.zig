@@ -261,7 +261,7 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
     }
 
     // discover applies the mtime prune using the same cutoff.
-    var grp_map = try main.discover(alloc, roots, cutoff);
+    var grp_map = try main.discoverGroups(alloc, roots, cutoff, true);
 
     // Flatten the discover map into a work list. Keys are "{slug}\x00{sid}"
     // (see main.addFile); split to recover slug and session_id.
