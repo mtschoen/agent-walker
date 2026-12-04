@@ -10,12 +10,13 @@ const Allocator = std.mem.Allocator;
 const beacons = @import("beacons.zig");
 const search = @import("search.zig");
 const events = @import("events.zig");
+const pace_hourly = @import("pace_hourly.zig");
 const pricing = @import("pricing.zig");
 const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 const archive = @import("archive.zig");
 
-pub const VERSION = "zig/0.1.1";
+pub const VERSION = "zig/0.2.0";
 pub const is_windows = builtin.os.tag == .windows;
 pub const is_darwin = builtin.os.tag == .macos;
 
@@ -348,6 +349,7 @@ test "first-line reader stops near metadata newline" {
 test {
     _ = pricing;
     _ = turn_reader;
+    _ = pace_hourly;
 }
 
 // ─── mtime filter ────────────────────────────────────────────────────────────
@@ -618,6 +620,7 @@ const HELP =
     \\    cost              Trailing + window USD over the transcript fleet (default)
     \\    search <pattern>  Cross-root/-machine content search over transcripts
     \\    events            One NDJSON line per assistant turn (ts, usd, model, session)
+    \\    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     \\    beacons-latest    Most recent <progress-beacon> for a session
     \\    beacons-history   Calibration bias_factor over begin/end beacon pairs
     \\
@@ -629,6 +632,11 @@ const HELP =
     \\    --archive-root <path>         Compressed archive root; repeatable.
     \\    --no-config                   Skip ~/.claude/walker-roots.json extras.
     \\    --now <unix>                  Pin "now" (default: wall clock; for tests).
+    \\
+    \\PACE-HOURLY OPTIONS:
+    \\    --win-start <unix>            Required. First hour of the window.
+    \\    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    \\    (plus the root flags and --now above; no --period)
     \\
     \\GLOBAL:
     \\    -h, --help     Show this help.
@@ -647,7 +655,7 @@ fn isHelpFlag(s: []const u8) bool {
 fn wantsHelp(argv: [][]const u8) bool {
     if (argv.len == 0) return true;
     if (isHelpFlag(argv[0])) return true;
-    const subs = [_][]const u8{ "cost", "beacons-latest", "beacons-history", "search", "events" };
+    const subs = [_][]const u8{ "cost", "beacons-latest", "beacons-history", "search", "events", "pace-hourly" };
     for (subs) |s| {
         if (std.mem.eql(u8, argv[0], s)) {
             return argv.len > 1 and isHelpFlag(argv[1]);
@@ -1472,6 +1480,7 @@ pub fn main() !void {
         if (std.mem.eql(u8, first, "beacons-history")) break :blk "beacons-history";
         if (std.mem.eql(u8, first, "search")) break :blk "search";
         if (std.mem.eql(u8, first, "events")) break :blk "events";
+        if (std.mem.eql(u8, first, "pace-hourly")) break :blk "pace-hourly";
         if (first.len > 0 and first[0] == '-') break :blk "cost";
         std.debug.print("walker: unknown subcommand: {s}\n", .{first});
         usagePointer();
@@ -1493,6 +1502,9 @@ pub fn main() !void {
     }
     if (std.mem.eql(u8, subcommand, "events")) {
         return events.run(gpa, rest);
+    }
+    if (std.mem.eql(u8, subcommand, "pace-hourly")) {
+        return pace_hourly.run(gpa, rest);
     }
     return runCost(gpa, rest);
 }
