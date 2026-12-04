@@ -310,7 +310,9 @@ def scenario_single_bucket() -> Scenario:
 
 def scenario_now_before_window() -> Scenario:
     scenario = Scenario("now_before_window", win_start=NOW, now=NOW - 100)
-    scenario.write("proj/late.jsonl", [claude_line(NOW + 10, SONNET_46, "late", 1)])
+    # One hour past the start: past the single bucket, so it is dropped under
+    # either reading of "after now" (see bucket_edges).
+    scenario.write("proj/late.jsonl", [claude_line(NOW + 3600, SONNET_46, "late", 1)])
     return scenario
 
 
