@@ -848,6 +848,19 @@ void test_pace_hourly_parse_args() {
   expect(ph::parse_args({"--win-start", "0", "--now", "x"}).error.find("--now") !=
              std::string::npos,
          "pace-hourly invalid --now");
+  expect(ph::parse_args({"--win-start", "12abc"}).error.find("--win-start") !=
+             std::string::npos,
+         "pace-hourly rejects trailing junk in --win-start");
+  expect(ph::parse_args({"--win-start", "0", "--now", "12abc"}).error.find(
+             "--now") != std::string::npos,
+         "pace-hourly rejects trailing junk in --now");
+  expect(!ph::parse_args({"--win-start", " 12"}).error.empty() &&
+             !ph::parse_args({"--win-start", ""}).error.empty() &&
+             !ph::parse_args({"--win-start", "0x10"}).error.empty(),
+         "pace-hourly rejects blank, padded and hex numbers");
+  expect(ph::parse_args({"--win-start", "+5", "--now", "1e3"}).error.empty() &&
+             ph::parse_args({"--win-start", "-5"}).win_start_unix == -5.0,
+         "pace-hourly accepts plus, exponent and negative numbers");
   expect(ph::parse_args({"--win-start", "0", "--pool", "b"}).error.find("--pool") !=
              std::string::npos,
          "pace-hourly unknown --pool");

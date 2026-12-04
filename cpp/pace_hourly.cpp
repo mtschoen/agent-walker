@@ -13,6 +13,7 @@
 #include "walker_roots.hpp"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -50,6 +51,21 @@ struct Args {
   std::string error; // non-empty: usage error, exit 2
 };
 
+// The whole value must be a number: "12abc", " 12" and "" are rejected, where
+// std::stod would accept a numeric prefix. A single leading '+' is allowed,
+// as in the other ports.
+static std::optional<double> parse_whole_number(const std::string &text) {
+  const char *first = text.data();
+  const char *last = first + text.size();
+  if (first != last && *first == '+' && first + 1 != last && first[1] != '-')
+    ++first;
+  double value = 0.0;
+  const auto result = std::from_chars(first, last, value);
+  if (result.ec != std::errc() || result.ptr != last)
+    return std::nullopt;
+  return value;
+}
+
 static Args parse_args(const std::vector<std::string> &argv) {
   Args args;
   for (size_t i = 0; i < argv.size() && args.error.empty(); ++i) {
@@ -63,22 +79,19 @@ static Args parse_args(const std::vector<std::string> &argv) {
       break;
     }
     if (flag == "--win-start") {
-      try {
-        args.win_start_unix = std::stod(argv[++i]);
+      const std::optional<double> value = parse_whole_number(argv[++i]);
+      if (!value || !std::isfinite(*value)) {
+        args.error = "--win-start: invalid number";
+      } else {
+        args.win_start_unix = *value;
         args.win_start_set = true;
-      } catch (...) {
-        args.error = "--win-start: invalid number";
       }
-      if (args.error.empty() && !std::isfinite(args.win_start_unix))
-        args.error = "--win-start: invalid number";
     } else if (flag == "--now") {
-      try {
-        args.now_unix = std::stod(argv[++i]);
-      } catch (...) {
+      const std::optional<double> value = parse_whole_number(argv[++i]);
+      if (!value || !std::isfinite(*value))
         args.error = "--now: invalid number";
-      }
-      if (args.error.empty() && !std::isfinite(*args.now_unix))
-        args.error = "--now: invalid number";
+      else
+        args.now_unix = *value;
     } else if (flag == "--pool") {
       const std::string &value = argv[++i];
       if (value == "gemini")
