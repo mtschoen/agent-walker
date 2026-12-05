@@ -79,6 +79,7 @@ pub const platform = if (is_windows) struct {
     extern "kernel32" fn GetSystemTimeAsFileTime(*FILETIME) callconv(.winapi) void;
     extern "kernel32" fn QueryPerformanceCounter(*LARGE_INTEGER) callconv(.winapi) BOOL;
     extern "kernel32" fn QueryPerformanceFrequency(*LARGE_INTEGER) callconv(.winapi) BOOL;
+    pub extern "kernel32" fn GetFullPathNameW(lpFileName: [*:0]const u16, nBufferLength: u32, lpBuffer: ?[*]u16, lpFilePart: ?*?[*:0]u16) callconv(.winapi) u32;
     pub extern "kernel32" fn GetFileAttributesExW([*:0]const u16, u32, *WIN32_FILE_ATTRIBUTE_DATA) callconv(.winapi) BOOL;
     extern "kernel32" fn GetCommandLineW() callconv(.winapi) [*:0]const u16;
     extern "kernel32" fn GetEnvironmentVariableW([*:0]const u16, [*]u16, u32) callconv(.winapi) u32;
@@ -196,12 +197,41 @@ pub fn writeStderr(bytes: []const u8) void {
     }
 }
 
+/// The Win32 wide form of `path`, made absolute and verbatim (`\\?\C:\...`,
+/// or `\\?\UNC\server\share\...`) so Win32 calls are not capped at MAX_PATH:
+/// without the longPathAware manifest every call on a path of 260 or more
+/// characters fails, and discovery then kept such a file unpruned (mtimeOk
+/// fails open) yet could not read it, or never listed a long slug directory.
+/// GetFullPathNameW resolves relative paths, `/`, `.` and `..` first, since a
+/// verbatim path skips that step. The same conversion Rust's std applies.
+pub fn widePath(alloc: Allocator, path: []const u8) ![:0]u16 {
+    const wide = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path);
+    defer alloc.free(wide);
+    const needed = platform.GetFullPathNameW(wide.ptr, 0, null, null);
+    if (needed == 0) return error.BadPath;
+    const full = try alloc.alloc(u16, needed);
+    defer alloc.free(full);
+    const written = platform.GetFullPathNameW(wide.ptr, needed, full.ptr, null);
+    if (written == 0 or written >= needed) return error.BadPath;
+    const resolved = full[0..written];
+    const verbatim = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
+    const device = std.unicode.utf8ToUtf16LeStringLiteral("\\\\.\\");
+    if (std.mem.startsWith(u16, resolved, verbatim) or std.mem.startsWith(u16, resolved, device)) {
+        return alloc.dupeZ(u16, resolved);
+    }
+    const unc = std.unicode.utf8ToUtf16LeStringLiteral("\\\\");
+    if (std.mem.startsWith(u16, resolved, unc)) {
+        return std.mem.concatWithSentinel(alloc, u16, &.{ std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\UNC\\"), resolved[2..] }, 0);
+    }
+    return std.mem.concatWithSentinel(alloc, u16, &.{ verbatim, resolved }, 0);
+}
+
 // ─── File I/O abstraction ────────────────────────────────────────────────────
 
 fn fileOpen(alloc: Allocator, path: []const u8) !PlatformFd {
     if (is_windows) {
-        const wpath = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path);
-        const h = platform.CreateFileW(wpath.ptr, platform.GENERIC_READ, platform.FILE_SHARE_READ, null, platform.OPEN_EXISTING, platform.FILE_ATTRIBUTE_NORMAL, null) orelse return error.OpenFailed;
+        const wide_path = try widePath(alloc, path);
+        const h = platform.CreateFileW(wide_path.ptr, platform.GENERIC_READ, platform.FILE_SHARE_READ, null, platform.OPEN_EXISTING, platform.FILE_ATTRIBUTE_NORMAL, null) orelse return error.OpenFailed;
         if (h == platform.INVALID_HANDLE_VALUE) return error.OpenFailed;
         return h;
     } else if (is_darwin) {
@@ -407,13 +437,36 @@ test "a cost line with trailing content is skipped and does not claim its id" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
+test "widePath makes Win32 paths absolute and verbatim" {
+    if (!is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const cases = [_]struct { input: []const u8, expected: []const u8 }{
+        .{ .input = "C:/projects/../slug/a.jsonl", .expected = "\\\\?\\C:\\slug\\a.jsonl" },
+        .{ .input = "\\\\server\\share\\a.jsonl", .expected = "\\\\?\\UNC\\server\\share\\a.jsonl" },
+        .{ .input = "\\\\?\\C:\\already", .expected = "\\\\?\\C:\\already" },
+        .{ .input = "C:\\slug\\*", .expected = "\\\\?\\C:\\slug\\*" },
+    };
+    for (cases) |case| {
+        const wide = try widePath(alloc, case.input);
+        try std.testing.expectEqualStrings(case.expected, try std.unicode.utf16LeToUtf8Alloc(alloc, wide));
+    }
+    const relative = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "slug/a.jsonl"));
+    try std.testing.expect(std.mem.startsWith(u8, relative, "\\\\?\\"));
+    try std.testing.expect(std.mem.endsWith(u8, relative, "\\slug\\a.jsonl"));
+    const long_name = "x" ** 300;
+    const long_wide = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "C:/" ++ long_name));
+    try std.testing.expectEqualStrings("\\\\?\\C:\\" ++ long_name, long_wide);
+}
+
 // ─── mtime filter ────────────────────────────────────────────────────────────
 
 fn mtimeOk(alloc: Allocator, path: []const u8, earliest: f64) bool {
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return true;
+        const wide_path = widePath(alloc, path) catch return true;
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return true;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return true;
         return info.ftLastWriteTime.toUnix() >= earliest;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return true;
@@ -977,10 +1030,10 @@ pub fn isDirectory(path: []const u8) bool {
     defer arena.deinit();
     const alloc = arena.allocator();
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
-        defer alloc.free(wpath);
+        const wide_path = widePath(alloc, path) catch return false;
+        defer alloc.free(wide_path);
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
         return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) != 0;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
@@ -1158,9 +1211,9 @@ fn isRegularFile(path: []const u8) bool {
     defer arena.deinit();
     const alloc = arena.allocator();
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
+        const wide_path = widePath(alloc, path) catch return false;
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
         return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) == 0;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
@@ -1480,9 +1533,9 @@ fn discoverWindows(alloc: Allocator, root_path: []const u8, earliest: f64, skipp
 fn findFilesWin(alloc: Allocator, pat: []const u8) !std.ArrayList(platform.WIN32_FIND_DATAW) {
     var list: std.ArrayList(platform.WIN32_FIND_DATAW) = .empty;
     if (!is_windows) return list;
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pat);
+    const wide_pattern = try widePath(alloc, pat);
     var fd: platform.WIN32_FIND_DATAW = undefined;
-    const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return list;
+    const h = platform.FindFirstFileW(wide_pattern.ptr, &fd) orelse return list;
     if (h == platform.INVALID_HANDLE_VALUE) return list;
     defer _ = platform.FindClose(h);
     while (true) {
