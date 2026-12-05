@@ -26,11 +26,26 @@ class InstallScriptTests(unittest.TestCase):
             "shared/process_safe.py",
             "agent-walker-search",
             "claude-walker",
-            "--period 86400 --win-start 0",
             "find_python",
         ):
             self.assertIn(expected, script)
-        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project ", "--project="):
+        # The cost smoke walks an empty temporary root, never the real
+        # transcripts, and that root exists before the first smoke runs.
+        cost_smoke = (
+            '--period 86400 --win-start 0 --projects-root "$smoke_root" --no-config'
+        )
+        self.assertIn(cost_smoke, script)
+        self.assertLess(
+            script.index('smoke_root="$(mktemp -d)"'), script.index(cost_smoke)
+        )
+        for removed in (
+            "claude mcp",
+            "mcp~=",
+            ".venv",
+            "register_mcp",
+            "--project ",
+            "--project=",
+        ):
             self.assertNotIn(removed, script)
 
     def _run_installer_functions(
@@ -149,10 +164,27 @@ class InstallScriptTests(unittest.TestCase):
             "agent-walker-search.bat",
             'call "%INSTALL_DIR%\\agent-walker-search.bat" --help',
             "claude-walker",
-            "--period 86400 --win-start 0",
         ):
             self.assertIn(expected, script)
-        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project ", "--project="):
+        cost_smoke = (
+            '--period 86400 --win-start 0 --projects-root "%SMOKE_ROOT%" --no-config'
+        )
+        self.assertIn(cost_smoke, script)
+        self.assertLess(script.index('mkdir "%SMOKE_ROOT%"'), script.index(cost_smoke))
+        # A stray control byte (a BEL once replaced a backslash-a) breaks cmd
+        # parsing silently; only TAB, LF and CR belong in the file.
+        raw = (ROOT / "install.bat").read_bytes()
+        self.assertEqual(
+            [byte for byte in raw if byte < 0x20 and byte not in (9, 10, 13)], []
+        )
+        for removed in (
+            "claude mcp",
+            "mcp~=",
+            ".venv",
+            "register_mcp",
+            "--project ",
+            "--project=",
+        ):
             self.assertNotIn(removed, script)
 
     def test_session_search_skill_teaches_the_cli(self) -> None:

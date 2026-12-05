@@ -41,13 +41,19 @@ REM has migrated to the agent-walker name.
 copy /Y "%WALKER_BIN%" "%INSTALL_DIR%\claude-walker.exe" >nul || goto :error
 echo installed %WALKER_BIN% -^> %INSTALL_DIR%\agent-walker.exe ^(alias: claude-walker.exe^)
 
-REM Smoke test: bare-flag invocation routes to cost mode.
-"%INSTALL_DIR%\agent-walker.exe" --period 86400 --win-start 0 >nul || goto :smoke_failed
-echo smoke test ok
-REM Smoke test: pace-hourly exits 0 over an empty window and an empty temporary root
-REM (so it does not walk the real transcripts).
+REM Both smoke tests run against an empty temporary root with --no-config, so
+REM they never walk the real transcripts (a whole fleet can take a minute).
 set "SMOKE_ROOT=%TEMP%\agent-walker-smoke-%RANDOM%"
 mkdir "%SMOKE_ROOT%" || goto :smoke_failed
+REM Smoke test: bare-flag invocation routes to cost mode.
+"%INSTALL_DIR%\agent-walker.exe" --period 86400 --win-start 0 --projects-root "%SMOKE_ROOT%" --no-config >nul
+set "SMOKE_STATUS=%ERRORLEVEL%"
+if not "%SMOKE_STATUS%"=="0" (
+    rmdir "%SMOKE_ROOT%"
+    goto :smoke_failed
+)
+echo smoke test ok
+REM Smoke test: pace-hourly exits 0 over an empty window.
 "%INSTALL_DIR%\agent-walker.exe" pace-hourly --win-start 0 --now 10 --projects-root "%SMOKE_ROOT%" --no-config >nul
 set "SMOKE_STATUS=%ERRORLEVEL%"
 rmdir "%SMOKE_ROOT%"
