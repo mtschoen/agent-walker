@@ -1168,6 +1168,54 @@ def fixture_22_long_model_ids():
     return slug, {f"{sid}.jsonl": turns}
 
 
+def fixture_23_serde_private_keys():
+    """SPEC "Lenient per-field parsing": an object is never a string or a
+    count, even when its only member is serde_json's private RawValue or
+    Number name, whose JSON-tree reader replaces such an object with the text
+    inside it. Role objects skip the turn, model objects price at the default
+    (sonnet) rate, id objects do not dedup, and count objects count 0; valid
+    and invalid inner text alike never fail the line."""
+    slug = "23-serde-private-keys"
+    sid = "privatekeys"
+    raw_key = "$serde_json::private::RawValue"
+    number_key = "$serde_json::private::Number"
+    magic = [
+        {raw_key: '"assistant"'},
+        {raw_key: "nope"},
+        {number_key: "7"},
+        {number_key: "nope"},
+    ]
+
+    def line(index: int, **message) -> dict:
+        body = {
+            "role": "assistant",
+            "id": f"pk-{index}",
+            "model": "claude-opus-4-7",
+            "usage": {"input_tokens": 1000000},
+        }
+        body.update(message)
+        return {"type": "assistant", "timestamp": iso(FRESH), "message": body}
+
+    entries: list[dict | str] = []
+    for value in magic:
+        entries.append(line(len(entries), role=value))
+    for value in [{raw_key: '"claude-opus-4-7"'}, *magic[1:]]:
+        entries.append(line(len(entries), model=value))
+    # A real turn claims "pk-dup"; turns whose id object holds that text
+    # still count, because an object id is absent.
+    entries.append(line(len(entries), id="pk-dup"))
+    for value in [{raw_key: '"pk-dup"'}, {number_key: "7"}]:
+        entries.append(line(len(entries), id=value))
+    for key in (raw_key, number_key):
+        entries.append(
+            line(
+                len(entries),
+                usage={"input_tokens": {key: "1000000"}, "output_tokens": 1000},
+            )
+        )
+    return slug, {f"{sid}.jsonl": entries}
+
+
 FIXTURES = [
     fixture_01_single_parent,
     fixture_02_parent_acompact,
@@ -1190,6 +1238,7 @@ FIXTURES = [
     fixture_20_haiku55_tiers,
     fixture_21_antigravity,
     fixture_22_long_model_ids,
+    fixture_23_serde_private_keys,
 ]
 
 
