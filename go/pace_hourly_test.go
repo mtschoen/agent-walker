@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -209,8 +210,19 @@ func TestPaceHourlyWalkAndRun(t *testing.T) {
 
 	winArg := strconv.FormatInt(int64(winStart), 10)
 	nowArg := strconv.FormatInt(int64(winStart)+7200, 10)
-	if exitCode := runPaceHourly([]string{"--win-start", winArg, "--now", nowArg, "--projects-root", root, "--no-config"}); exitCode != 0 {
+	var exitCode int
+	written := captureStdout(t, func() {
+		exitCode = runPaceHourly([]string{"--win-start", winArg, "--now", nowArg, "--projects-root", root, "--no-config"})
+	})
+	if exitCode != 0 {
 		t.Fatalf("runPaceHourly(valid) = %d; want 0", exitCode)
+	}
+	// Six one-file groups (proj/a, proj/b, poison, overflow, antigravity/e,
+	// crlf), each walked on its own, so proj/b keeps its own m1 and model.
+	wantPrefix := `{"hourly":[30.000036,8.000000,3.000000],"win_start":` + winArg +
+		`,"buckets":3,"files_walked":6,"groups":6,"elapsed_ms":`
+	if !strings.HasPrefix(written, wantPrefix) || !strings.HasSuffix(written, "}\n") {
+		t.Fatalf("runPaceHourly(valid) wrote %q; want prefix %q", written, wantPrefix)
 	}
 	if exitCode := runPaceHourly([]string{"--version"}); exitCode != 0 {
 		t.Fatalf("runPaceHourly(--version) = %d; want 0", exitCode)
@@ -228,5 +240,38 @@ func TestPaceHourlyWalkAndRun(t *testing.T) {
 	currentEpoch := strconv.FormatInt(time.Now().Unix(), 10)
 	if exitCode := runPaceHourly([]string{"--win-start", currentEpoch, "--no-config"}); exitCode != 0 {
 		t.Fatalf("runPaceHourly(default root and omitted --now) = %d; want 0", exitCode)
+	}
+}
+
+// captureStdout returns what run writes to os.Stdout.
+func captureStdout(t *testing.T, run func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = original }()
+	captured := make(chan string)
+	go func() {
+		content, _ := io.ReadAll(reader)
+		captured <- string(content)
+	}()
+	run()
+	writer.Close()
+	return <-captured
+}
+
+func TestParseFiniteFloat(t *testing.T) {
+	for _, rejected := range []string{"1e400", "-1e400", "", "1.2.3", "12abc", "+-1"} {
+		if value, ok := parseFiniteFloat(rejected); ok {
+			t.Errorf("parseFiniteFloat(%q) = %v; want rejection", rejected, value)
+		}
+	}
+	for raw, want := range map[string]float64{"12.5": 12.5, "-3": -3, "1e3": 1000, ".5": 0.5} {
+		if value, ok := parseFiniteFloat(raw); !ok || value != want {
+			t.Errorf("parseFiniteFloat(%q) = (%v, %v); want (%v, true)", raw, value, ok, want)
+		}
 	}
 }

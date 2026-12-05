@@ -42,8 +42,10 @@ func parseFiniteFloat(raw string) (float64, bool) {
 	if strings.Trim(raw, "0123456789+-.eE") != "" {
 		return 0, false
 	}
+	// The screen admits no "inf" or "nan", and an out-of-range exponent such
+	// as 1e400 is an ErrRange error, so a nil error means a finite value.
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+	if err != nil {
 		return 0, false
 	}
 	return value, true
