@@ -1,10 +1,8 @@
 use std::fmt;
 
+use crate::usage::{Count, Usage};
 use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
-
-use crate::usage::{Count, Usage};
 
 #[derive(Default)]
 pub(crate) struct Turn {
@@ -67,9 +65,9 @@ impl<'de> Visitor<'de> for MessageVisitor {
             valid &= !seen[slot];
             seen[slot] = true;
             match slot {
-                0 => message.role = string_value(fields.next_value()?),
-                1 => message.id = string_value(fields.next_value()?),
-                2 => message.model = string_value(fields.next_value()?),
+                0 => message.role = fields.next_value::<Leaf>()?.text(),
+                1 => message.id = fields.next_value::<Leaf>()?.text(),
+                2 => message.model = fields.next_value::<Leaf>()?.text(),
                 _ => message.usage = fields.next_value::<Usage>()?,
             }
         }
@@ -80,12 +78,12 @@ impl<'de> Visitor<'de> for MessageVisitor {
     /// take their defaults, and a fifth element rejects the message.
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
         let mut message = Message::default();
-        if let Some(role) = items.next_element::<Value>()? {
-            message.role = string_value(role);
-            if let Some(id) = items.next_element::<Value>()? {
-                message.id = string_value(id);
-                if let Some(model) = items.next_element::<Value>()? {
-                    message.model = string_value(model);
+        if let Some(role) = items.next_element::<Leaf>()? {
+            message.role = role.text();
+            if let Some(id) = items.next_element::<Leaf>()? {
+                message.id = id.text();
+                if let Some(model) = items.next_element::<Leaf>()? {
+                    message.model = model.text();
                     if let Some(usage) = items.next_element::<Usage>()? {
                         message.usage = usage;
                         if items.next_element::<IgnoredAny>()?.is_some() {
@@ -128,24 +126,83 @@ impl<'de> Deserialize<'de> for MaybeMessage {
     }
 }
 
-fn string_value(value: Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text),
-        _ => None,
+/// One leaf member read without building a `serde_json::Value`: a string, an
+/// integer that fits 64 bits, or anything else (fully consumed). Because no
+/// `Value` is built, an object keyed by serde_json's private `RawValue` or
+/// `Number` member name is just an object here, so it reads as absent.
+enum Leaf {
+    Text(String),
+    Signed(i64),
+    Unsigned(u64),
+    Other,
+}
+
+impl Leaf {
+    /// A string leaf; every other JSON value is absent (SPEC.md "Lenient
+    /// per-field parsing").
+    fn text(self) -> Option<String> {
+        match self {
+            Leaf::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// `agy-step:<step_index>` for a string or a 64-bit integer. Floats and
+    /// wider integers arrive as maps under `arbitrary_precision`, so they are
+    /// `Other` and give no id, as SPEC.md requires.
+    fn step_id(self) -> Option<String> {
+        match self {
+            Leaf::Text(text) => Some(format!("agy-step:{text}")),
+            Leaf::Signed(whole) => Some(format!("agy-step:{whole}")),
+            Leaf::Unsigned(whole) => Some(format!("agy-step:{whole}")),
+            Leaf::Other => None,
+        }
     }
 }
 
-fn step_id(value: Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(format!("agy-step:{text}")),
-        Value::Number(number) => {
-            if let Some(whole) = number.as_i64() {
-                Some(format!("agy-step:{whole}"))
-            } else {
-                number.as_u64().map(|whole| format!("agy-step:{whole}"))
-            }
-        }
-        _ => None,
+struct LeafVisitor;
+
+impl<'de> Visitor<'de> for LeafVisitor {
+    type Value = Leaf;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Leaf, E> {
+        Ok(Leaf::Text(text.to_owned()))
+    }
+
+    fn visit_i64<E>(self, whole: i64) -> Result<Leaf, E> {
+        Ok(Leaf::Signed(whole))
+    }
+
+    fn visit_u64<E>(self, whole: u64) -> Result<Leaf, E> {
+        Ok(Leaf::Unsigned(whole))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Leaf, E> {
+        Ok(Leaf::Other)
+    }
+
+    fn visit_unit<E>(self) -> Result<Leaf, E> {
+        Ok(Leaf::Other)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Leaf, A::Error> {
+        while items.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Leaf::Other)
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Leaf, M::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(Leaf::Other)
+    }
+}
+
+impl<'de> Deserialize<'de> for Leaf {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(LeafVisitor)
     }
 }
 
@@ -186,13 +243,13 @@ impl<'de> Visitor<'de> for TurnVisitor {
             match field {
                 Field::Type => {
                     planner.is_antigravity =
-                        fields.next_value::<Value>()?.as_str() == Some("PLANNER_RESPONSE");
+                        fields.next_value::<Leaf>()?.text().as_deref() == Some("PLANNER_RESPONSE");
                 }
-                Field::Timestamp => claude_timestamp = string_value(fields.next_value()?),
+                Field::Timestamp => claude_timestamp = fields.next_value::<Leaf>()?.text(),
                 Field::Message => message = fields.next_value::<MaybeMessage>()?.0,
-                Field::CreatedAt => planner.timestamp = string_value(fields.next_value()?),
-                Field::StepIndex => planner.message_id = step_id(fields.next_value()?),
-                Field::Model => planner.model = string_value(fields.next_value()?),
+                Field::CreatedAt => planner.timestamp = fields.next_value::<Leaf>()?.text(),
+                Field::StepIndex => planner.message_id = fields.next_value::<Leaf>()?.step_id(),
+                Field::Model => planner.model = fields.next_value::<Leaf>()?.text(),
                 Field::InputTokens => planner.usage.input_tokens = fields.next_value::<Count>()?.0,
                 Field::OutputTokens => {
                     planner.usage.output_tokens = fields.next_value::<Count>()?.0
@@ -346,6 +403,42 @@ mod tests {
             &MessageVisitor,
         );
         assert!(error.to_string().contains("a message"));
+        let error =
+            <serde_json::Error as serde::de::Error>::invalid_type(Unexpected::Unit, &LeafVisitor);
+        assert!(error.to_string().contains("any JSON value"));
+    }
+
+    #[test]
+    fn serde_json_private_member_names_are_plain_objects() {
+        let wrap = |role: &str, id: &str, model: &str| {
+            read_turn(&format!(
+                r#"{{"timestamp":"t","message":{{"role":{role},"id":{id},"model":{model},
+                    "usage":{{"input_tokens":{{"$serde_json::private::Number":"1000000"}},
+                    "output_tokens":1000000}}}}}}"#
+            ))
+        };
+        for magic in [
+            r#"{"$serde_json::private::RawValue":"\"assistant\""}"#,
+            r#"{"$serde_json::private::RawValue":"nope"}"#,
+            r#"{"$serde_json::private::Number":"7"}"#,
+            r#"{"$serde_json::private::Number":"nope"}"#,
+        ] {
+            assert!(wrap(magic, r#""m""#, r#""x""#).is_none(), "role {magic}");
+            let turn = wrap(r#""assistant""#, magic, magic).unwrap();
+            assert!(turn.message_id.is_none() && turn.model.is_none(), "{magic}");
+            assert_eq!(turn.usage.input_tokens, 0);
+            assert_eq!(turn.usage.output_tokens, 1_000_000);
+            let planner = read_turn(&format!(
+                r#"{{"type":"PLANNER_RESPONSE","step_index":{magic},"created_at":{magic}}}"#
+            ))
+            .unwrap();
+            assert!(
+                planner.message_id.is_none() && planner.timestamp.is_none(),
+                "{magic}"
+            );
+            let typed = read_turn(&format!(r#"{{"type":{magic},"step_index":1}}"#));
+            assert!(typed.is_none(), "type {magic}");
+        }
     }
 
     #[test]
