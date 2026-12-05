@@ -7,6 +7,41 @@ use crate::walker_roots::ResolvedRoot;
 
 type Groups = HashMap<(String, String), Vec<PathBuf>>;
 const ANTIGRAVITY_SLUG: &str = "antigravity";
+const COMPRESSED_EXTENSION: &[u8] = b".zst";
+
+/// One session group's files while discovery is still running. The walk
+/// order is fixed by SPEC "Discovery": the parent transcript first, then the
+/// subagent transcripts in ascending byte order of their logical file name
+/// (the name with any `.zst` suffix removed), so dedup picks the same copy of
+/// a duplicated message id on every filesystem.
+#[derive(Default)]
+struct GroupFiles {
+    parent: Option<PathBuf>,
+    subagents: Vec<PathBuf>,
+}
+
+impl GroupFiles {
+    fn into_walk_order(self) -> Vec<PathBuf> {
+        let GroupFiles {
+            parent,
+            mut subagents,
+        } = self;
+        subagents.sort_unstable_by(|left, right| logical_name(left).cmp(logical_name(right)));
+        let mut ordered = Vec::with_capacity(subagents.len() + 1);
+        ordered.extend(parent);
+        ordered.append(&mut subagents);
+        ordered
+    }
+}
+
+/// The file name's bytes without a trailing `.zst`, so an archived
+/// `agent-a.jsonl.zst` orders exactly where a live `agent-a.jsonl` would.
+fn logical_name(path: &std::path::Path) -> &[u8] {
+    let name = path
+        .file_name()
+        .map_or(&[][..], |name| name.as_encoded_bytes());
+    name.strip_suffix(COMPRESSED_EXTENSION).unwrap_or(name)
+}
 
 /// True when the entry's mtime is readable and earlier than `earliest`.
 /// Unreadable mtimes err on the side of inclusion (matches the prior glob
@@ -45,7 +80,7 @@ pub(crate) fn discover_groups(
     earliest: f64,
     include_antigravity: bool,
 ) -> Groups {
-    let mut groups = Groups::new();
+    let mut groups: HashMap<(String, String), GroupFiles> = HashMap::new();
     let mut claimed: HashSet<SessionKey> = HashSet::new();
     let prune = earliest > f64::NEG_INFINITY;
 
@@ -93,7 +128,7 @@ pub(crate) fn discover_groups(
                     groups
                         .entry((slug.clone(), session_id.to_string()))
                         .or_default()
-                        .push(entry.path());
+                        .parent = Some(entry.path());
                 } else if file_type.is_dir() {
                     let session_id = entry.file_name().to_string_lossy().to_string();
                     let sub_entries = match read_dir(entry.path().join("subagents")) {
@@ -120,6 +155,7 @@ pub(crate) fn discover_groups(
                         groups
                             .entry((slug.clone(), session_id.clone()))
                             .or_default()
+                            .subagents
                             .push(sub.path());
                     }
                 }
@@ -138,6 +174,9 @@ pub(crate) fn discover_groups(
         add_antigravity_groups(roots, earliest, prune, &mut claimed, &mut groups);
     }
     groups
+        .into_iter()
+        .map(|(key, files)| (key, files.into_walk_order()))
+        .collect()
 }
 
 fn add_antigravity_groups(
@@ -145,7 +184,7 @@ fn add_antigravity_groups(
     earliest: f64,
     prune: bool,
     claimed: &mut HashSet<SessionKey>,
-    groups: &mut Groups,
+    groups: &mut HashMap<(String, String), GroupFiles>,
 ) {
     // Run after Claude discovery so its parent files keep their claims.
     for brain in roots
@@ -171,7 +210,7 @@ fn add_antigravity_groups(
         let identifier = brain.file_name().to_string_lossy().into_owned();
         let slug = ANTIGRAVITY_SLUG.to_owned();
         if claimed.insert((slug.clone(), identifier.clone(), None)) {
-            groups.entry((slug, identifier)).or_default().push(path);
+            groups.entry((slug, identifier)).or_default().parent = Some(path);
         }
     }
 }
@@ -465,6 +504,62 @@ mod tests {
         let key = ("slug-a".to_string(), "session-1".to_string());
         assert_eq!(groups.get(&key).map(Vec::len), Some(2));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discover_groups_walks_the_parent_first_then_subagents_by_byte_order() {
+        // Created in the opposite of byte order, with names whose byte order
+        // differs from NTFS's case-insensitive listing order ('B' < 'a' and
+        // '_' < 'a' by byte, the reverse case-insensitively). The `<sid>/`
+        // directory also lists before `<sid>.jsonl` on NTFS.
+        let root = tempdir_path("walk-order");
+        let slug = root.join("proj");
+        let subagents = slug.join("s1").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        for name in ["agent-a.jsonl", "agent-_x.jsonl", "agent-B.jsonl"] {
+            fs::write(subagents.join(name), b"").unwrap();
+        }
+        fs::write(slug.join("s1.jsonl"), b"").unwrap();
+        let resolved = [ResolvedRoot {
+            path: root.clone(),
+            from_archive: false,
+        }];
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
+        let _ = fs::remove_dir_all(&root);
+        let names: Vec<_> = groups[&("proj".to_string(), "s1".to_string())]
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "s1.jsonl",
+                "agent-B.jsonl",
+                "agent-_x.jsonl",
+                "agent-a.jsonl"
+            ]
+        );
+    }
+
+    #[test]
+    fn archived_subagents_order_by_their_logical_name() {
+        // Raw names order "agent-a.jsonl.jsonl" before "agent-a.jsonl.zst";
+        // the logical name of the second is "agent-a.jsonl", a strict prefix
+        // of the first, so it walks first.
+        let root = tempdir_path("walk-order-archive");
+        let subagents = root.join("proj").join("s1").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(subagents.join("agent-a.jsonl.jsonl"), b"").unwrap();
+        fs::write(subagents.join("agent-a.jsonl.zst"), b"").unwrap();
+        let resolved = [ResolvedRoot {
+            path: root.clone(),
+            from_archive: true,
+        }];
+        let groups = discover_groups(&resolved, f64::NEG_INFINITY, false);
+        let _ = fs::remove_dir_all(&root);
+        let paths = &groups[&("proj".to_string(), "s1".to_string())];
+        assert!(paths[0].ends_with("agent-a.jsonl.zst"), "{paths:?}");
+        assert!(paths[1].ends_with("agent-a.jsonl.jsonl"), "{paths:?}");
     }
 
     #[test]

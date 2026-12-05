@@ -270,3 +270,37 @@ fn missing_root_with_default_now_emits_a_zero_bucket() {
     assert_eq!((output.groups, output.files_walked), (0, 0));
 }
 
+#[test]
+fn the_parent_copy_of_a_duplicated_id_counts_before_the_subagent_copy() {
+    // SPEC "Discovery": the parent transcript walks first, so its copy of id
+    // x (hour 0, 1M tokens) counts and the subagent copy (hour 1, 2M tokens)
+    // is the duplicate, whatever order the filesystem lists them in.
+    let root = tempdir("walk-order");
+    let turn = |time: &str, tokens: u64| json!({"timestamp":time,"message":{"role":"assistant","id":"x","model":"claude-sonnet-4","usage":{"input_tokens":tokens}}});
+    write_lines(
+        &root.join("proj/s1/subagents/agent-q.jsonl"),
+        &[turn("1970-01-01T01:01:40Z", 2_000_000)],
+    )
+    .unwrap();
+    write_lines(
+        &root.join("proj/s1.jsonl"),
+        &[turn("1970-01-01T00:00:10Z", 1_000_000)],
+    )
+    .unwrap();
+    let output = calculate(
+        Args {
+            win_start: 0.0,
+            now: Some(7199.0),
+            pool: None,
+            projects_root: Some(root.clone()),
+            extra_projects_roots: vec![],
+            archive_roots: vec![],
+            read_config: false,
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(output.hourly, [3.0, 0.0]);
+    assert_eq!((output.groups, output.files_walked), (1, 2));
+}
