@@ -76,20 +76,27 @@ impl<'de> Visitor<'de> for MessageVisitor {
         Ok(MaybeMessage(valid.then_some(message)))
     }
 
+    /// The tuple form `[role, id, model, usage]`: missing trailing elements
+    /// take their defaults, and a fifth element rejects the message.
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
-        let mut values = Vec::with_capacity(4);
-        while let Some(value) = items.next_element::<Value>()? {
-            values.push(value);
+        let mut message = Message::default();
+        if let Some(role) = items.next_element::<Value>()? {
+            message.role = string_value(role);
+            if let Some(id) = items.next_element::<Value>()? {
+                message.id = string_value(id);
+                if let Some(model) = items.next_element::<Value>()? {
+                    message.model = string_value(model);
+                    if let Some(usage) = items.next_element::<Value>()? {
+                        message.usage = lenient_usage(usage);
+                        if items.next_element::<IgnoredAny>()?.is_some() {
+                            while items.next_element::<IgnoredAny>()?.is_some() {}
+                            return Ok(MaybeMessage(None));
+                        }
+                    }
+                }
+            }
         }
-        let Ok([role, id, model, usage]) = <[Value; 4]>::try_from(values) else {
-            return Ok(MaybeMessage(None));
-        };
-        Ok(MaybeMessage(Some(Message {
-            role: string_value(role),
-            id: string_value(id),
-            model: string_value(model),
-            usage: lenient_usage(usage),
-        })))
+        Ok(MaybeMessage(Some(message)))
     }
 
     fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
@@ -284,8 +291,9 @@ mod tests {
             "1.5",
             r#""assistant""#,
             "null",
-            r#"["assistant","m","x"]"#,
+            "[]",
             r#"["assistant","m","x",{},1]"#,
+            r#"["assistant","m","x",{},1,2]"#,
             r#"{"role":"assistant","role":"assistant"}"#,
             r#"{"role":"assistant","usage":{},"usage":{}}"#,
         ] {
@@ -298,6 +306,21 @@ mod tests {
         let lenient = wrap(r#"{"role":"assistant","usage":5,"id":"","model":{}}"#).unwrap();
         assert!(lenient.message_id.is_none() && lenient.model.is_none());
         assert_eq!(lenient.usage.input_tokens, 0);
+    }
+
+    #[test]
+    fn short_tuple_messages_default_the_missing_elements() {
+        let wrap = |message: &str| {
+            read_turn(&format!(r#"{{"timestamp":"t","message":{message}}}"#)).unwrap()
+        };
+        let role_only = wrap(r#"["assistant"]"#);
+        assert!(role_only.message_id.is_none() && role_only.model.is_none());
+        let two = wrap(r#"["assistant","m"]"#);
+        assert_eq!(two.message_id.as_deref(), Some("m"));
+        assert!(two.model.is_none());
+        let three = wrap(r#"["assistant","m","x"]"#);
+        assert_eq!(three.model.as_deref(), Some("x"));
+        assert_eq!(three.usage.input_tokens, 0);
     }
 
     #[test]

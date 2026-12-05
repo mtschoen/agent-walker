@@ -594,6 +594,24 @@ mod tests {
     }
 
     #[test]
+    fn walk_group_short_tuple_message_claims_its_id() {
+        // A short tuple message is a zero-usage turn that claims its id, so
+        // the later real message with the same id is a duplicate.
+        let directory = tempdir_path("walk-group-short-tuple");
+        let path = directory.join("session.jsonl");
+        let body = concat!(
+            r#"{"timestamp":"2025-01-01T00:00:01Z","message":["assistant","m1"]}"#,
+            "\n",
+            r#"{"timestamp":"2025-01-01T00:00:02Z","message":{"role":"assistant","id":"m1","model":"sonnet","usage":{"input_tokens":1000000}}}"#,
+            "\n"
+        );
+        fs::write(&path, body).unwrap();
+        let result = walk_group(&[path], 0.0, 0.0);
+        assert_eq!(result.trailing, 0.0);
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn group_result_from_into_tuple() {
         let g = GroupResult {
             trailing: 1.0,
