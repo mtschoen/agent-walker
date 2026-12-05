@@ -21,110 +21,45 @@ pub const Turn = struct {
     is_antigravity: bool = false,
 };
 
-/// One line's scanner, plus the offsets of lone-surrogate escapes that
-/// readTurn rewrote to � before scanning (empty for nearly every line).
-/// std.json.Scanner validates every escape, even in a value it skips, so the
-/// rewrite lets an ignored value (content, tool input) carry one; a string
-/// this reader decodes (a walked key or a read field) that held one fails the
-/// line instead, as serde_json does in the Rust walker.
-const Reader = struct {
-    scanner: std.json.Scanner,
-    alloc: Allocator,
-    rewritten: []const usize,
-
-    /// Fails when the token read since `start` covered a rewritten escape.
-    fn checkSpan(self: *Reader, start: usize) !void {
-        for (self.rewritten) |offset| {
-            if (offset >= start and offset < self.scanner.cursor) return error.LoneSurrogate;
-        }
-    }
-
-    fn key(self: *Reader) !?[]const u8 {
-        const start = self.scanner.cursor;
-        const name = try main.parseObjectKey(&self.scanner, self.alloc);
-        try self.checkSpan(start);
-        return name;
-    }
-
-    /// A string value, or null after skipping any other value as a leaf.
-    fn string(self: *Reader) !?[]const u8 {
-        if ((try self.scanner.peekNextTokenType()) != .string) {
-            try self.skipLeaf();
-            return null;
-        }
-        const start = self.scanner.cursor;
-        const text = try main.parseStringValue(&self.scanner, self.alloc);
-        try self.checkSpan(start);
-        return text;
-    }
-
-    /// Skips a field value of the wrong type the way the Rust walker's leaf
-    /// reader does: an object's own keys are decoded (so checked), and
-    /// everything below them is skipped unchecked.
-    fn skipLeaf(self: *Reader) !void {
-        if ((try self.scanner.peekNextTokenType()) != .object_begin) return self.skip();
-        _ = try self.scanner.next();
-        while (try self.key()) |_| try self.skip();
-    }
-
-    fn count(self: *Reader) !u64 {
-        return main.parseU64Value(&self.scanner, self.alloc);
-    }
-
-    /// main.enterObject, except that a string in place of the object is
-    /// decoded (so checked), the way the Rust visitors decode it.
-    fn enterObject(self: *Reader) !bool {
-        if ((try self.scanner.peekNextTokenType()) == .string) {
-            _ = try self.string();
-            return false;
-        }
-        return main.enterObject(&self.scanner);
-    }
-
-    fn skip(self: *Reader) !void {
-        try self.scanner.skipValue();
-    }
-};
-
 /// Reads a message.usage object leniently per field (SPEC "Lenient per-field
 /// parsing"), including the nested cache_creation and server_tool_use objects.
 /// A nested key that is not an object prices as zero, as in the Python model.
-fn readUsage(reader: *Reader) !pricing.Usage {
+fn readUsage(scanner: *std.json.Scanner, alloc: Allocator) !pricing.Usage {
     var usage: pricing.Usage = .{};
-    while (try reader.key()) |key| {
+    while (try main.parseObjectKey(scanner, alloc)) |key| {
         if (std.mem.eql(u8, key, "cache_creation")) {
             usage.cache_write_5m_tokens = 0;
             usage.cache_write_1h_tokens = 0;
-            if (!try reader.enterObject()) continue;
-            while (try reader.key()) |nested| {
+            if (!try main.enterObject(scanner)) continue;
+            while (try main.parseObjectKey(scanner, alloc)) |nested| {
                 if (std.mem.eql(u8, nested, "ephemeral_5m_input_tokens")) {
-                    usage.cache_write_5m_tokens = try reader.count();
+                    usage.cache_write_5m_tokens = try main.parseU64Value(scanner, alloc);
                 } else if (std.mem.eql(u8, nested, "ephemeral_1h_input_tokens")) {
-                    usage.cache_write_1h_tokens = try reader.count();
+                    usage.cache_write_1h_tokens = try main.parseU64Value(scanner, alloc);
                 } else {
-                    try reader.skip();
+                    try scanner.skipValue();
                 }
             }
         } else if (std.mem.eql(u8, key, "server_tool_use")) {
             usage.web_search_requests = 0;
-            if (!try reader.enterObject()) continue;
-            while (try reader.key()) |nested| {
+            if (!try main.enterObject(scanner)) continue;
+            while (try main.parseObjectKey(scanner, alloc)) |nested| {
                 if (std.mem.eql(u8, nested, "web_search_requests")) {
-                    usage.web_search_requests = try reader.count();
+                    usage.web_search_requests = try main.parseU64Value(scanner, alloc);
                 } else {
-                    try reader.skip();
+                    try scanner.skipValue();
                 }
             }
         } else if (std.mem.eql(u8, key, "input_tokens")) {
-            usage.input_tokens = try reader.count();
+            usage.input_tokens = try main.parseU64Value(scanner, alloc);
         } else if (std.mem.eql(u8, key, "output_tokens")) {
-            usage.output_tokens = try reader.count();
+            usage.output_tokens = try main.parseU64Value(scanner, alloc);
         } else if (std.mem.eql(u8, key, "cache_read_input_tokens")) {
-            usage.cache_read_tokens = try reader.count();
+            usage.cache_read_tokens = try main.parseU64Value(scanner, alloc);
         } else if (std.mem.eql(u8, key, "cache_creation_input_tokens")) {
-            usage.cache_write_tokens = try reader.count();
+            usage.cache_write_tokens = try main.parseU64Value(scanner, alloc);
         } else {
-            try reader.skip();
+            try scanner.skipValue();
         }
     }
     return usage;
@@ -138,21 +73,21 @@ const ClaudeMessage = struct {
     role_assistant: bool = false,
 };
 
-fn readMessage(reader: *Reader, out: *ClaudeMessage) !void {
-    while (try reader.key()) |key| {
+fn readMessage(scanner: *std.json.Scanner, alloc: Allocator, out: *ClaudeMessage) !void {
+    while (try main.parseObjectKey(scanner, alloc)) |key| {
         if (std.mem.eql(u8, key, "role")) {
-            if (try reader.string()) |role| out.role_assistant = std.mem.eql(u8, role, "assistant");
+            if (try main.parseStringValue(scanner, alloc)) |role| out.role_assistant = std.mem.eql(u8, role, "assistant");
         } else if (std.mem.eql(u8, key, "id")) {
-            if (try reader.string()) |id| {
+            if (try main.parseStringValue(scanner, alloc)) |id| {
                 if (id.len > 0) out.message_id = id;
             }
         } else if (std.mem.eql(u8, key, "model")) {
-            if (try reader.string()) |model| out.model = model;
+            if (try main.parseStringValue(scanner, alloc)) |model| out.model = model;
         } else if (std.mem.eql(u8, key, "usage")) {
-            if (!try reader.enterObject()) continue;
-            out.usage = try readUsage(reader);
+            if (!try main.enterObject(scanner)) continue;
+            out.usage = try readUsage(scanner, alloc);
         } else {
-            try reader.skip();
+            try scanner.skipValue();
         }
     }
 }
@@ -160,25 +95,25 @@ fn readMessage(reader: *Reader, out: *ClaudeMessage) !void {
 /// Renders a JSON integer or string step_index as its text, like Python's
 /// f"{value}" for those two types. Floats, booleans, nulls, objects and arrays
 /// render nothing (the SPEC is silent on them, so they count as no id).
-fn readStepIndex(reader: *Reader) !?[]const u8 {
-    switch (try reader.scanner.peekNextTokenType()) {
+fn readStepIndex(scanner: *std.json.Scanner, alloc: Allocator) !?[]const u8 {
+    switch (try scanner.peekNextTokenType()) {
         .number => {
-            const token = try reader.scanner.nextAlloc(reader.alloc, .alloc_if_needed);
+            const token = try scanner.nextAlloc(alloc, .alloc_if_needed);
             const slice: []const u8 = switch (token) {
                 .number, .allocated_number => |text| text,
                 else => return null,
             };
             if (std.fmt.parseInt(i64, slice, 10)) |signed| {
-                return try std.fmt.allocPrint(reader.alloc, "{d}", .{signed});
+                return try std.fmt.allocPrint(alloc, "{d}", .{signed});
             } else |_| {}
             if (std.fmt.parseInt(u64, slice, 10)) |unsigned| {
-                return try std.fmt.allocPrint(reader.alloc, "{d}", .{unsigned});
+                return try std.fmt.allocPrint(alloc, "{d}", .{unsigned});
             } else |_| {}
             return null;
         },
-        .string => return try reader.string(),
+        .string => return try main.parseStringValue(scanner, alloc),
         else => {
-            try reader.skipLeaf();
+            try scanner.skipValue();
             return null;
         },
     }
@@ -186,14 +121,10 @@ fn readStepIndex(reader: *Reader) !?[]const u8 {
 
 /// Reads one line as a single JSON object followed only by whitespace
 /// (SPEC "Line-level"); any other document fails with an error.
-fn readLine(alloc: Allocator, line: []const u8, rewritten: []const usize) !?Turn {
-    var reader: Reader = .{
-        .scanner = std.json.Scanner.initCompleteInput(alloc, line),
-        .alloc = alloc,
-        .rewritten = rewritten,
-    };
-    defer reader.scanner.deinit();
-    if (!try main.enterObject(&reader.scanner)) return null;
+fn readLine(alloc: Allocator, line: []const u8) !?Turn {
+    var scanner = std.json.Scanner.initCompleteInput(alloc, line);
+    defer scanner.deinit();
+    if (!try main.enterObject(&scanner)) return null;
 
     var claude_timestamp: []const u8 = "";
     var claude: ClaudeMessage = .{};
@@ -205,36 +136,37 @@ fn readLine(alloc: Allocator, line: []const u8, rewritten: []const usize) !?Turn
     var planner_usage: pricing.Usage = .{};
     var step_index_text: ?[]const u8 = null;
 
-    while (try reader.key()) |key| {
+    while (try main.parseObjectKey(&scanner, alloc)) |key| {
         if (std.mem.eql(u8, key, "timestamp")) {
-            if (try reader.string()) |timestamp| claude_timestamp = timestamp;
+            if (try main.parseStringValue(&scanner, alloc)) |timestamp| claude_timestamp = timestamp;
         } else if (std.mem.eql(u8, key, "message")) {
-            if (!try reader.enterObject()) continue;
+            if (!try main.enterObject(&scanner)) continue;
             message_seen = true;
-            try readMessage(&reader, &claude);
+            try readMessage(&scanner, alloc, &claude);
         } else if (std.mem.eql(u8, key, "type")) {
-            if (try reader.string()) |kind| planner = std.mem.eql(u8, kind, "PLANNER_RESPONSE");
+            if (try main.parseStringValue(&scanner, alloc)) |kind| planner = std.mem.eql(u8, kind, "PLANNER_RESPONSE");
         } else if (std.mem.eql(u8, key, "created_at")) {
-            if (try reader.string()) |created_at| planner_timestamp = created_at;
+            if (try main.parseStringValue(&scanner, alloc)) |created_at| planner_timestamp = created_at;
         } else if (std.mem.eql(u8, key, "step_index")) {
-            step_index_text = try readStepIndex(&reader);
+            step_index_text = try readStepIndex(&scanner, alloc);
         } else if (std.mem.eql(u8, key, "model")) {
-            if (try reader.string()) |model| planner_model = model;
+            if (try main.parseStringValue(&scanner, alloc)) |model| planner_model = model;
         } else if (std.mem.eql(u8, key, "input_tokens")) {
-            planner_usage.input_tokens = try reader.count();
+            planner_usage.input_tokens = try main.parseU64Value(&scanner, alloc);
         } else if (std.mem.eql(u8, key, "cache_read_tokens")) {
-            planner_usage.cache_read_tokens = try reader.count();
+            planner_usage.cache_read_tokens = try main.parseU64Value(&scanner, alloc);
         } else if (std.mem.eql(u8, key, "cache_creation_tokens")) {
-            planner_usage.cache_write_tokens = try reader.count();
+            planner_usage.cache_write_tokens = try main.parseU64Value(&scanner, alloc);
         } else if (std.mem.eql(u8, key, "output_tokens")) {
-            planner_usage.output_tokens = try reader.count();
+            planner_usage.output_tokens = try main.parseU64Value(&scanner, alloc);
         } else {
-            try reader.skip();
+            try scanner.skipValue();
         }
     }
+
     // After the top-level object only whitespace may follow: the scanner
     // returns end_of_document then, and a SyntaxError for anything else.
-    if ((try reader.scanner.next()) != .end_of_document) return error.SyntaxError;
+    if ((try scanner.next()) != .end_of_document) return error.SyntaxError;
 
     if (planner) {
         return .{
@@ -256,55 +188,12 @@ fn readLine(alloc: Allocator, line: []const u8, rewritten: []const usize) !?Turn
     };
 }
 
-/// The four hex digits at `text[0..4]` as one UTF-16 code unit, or null.
-fn hexCodeUnit(text: []const u8) ?u16 {
-    if (text.len < 4) return null;
-    var unit: u16 = 0;
-    for (text[0..4]) |character| unit = unit * 16 + (std.fmt.charToDigit(character, 16) catch return null);
-    return unit;
-}
-
-/// A copy of `line` with every lone-surrogate \u escape (a high half not
-/// followed by a low-half escape, or a low half on its own) rewritten to
-/// �, which keeps every offset; null when the line has none. Node's
-/// JSON.stringify writes such escapes for strings cut mid-character.
-const Repaired = struct { text: []const u8, offsets: []const usize };
-
-fn rewriteLoneSurrogates(alloc: Allocator, line: []const u8) !?Repaired {
-    var offsets: std.ArrayList(usize) = .empty;
-    var index: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, line, index, '\\')) |slash| {
-        // Every escape is at least two bytes; skipping both keeps an escaped
-        // backslash from starting a \u escape.
-        index = slash + 2;
-        if (index > line.len or line[slash + 1] != 'u') continue;
-        const unit = hexCodeUnit(line[index..]) orelse continue;
-        index += 4;
-        if (!std.unicode.utf16IsHighSurrogate(unit) and !std.unicode.utf16IsLowSurrogate(unit)) continue;
-        const low_follows = index + 2 <= line.len and std.mem.startsWith(u8, line[index..], "\\u") and
-            std.unicode.utf16IsLowSurrogate(hexCodeUnit(line[index + 2 ..]) orelse 0);
-        if (std.unicode.utf16IsHighSurrogate(unit) and low_follows) {
-            index += 6;
-            continue;
-        }
-        try offsets.append(alloc, slash);
-    }
-    if (offsets.items.len == 0) return null;
-    const text = try alloc.dupe(u8, line);
-    for (offsets.items) |offset| @memcpy(text[offset .. offset + 6], "\\ufffd");
-    return .{ .text = text, .offsets = offsets.items };
-}
-
 /// Reads one trimmed, non-empty line. Returns null when the line is not a
 /// JSON object or is malformed; otherwise the caller checks is_assistant. A
 /// line whose top-level `type` is "PLANNER_RESPONSE" is an Antigravity turn and
 /// wins over any `message` object on the same line (SPEC "Antigravity lines").
-/// A line that fails only because of lone-surrogate escapes is read again
-/// with them rewritten (see Reader); the scan for them runs only on failure.
 pub fn readTurn(alloc: Allocator, line: []const u8) ?Turn {
-    if (readLine(alloc, line, &.{})) |turn| return turn else |_| {}
-    const repaired = (rewriteLoneSurrogates(alloc, line) catch return null) orelse return null;
-    return readLine(alloc, repaired.text, repaired.offsets) catch null;
+    return readLine(alloc, line) catch null;
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -474,87 +363,4 @@ test "a line is one JSON value followed only by whitespace" {
     try std.testing.expect(turnFromJson(&arena, valid ++ "}") == null);
     try std.testing.expect(turnFromJson(&arena, valid ++ "{\"x\":1}") == null);
     try std.testing.expect(turnFromJson(&arena, valid ++ "[") == null);
-}
-
-fn withEscape(arena: *std.heap.ArenaAllocator, template: []const u8, escape: []const u8) ![]const u8 {
-    return std.mem.replaceOwned(u8, arena.allocator(), template, "@", escape);
-}
-
-test "a lone surrogate escape counts only inside a value the reader skips" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const kept = [_][]const u8{
-        \\{"message":{"role":"assistant","id":"m","content":"a@b","usage":{"input_tokens":7}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","content":{"k@":["@"]},"usage":{"input_tokens":7}}}
-        ,
-        \\{"toolUseResult":"@","message":{"role":"assistant","id":"m","usage":{"input_tokens":7}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":{"input_tokens":7,"cache_creation":{"x":"@"}}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","model":{"k":{"k@":"@"},"j":["@"]},"usage":{"input_tokens":7}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":{"input_tokens":7,"output_tokens":{"k@":1}}}}
-        ,
-    };
-    for ([_][]const u8{ "\\ud800", "\\uDBFF", "\\udc00", "\\ud800\\u0041", "\\ud800\\ud800" }) |escape| {
-        for (kept) |template| {
-            const turn = turnFromJson(&arena, try withEscape(&arena, template, escape)).?;
-            try std.testing.expect(turn.is_assistant);
-            try std.testing.expectEqualStrings("m", turn.message_id);
-            try std.testing.expectEqual(@as(u64, 7), turn.usage.input_tokens);
-        }
-    }
-    const dropped = [_][]const u8{
-        \\{"timestamp":"t@","message":{"role":"assistant","id":"m"}}
-        ,
-        \\{"message":{"role":"assistant","id":"m@"}}
-        ,
-        \\{"message":{"role":"assistant@","id":"m"}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","model":"x@"}}
-        ,
-        \\{"x@":1,"message":{"role":"assistant","id":"m"}}
-        ,
-        \\{"message":{"x@":1,"role":"assistant","id":"m"}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":{"x@":1}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":{"cache_creation":{"x@":1}}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":{"server_tool_use":{"x@":1}}}}
-        ,
-        \\{"message":{"role":"assistant","id":"m","usage":"@"}}
-        ,
-        \\{"message":"@"}
-        ,
-        \\{"message":{"role":"assistant","id":"m","model":{"k@":1}}}
-        ,
-        \\{"timestamp":{"k@":1},"message":{"role":"assistant","id":"m"}}
-        ,
-        \\{"type":"PLANNER_RESPONSE","step_index":{"k@":1}}
-        ,
-        \\{"type":"PLANNER_RESPONSE","step_index":"@"}
-        ,
-        \\{"message":{"role":"assistant","id":"m","content":"@"}} x
-        ,
-    };
-    for (dropped) |template| {
-        try std.testing.expect(turnFromJson(&arena, try withEscape(&arena, template, "\\ud800")) == null);
-    }
-}
-
-test "only a real lone-surrogate escape is rewritten" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    try std.testing.expect(try rewriteLoneSurrogates(alloc, "\"\\ud83e\\udd16 \\\\ud800 \\u0041 \\n\"") == null);
-    try std.testing.expect(try rewriteLoneSurrogates(alloc, "\"\\ud8") == null);
-    try std.testing.expect(try rewriteLoneSurrogates(alloc, "\"\\") == null);
-    try std.testing.expect(try rewriteLoneSurrogates(alloc, "\"\\uzzzz\"") == null);
-    const repaired = (try rewriteLoneSurrogates(alloc, "\"\\udc00\\ud800\\ud83e\\udd16\\ud800\"")).?;
-    try std.testing.expectEqualStrings("\"\\ufffd\\ufffd\\ud83e\\udd16\\ufffd\"", repaired.text);
-    try std.testing.expectEqualSlices(usize, &.{ 1, 7, 25 }, repaired.offsets);
-    const truncated = (try rewriteLoneSurrogates(alloc, "\"\\ud800\\u")).?;
-    try std.testing.expectEqualSlices(usize, &.{1}, truncated.offsets);
 }
