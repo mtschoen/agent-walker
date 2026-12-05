@@ -21,6 +21,12 @@ const (
 	haiku55TierTokens   = 100_000
 )
 
+// transcriptJSON is the one decoder configuration for transcript lines (cost,
+// events, pace-hourly and every custom UnmarshalJSON below). SPEC keys match
+// exactly, so CaseSensitive stops "Message" or "INPUT_TOKENS" from filling the
+// real fields; sonic honours it only on its native path (sonic_native_test.go).
+var transcriptJSON = sonic.Config{CaseSensitive: true}.Froze()
+
 // PriceRow holds per-MTok rates and the cache-read multiplier for a model tier.
 type PriceRow struct {
 	InputRate           float64
@@ -45,7 +51,7 @@ type lenientString string
 func (target *lenientString) UnmarshalJSON(raw []byte) error {
 	*target = ""
 	var value string
-	if err := sonic.Unmarshal(raw, &value); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &value); err == nil {
 		*target = lenientString(value)
 	}
 	return nil
@@ -58,12 +64,12 @@ type lenientCount uint64
 func (target *lenientCount) UnmarshalJSON(raw []byte) error {
 	*target = 0
 	var whole uint64
-	if err := sonic.Unmarshal(raw, &whole); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &whole); err == nil {
 		*target = lenientCount(whole)
 		return nil
 	}
 	var numeric float64
-	if err := sonic.Unmarshal(raw, &numeric); err == nil && numeric >= 0 && numeric < 18446744073709551616.0 {
+	if err := transcriptJSON.Unmarshal(raw, &numeric); err == nil && numeric >= 0 && numeric < 18446744073709551616.0 {
 		*target = lenientCount(uint64(numeric))
 	}
 	return nil
@@ -78,7 +84,7 @@ func (creation *cacheCreationJSON) UnmarshalJSON(raw []byte) error {
 	*creation = cacheCreationJSON{}
 	type alias cacheCreationJSON
 	var parsed alias
-	if err := sonic.Unmarshal(raw, &parsed); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
 		*creation = cacheCreationJSON(parsed)
 	}
 	return nil
@@ -92,7 +98,7 @@ func (toolUse *serverToolUseJSON) UnmarshalJSON(raw []byte) error {
 	*toolUse = serverToolUseJSON{}
 	type alias serverToolUseJSON
 	var parsed alias
-	if err := sonic.Unmarshal(raw, &parsed); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
 		*toolUse = serverToolUseJSON(parsed)
 	}
 	return nil
@@ -112,7 +118,7 @@ type usageJSON struct {
 func (usageValue *Usage) UnmarshalJSON(raw []byte) error {
 	*usageValue = Usage{}
 	var parsed usageJSON
-	if err := sonic.Unmarshal(raw, &parsed); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
 		*usageValue = Usage{
 			InputTokens:        uint64(parsed.InputTokens),
 			OutputTokens:       uint64(parsed.OutputTokens),
@@ -269,7 +275,7 @@ func (field *stepIndexField) UnmarshalJSON(raw []byte) error {
 	trimmed := string(bytes.TrimSpace(raw))
 	if strings.HasPrefix(trimmed, "\"") {
 		var textValue string
-		if err := sonic.Unmarshal(raw, &textValue); err == nil {
+		if err := transcriptJSON.Unmarshal(raw, &textValue); err == nil {
 			field.hasValue = true
 			field.text = textValue
 		}
@@ -298,7 +304,7 @@ func (messageValue *claudeMessage) UnmarshalJSON(raw []byte) error {
 	*messageValue = claudeMessage{}
 	type alias claudeMessage
 	var parsed alias
-	if err := sonic.Unmarshal(raw, &parsed); err == nil {
+	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
 		*messageValue = claudeMessage(parsed)
 	}
 	return nil
@@ -335,7 +341,7 @@ func readTurn(line []byte) (turnFields, bool) {
 		return turnFields{}, false
 	}
 	var raw rawTurnLine
-	if err := sonic.Unmarshal(trimmed, &raw); err != nil {
+	if err := transcriptJSON.Unmarshal(trimmed, &raw); err != nil {
 		return turnFields{}, false
 	}
 	if raw.Type == "PLANNER_RESPONSE" {

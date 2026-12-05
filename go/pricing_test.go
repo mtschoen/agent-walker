@@ -292,3 +292,41 @@ func TestPoolForModel(t *testing.T) {
 		}
 	}
 }
+
+// TestReadTurnKeysMatchExactly pins SPEC's exact key matching: a key that
+// differs from the real one only in case is an unknown key, never the field.
+func TestReadTurnKeysMatchExactly(t *testing.T) {
+	const assistant = `"role":"assistant","id":"m","model":"claude-opus-5-5"`
+	cases := []struct {
+		name string
+		line string
+	}{
+		{"Message", `{"timestamp":"2026-01-01T00:00:00Z","Message":{` + assistant + `,"usage":{"input_tokens":1000000}}}`},
+		{"Usage", `{"timestamp":"2026-01-01T00:00:00Z","message":{` + assistant + `,"Usage":{"input_tokens":1000000}}}`},
+		{"INPUT_TOKENS", `{"timestamp":"2026-01-01T00:00:00Z","message":{` + assistant + `,"usage":{"INPUT_TOKENS":1000000}}}`},
+	}
+	for _, testCase := range cases {
+		turn, ok := readTurn([]byte(testCase.line))
+		if !ok {
+			t.Fatalf("%s: readTurn rejected a valid object", testCase.name)
+		}
+		if cost := costFor(turn.usage, turn.model); cost != 0 {
+			t.Errorf("%s: cost = %v; want 0 (key must not match case-insensitively)", testCase.name, cost)
+		}
+	}
+
+	timestampTurn, _ := readTurn([]byte(`{"TIMESTAMP":"2026-01-01T00:00:00Z","message":{` + assistant + `}}`))
+	if timestampTurn.timestamp != "" {
+		t.Errorf("TIMESTAMP filled timestamp: %q", timestampTurn.timestamp)
+	}
+
+	plannerTurn, _ := readTurn([]byte(`{"Type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:00Z","model":"claude-opus-5-5","input_tokens":1000000}`))
+	if plannerTurn.isAntigravity || plannerTurn.isAssistant {
+		t.Errorf("Type selected the Antigravity shape: %+v", plannerTurn)
+	}
+
+	variantTurn, _ := readTurn([]byte(`{"timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"claude-opus-5-5","Model":"x"}}`))
+	if variantTurn.model != "claude-opus-5-5" {
+		t.Errorf("Model overrode model: %q", variantTurn.model)
+	}
+}
