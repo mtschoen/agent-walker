@@ -264,9 +264,13 @@ inline double cost_for(const Usage &usage, std::string_view model) {
 // Reads a message.usage object leniently per field (SPEC "Lenient per-field
 // parsing"), including the nested cache_creation and server_tool_use objects.
 // A nested key that is not an object prices as zero, as in the Python model.
-inline Usage parse_usage(simdjson::ondemand::object usage_object) {
-    Usage usage;
+// Returns false when iterating the object fails: simdjson reports a truncated
+// or malformed line lazily, and such a line must not count (SPEC "Line-level").
+inline bool parse_usage(simdjson::ondemand::object usage_object, Usage &usage) {
+    usage = Usage{};
     for (auto field : usage_object) {
+        if (field.error() != simdjson::SUCCESS)
+            return false;
         std::string_view key;
         if (field.unescaped_key().get(key) != simdjson::SUCCESS) continue;
         if (key == "cache_creation") {
@@ -276,6 +280,8 @@ inline Usage parse_usage(simdjson::ondemand::object usage_object) {
             if (field.value().get_object().get(creation) != simdjson::SUCCESS)
                 continue;
             for (auto nested : creation) {
+                if (nested.error() != simdjson::SUCCESS)
+                    return false;
                 std::string_view nested_key;
                 if (nested.unescaped_key().get(nested_key) != simdjson::SUCCESS)
                     continue;
@@ -290,6 +296,8 @@ inline Usage parse_usage(simdjson::ondemand::object usage_object) {
             if (field.value().get_object().get(tool_use) != simdjson::SUCCESS)
                 continue;
             for (auto nested : tool_use) {
+                if (nested.error() != simdjson::SUCCESS)
+                    return false;
                 std::string_view nested_key;
                 if (nested.unescaped_key().get(nested_key) != simdjson::SUCCESS)
                     continue;
@@ -306,7 +314,7 @@ inline Usage parse_usage(simdjson::ondemand::object usage_object) {
             usage.cache_write_tokens = lenient_count(field.value());
         }
     }
-    return usage;
+    return true;
 }
 
 }  // namespace walker

@@ -62,9 +62,12 @@ struct ClaudeMessage {
   bool role_assistant = false;
 };
 
-inline void read_message(simdjson::ondemand::object message,
+// Returns false when iterating the object (or its usage) fails.
+inline bool read_message(simdjson::ondemand::object message,
                          ClaudeMessage &out) {
   for (auto field : message) {
+    if (field.error() != simdjson::SUCCESS)
+      return false;
     std::string_view key;
     if (field.unescaped_key().get(key) != simdjson::SUCCESS)
       continue;
@@ -85,15 +88,22 @@ inline void read_message(simdjson::ondemand::object message,
       simdjson::ondemand::object usage_object;
       if (field.value().get_object().get(usage_object) != simdjson::SUCCESS)
         continue;
-      out.usage = parse_usage(usage_object);
+      if (!parse_usage(usage_object, out.usage))
+        return false;
     }
   }
+  return true;
 }
 
 } // namespace turn_detail
 
-// Reads one parsed line. Returns false when the line is not a JSON object;
-// otherwise fills `out` and the caller checks out.is_assistant. A line whose
+// Reads one parsed line. Returns false when the line is not exactly one
+// complete JSON object followed only by whitespace (SPEC "Line-level"): a
+// truncated line, or one with trailing tokens, is skipped before dedup so it
+// never claims its message id. simdjson on-demand reports such damage lazily,
+// so every object loop checks each field's error and the document must be at
+// its end once the root object is consumed. Otherwise fills `out` and the
+// caller checks out.is_assistant. A line whose
 // top-level `type` is "PLANNER_RESPONSE" is an Antigravity turn and wins over
 // any `message` object on the same line. id_storage holds the synthesized
 // "agy-step:<step_index>" text that out.message_id views.
@@ -116,6 +126,8 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
   std::string step_index_text;
 
   for (auto field : root) {
+    if (field.error() != simdjson::SUCCESS)
+      return false;
     std::string_view key;
     if (field.unescaped_key().get(key) != simdjson::SUCCESS)
       continue;
@@ -127,7 +139,8 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
       if (field.value().get_object().get(message) != simdjson::SUCCESS)
         continue;
       message_seen = true;
-      turn_detail::read_message(message, claude);
+      if (!turn_detail::read_message(message, claude))
+        return false;
     } else if (key == "type") {
       std::string_view type;
       if (field.value().get_string().get(type) == simdjson::SUCCESS)
@@ -151,6 +164,8 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
       planner_usage.output_tokens = lenient_count(field.value());
     }
   }
+  if (!line.at_end())
+    return false;
 
   if (planner) {
     out.is_antigravity = true;

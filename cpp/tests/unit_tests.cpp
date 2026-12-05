@@ -424,7 +424,9 @@ walker::Usage usage_from_json(const char *json) {
     expect(false, "usage fixture parses");
     return {};
   }
-  return walker::parse_usage(object);
+  walker::Usage usage;
+  expect(walker::parse_usage(object, usage), "usage fixture reads");
+  return usage;
 }
 
 // Task 2's table (COST_CASES in ci/test_pricing_model.py), row for row.
@@ -1018,6 +1020,78 @@ void test_pace_hourly_walk() {
   fs::remove_all(root);
 }
 
+// True when a raw line would count as a turn: simdjson accepts it and
+// read_turn reads it as an assistant turn.
+bool line_counts(const std::string &line) {
+  static simdjson::ondemand::parser parser;
+  static std::string id_storage;
+  simdjson::padded_string text{std::string_view(line)};
+  simdjson::ondemand::document document;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS)
+    return false;
+  walker::TurnFields fields;
+  return walker::read_turn(document, fields, id_storage) && fields.is_assistant;
+}
+
+// SPEC: a line is one complete JSON value followed only by whitespace.
+// simdjson reports truncation lazily, so every proper prefix of a valid line
+// is tried: none may count, wherever the cut falls.
+void test_read_turn_rejects_incomplete_lines() {
+  const std::string claude =
+      R"({"timestamp":"2026-05-10T11:30:00Z","message":{"role":"assistant",)"
+      R"("id":"m","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,)"
+      R"("cache_creation":{"ephemeral_5m_input_tokens":1},)"
+      R"("server_tool_use":{"web_search_requests":1}},"content":[1,{"a":2}]},)"
+      R"("extra":{"b":[3]}})";
+  const std::string planner = planner_line(R"("step_index":3,)");
+  for (const std::string *line : {&claude, &planner}) {
+    expect(line_counts(*line), "a complete line counts");
+    expect(line_counts(*line + " \t "), "trailing whitespace is allowed");
+    size_t counted_prefixes = 0;
+    for (size_t cut = 1; cut < line->size(); ++cut)
+      counted_prefixes += line_counts(line->substr(0, cut)) ? 1 : 0;
+    expect(counted_prefixes == 0, "no proper prefix of a line counts");
+    expect(!line_counts(*line + R"({"x":1})"),
+           "a second JSON value on the line is skipped");
+    expect(!line_counts(*line + " 5") && !line_counts(*line + "}") &&
+               !line_counts(*line + "[1]"),
+           "trailing tokens after the value are skipped");
+  }
+  expect(!line_counts(claude.substr(0, claude.size() - 1)),
+         "a Claude line missing its final brace is skipped");
+}
+
+// A truncated copy is skipped before dedup, so it does not claim its id and
+// the later complete copy counts, in every mode that reads turns.
+void test_incomplete_line_does_not_claim_its_id() {
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path root = make_temp_dir("incomplete");
+  fs::remove_all(root);
+  std::string truncated =
+      pace_line("2026-05-10T00:10:00Z", "x", "claude-sonnet-4-6", 1000000);
+  truncated.erase(truncated.size() - 2, 1); // drop the final brace
+  fs::path transcript = root / "proj" / "s.jsonl";
+  write_file(transcript,
+             truncated + R"({"a":1}{"b":2})" "\n" +
+                 pace_line("2026-05-10T00:20:00Z", "x", "claude-sonnet-4-6",
+                           2000000));
+
+  walker::GroupResult cost = walker::walk_group({transcript}, win_start, win_start);
+  expect(near(cost.window, 6.0) && near(cost.trailing, 6.0),
+         "cost: a truncated copy does not claim its id");
+  auto records =
+      walker::events::walk_group_events({transcript}, "proj", "s", win_start);
+  expect(records.size() == 1 && near(records[0].usd, 6.0),
+         "events: a truncated copy does not claim its id");
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 1;
+  ph::SparseBuckets buckets = ph::walk_group({transcript}, settings);
+  expect(buckets.size() == 1 && near(buckets[0].second, 6.0),
+         "pace-hourly: a truncated copy does not claim its id");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -1036,6 +1110,8 @@ int main() {
   test_pace_hourly_parse_args();
   test_pace_hourly_buckets_and_output();
   test_pace_hourly_walk();
+  test_read_turn_rejects_incomplete_lines();
+  test_incomplete_line_does_not_claim_its_id();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();
