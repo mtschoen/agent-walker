@@ -28,6 +28,19 @@ namespace walker {
 
 namespace fs = std::filesystem;
 
+// Calls on_entry(entry) for each entry of `directory`. Advances with the
+// error_code form of increment: an I/O error mid-listing (an SMB root
+// dropping) ends that one listing instead of throwing out of the walk. A
+// directory that cannot be opened lists nothing.
+template <typename OnEntry>
+inline void for_each_directory_entry(const fs::path &directory,
+                                     OnEntry &&on_entry) {
+  std::error_code listing_error;
+  for (fs::directory_iterator iterator(directory, listing_error), end;
+       !listing_error && iterator != end; iterator.increment(listing_error))
+    on_entry(*iterator);
+}
+
 // on_file(root, slug, session_id, agent_id_or_empty, entry). agent_id is the
 // empty string for a parent transcript.
 template <typename OnFile>
@@ -39,50 +52,48 @@ inline void for_each_transcript(const std::vector<ResolvedRoot> &roots,
     // runs on every status line tick and a stray file in the live tree must
     // not add stderr to every invocation. See SPEC "Discovery".
     uint64_t skipped_suffixes = 0;
-    std::error_code slug_iter_ec;
-    for (auto const &slug_entry : fs::directory_iterator(root, slug_iter_ec)) {
-      std::error_code slug_type_ec;
-      if (!slug_entry.is_directory(slug_type_ec))
-        continue;
+    for_each_directory_entry(root, [&](const fs::directory_entry &slug_entry) {
+      std::error_code slug_type_error;
+      if (!slug_entry.is_directory(slug_type_error))
+        return;
       std::string slug = slug_entry.path().filename().string();
       if (cwd_slug && slug != *cwd_slug)
-        continue;
+        return;
 
-      std::error_code entry_iter_ec;
-      for (auto const &entry :
-           fs::directory_iterator(slug_entry.path(), entry_iter_ec)) {
-        std::error_code type_ec;
-        if (entry.is_regular_file(type_ec)) {
-          auto session_id = parent_session_id(entry.path().filename().string());
-          if (!session_id) {
-            ++skipped_suffixes;
-            continue;
-          }
-          on_file(root, slug, *session_id, std::string(), entry);
-        } else if (entry.is_directory(type_ec)) {
-          std::string session_id = entry.path().filename().string();
-          fs::path subagents_dir = entry.path() / "subagents";
-          std::error_code subdir_ec;
-          if (!fs::is_directory(subagents_dir, subdir_ec))
-            continue;
-
-          std::error_code agent_iter_ec;
-          for (auto const &agent_entry :
-               fs::directory_iterator(subagents_dir, agent_iter_ec)) {
-            std::error_code agent_type_ec;
-            if (!agent_entry.is_regular_file(agent_type_ec))
-              continue;
-            auto agent_id =
-                subagent_agent_id(agent_entry.path().filename().string());
-            if (!agent_id) {
-              ++skipped_suffixes;
-              continue;
+      for_each_directory_entry(
+          slug_entry.path(), [&](const fs::directory_entry &entry) {
+            std::error_code type_error;
+            if (entry.is_regular_file(type_error)) {
+              auto session_id =
+                  parent_session_id(entry.path().filename().string());
+              if (!session_id) {
+                ++skipped_suffixes;
+                return;
+              }
+              on_file(root, slug, *session_id, std::string(), entry);
+            } else if (entry.is_directory(type_error)) {
+              std::string session_id = entry.path().filename().string();
+              fs::path subagents_directory = entry.path() / "subagents";
+              std::error_code subagents_error;
+              if (!fs::is_directory(subagents_directory, subagents_error))
+                return;
+              for_each_directory_entry(
+                  subagents_directory,
+                  [&](const fs::directory_entry &agent_entry) {
+                    std::error_code agent_type_error;
+                    if (!agent_entry.is_regular_file(agent_type_error))
+                      return;
+                    auto agent_id = subagent_agent_id(
+                        agent_entry.path().filename().string());
+                    if (!agent_id) {
+                      ++skipped_suffixes;
+                      return;
+                    }
+                    on_file(root, slug, session_id, *agent_id, agent_entry);
+                  });
             }
-            on_file(root, slug, session_id, *agent_id, agent_entry);
-          }
-        }
-      }
-    }
+          });
+    });
     if (resolved.from_archive && skipped_suffixes > 0) {
       std::cerr << "walker: " << root.string() << ": skipped "
                 << skipped_suffixes << " files with an unrecognized suffix\n";
@@ -97,19 +108,19 @@ template <typename OnFile>
 inline void for_each_antigravity_transcript(
     const std::vector<ResolvedRoot> &roots, OnFile &&on_file) {
   for (const ResolvedRoot &resolved : roots) {
-    std::error_code iter_ec;
-    for (auto const &brain : fs::directory_iterator(resolved.path, iter_ec)) {
-      std::error_code type_ec;
-      if (!brain.is_directory(type_ec))
-        continue;
-      std::error_code transcript_ec;
-      fs::directory_entry transcript(
-          brain.path() / ".system_generated" / "logs" / "transcript.jsonl",
-          transcript_ec);
-      if (!transcript.is_regular_file(transcript_ec))
-        continue;
-      on_file(brain.path().filename().string(), transcript);
-    }
+    for_each_directory_entry(
+        resolved.path, [&](const fs::directory_entry &brain) {
+          std::error_code type_error;
+          if (!brain.is_directory(type_error))
+            return;
+          std::error_code transcript_error;
+          fs::directory_entry transcript(brain.path() / ".system_generated" /
+                                             "logs" / "transcript.jsonl",
+                                         transcript_error);
+          if (!transcript.is_regular_file(transcript_error))
+            return;
+          on_file(brain.path().filename().string(), transcript);
+        });
   }
 }
 
