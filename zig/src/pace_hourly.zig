@@ -140,8 +140,8 @@ fn acceptLine(
     const turn = turn_reader.readTurn(scratch, line) orelse return null;
     if (!turn.is_assistant) return null;
     if (turn.message_id.len > 0 and seen.contains(turn.message_id)) return null;
-    const ts = main.parseTs(turn.timestamp) catch return null;
-    if (ts < settings.win_start) return null;
+    const timestamp_seconds = main.parseTs(turn.timestamp) catch return null;
+    if (timestamp_seconds < settings.win_start) return null;
     // The id is marked only now: a truncated or out-of-window copy must not
     // suppress a later valid copy of the same message. scratch is a worker
     // arena, so a failed put is reclaimed with it.
@@ -154,7 +154,7 @@ fn acceptLine(
     if (settings.pool) |pool| {
         if (!(turn.is_antigravity and pricing.poolForModel(carried_model.*) == pool)) return null;
     }
-    const hours = @floor((ts - settings.win_start) / 3600.0);
+    const hours = @floor((timestamp_seconds - settings.win_start) / 3600.0);
     if (hours >= @as(f64, @floatFromInt(settings.buckets))) return null;
     return .{ .index = @intFromFloat(hours), .cost = pricing.costFor(turn.usage, carried_model.*) };
 }

@@ -152,13 +152,13 @@ fn processLine(
         if (seen.contains(turn.message_id)) return;
         // alloc is a worker arena: on a put failure the duped key is
         // reclaimed at arena deinit, so no manual free is needed.
-        const k = alloc.dupe(u8, turn.message_id) catch return;
-        seen.put(k, {}) catch return;
+        const key = alloc.dupe(u8, turn.message_id) catch return;
+        seen.put(key, {}) catch return;
     }
 
     // Filter 3 + 4: timestamp must parse and pass the window predicate.
-    const ts = main.parseTs(turn.timestamp) catch return;
-    if (ts < cutoff) return;
+    const timestamp_seconds = main.parseTs(turn.timestamp) catch return;
+    if (timestamp_seconds < cutoff) return;
 
     const usd = pricing.costFor(turn.usage, turn.model);
 
@@ -167,7 +167,7 @@ fn processLine(
     _ = std.ascii.lowerString(model_lower, turn.model);
 
     out.append(alloc, .{
-        .ts = ts,
+        .ts = timestamp_seconds,
         .usd = usd,
         .model = model_lower,
         .session_id = session_id,

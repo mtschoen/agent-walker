@@ -3,6 +3,9 @@
 //
 // Linux uses raw syscalls via std.os.linux (no libc). Darwin uses libc (std.c)
 // since it has no stable syscall ABI. Windows uses Win32 directly.
+//
+// Over 500 lines because the three platform discovery walks, the cost walk and
+// the shared JSON helpers grew here together; splitting is a separate task.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -980,16 +983,16 @@ fn processLine(
         if (seen.contains(turn.message_id)) return;
         // alloc is a worker arena: on a put failure the duped key is
         // reclaimed at arena deinit, so no manual free is needed.
-        const k = alloc.dupe(u8, turn.message_id) catch return;
-        seen.put(k, {}) catch return;
+        const key = alloc.dupe(u8, turn.message_id) catch return;
+        seen.put(key, {}) catch return;
     }
 
-    const ts = parseTs(turn.timestamp) catch return;
-    if (ts < earliest) return;
+    const timestamp_seconds = parseTs(turn.timestamp) catch return;
+    if (timestamp_seconds < earliest) return;
 
-    const c = pricing.costFor(turn.usage, turn.model);
-    if (ts >= pc) trailing.* += c;
-    if (ts >= ws) window.* += c;
+    const cost = pricing.costFor(turn.usage, turn.model);
+    if (timestamp_seconds >= pc) trailing.* += cost;
+    if (timestamp_seconds >= ws) window.* += cost;
 }
 
 // ─── Directory discovery ─────────────────────────────────────────────────────
@@ -1216,16 +1219,16 @@ fn isRegularFile(path: []const u8) bool {
         if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
         return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) == 0;
     } else if (is_darwin) {
-        const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
-        var st: std.c.Stat = undefined;
-        if (std.c.fstatat(std.c.AT.FDCWD, zpath, &st, 0) != 0) return false;
-        return (st.mode & 0o170000) == 0o100000;
+        const terminated_path = alloc.dupeSentinel(u8, path, 0) catch return false;
+        var status: std.c.Stat = undefined;
+        if (std.c.fstatat(std.c.AT.FDCWD, terminated_path, &status, 0) != 0) return false;
+        return (status.mode & 0o170000) == 0o100000;
     } else {
         const linux = platform.linux;
-        const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
+        const terminated_path = alloc.dupeSentinel(u8, path, 0) catch return false;
         var statx_buf: linux.Statx = std.mem.zeroes(linux.Statx);
-        const ret = linux.statx(linux.AT.FDCWD, zpath, 0, .{}, &statx_buf);
-        const signed: isize = @bitCast(ret);
+        const result = linux.statx(linux.AT.FDCWD, terminated_path, 0, .{}, &statx_buf);
+        const signed: isize = @bitCast(result);
         if (signed < 0) return false;
         return (statx_buf.mode & 0o170000) == 0o100000;
     }
