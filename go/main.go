@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"math"
 	"os"
@@ -257,45 +256,32 @@ func walkGroup(paths []string, periodCutoff, winStart float64) groupResult {
 	seenIDs := make(map[string]struct{})
 
 	for _, path := range paths {
-		file, err := openTranscript(path)
-		if err != nil {
-			continue
-		}
-		scanner := bufio.NewScanner(file)
-		// Increase token buffer for long lines (some JSONL entries can be large).
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 4*1024*1024)
-
-		for scanner.Scan() {
-			turn, ok := readTurn(scanner.Bytes())
+		forEachTranscriptLine(path, func(line []byte) {
+			turn, ok := readTurn(line)
 			if !ok || !turn.isAssistant {
-				continue
+				return
 			}
-
 			if turn.messageID != "" {
 				if _, already := seenIDs[turn.messageID]; already {
-					continue
+					return
 				}
 				seenIDs[turn.messageID] = struct{}{}
 			}
-
 			if turn.timestamp == "" {
-				continue
+				return
 			}
-			ts, ok := parseISO8601(turn.timestamp)
-			if !ok || ts < earliest {
-				continue
+			timestamp, ok := parseISO8601(turn.timestamp)
+			if !ok || timestamp < earliest {
+				return
 			}
-
 			cost := costFor(turn.usage, turn.model)
-			if ts >= periodCutoff {
+			if timestamp >= periodCutoff {
 				result.trailing += cost
 			}
-			if ts >= winStart {
+			if timestamp >= winStart {
 				result.window += cost
 			}
-		}
-		file.Close()
+		})
 	}
 	return result
 }

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"math"
 	"os"
@@ -182,20 +181,13 @@ func walkPaceHourlyGroup(paths []string, settings paceHourlySettings) []sparseBu
 	seenIDs := make(map[string]struct{})
 
 	for _, path := range paths {
-		file, err := openTranscript(path)
-		if err != nil {
-			continue
-		}
 		carriedModel := ""
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			bucketIndex, cost, accepted := acceptPaceHourlyLine(scanner.Bytes(), settings, seenIDs, &carriedModel)
+		forEachTranscriptLine(path, func(line []byte) {
+			bucketIndex, cost, accepted := acceptPaceHourlyLine(line, settings, seenIDs, &carriedModel)
 			if accepted {
 				byBucket[bucketIndex] += cost
 			}
-		}
-		file.Close()
+		})
 	}
 
 	sparse := make([]sparseBucket, 0, len(byBucket))
