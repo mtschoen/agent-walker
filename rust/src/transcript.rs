@@ -1,3 +1,6 @@
+// Session-group discovery shared by cost, events, pace-hourly and beacons-history.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 220 lines.
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{read_dir, DirEntry};
 use std::io::Write;

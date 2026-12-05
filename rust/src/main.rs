@@ -1,5 +1,6 @@
 // Native pace-walker -- Rust implementation.
 // See ../SPEC.md for the contract every implementation must honor.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 380 lines.
 
 use chrono::{DateTime, NaiveDateTime};
 use rayon::prelude::*;

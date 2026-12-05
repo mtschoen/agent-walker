@@ -2,6 +2,7 @@
 // Reuses cost-mode's parse/dedup/filter/pricing verbatim; only aggregation
 // differs (per-turn output instead of accumulated totals).
 // See ../SPEC.md §events for the full contract.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 300 lines.
 
 use rayon::prelude::*;
 use serde::Serialize;
