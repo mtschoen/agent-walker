@@ -458,7 +458,7 @@ test "widePath makes Win32 paths absolute and verbatim" {
     const relative = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "slug/a.jsonl"));
     try std.testing.expect(std.mem.startsWith(u8, relative, "\\\\?\\"));
     try std.testing.expect(std.mem.endsWith(u8, relative, "\\slug\\a.jsonl"));
-    const long_name = "x" ** 300;
+    const long_name: [300]u8 = @splat('x');
     const long_wide = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "C:/" ++ long_name));
     try std.testing.expectEqualStrings("\\\\?\\C:\\" ++ long_name, long_wide);
 }
