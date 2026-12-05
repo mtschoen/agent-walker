@@ -13,10 +13,10 @@
 #include "walker_roots.hpp"
 
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -51,19 +51,52 @@ struct Args {
   std::string error; // non-empty: usage error, exit 2
 };
 
-// The whole value must be a number: "12abc", " 12" and "" are rejected, where
-// std::stod would accept a numeric prefix. A single leading '+' is allowed,
-// as in the other ports.
+// SPEC number grammar for --win-start and --now: an optional sign, digits
+// with an optional fraction ("5.", ".5" and "5.25" all count, "." does
+// not) and an optional exponent (e or E, an optional sign, digits). Anything
+// else, including surrounding whitespace, hex, digit separators, nan and inf,
+// is rejected. Checked by hand so the accept/reject decision is the same on
+// every standard library.
+static bool is_decimal_number(std::string_view text) {
+  size_t index = 0;
+  auto is_digit = [&](size_t at) {
+    return at < text.size() && text[at] >= '0' && text[at] <= '9';
+  };
+  auto skip_digits = [&]() {
+    size_t first = index;
+    while (is_digit(index))
+      ++index;
+    return index - first;
+  };
+  if (index < text.size() && (text[index] == '+' || text[index] == '-'))
+    ++index;
+  size_t mantissa_digits = skip_digits();
+  if (index < text.size() && text[index] == '.') {
+    ++index;
+    mantissa_digits += skip_digits();
+  }
+  if (mantissa_digits == 0)
+    return false;
+  if (index < text.size() && (text[index] == 'e' || text[index] == 'E')) {
+    ++index;
+    if (index < text.size() && (text[index] == '+' || text[index] == '-'))
+      ++index;
+    if (skip_digits() == 0)
+      return false;
+  }
+  return index == text.size();
+}
+
+// The whole value must match the grammar above; the conversion is strtod,
+// which every supported standard library has (floating-point from_chars needs
+// LLVM 20 on Apple libc++). The walker never calls setlocale, so strtod runs
+// in the C locale. An underflowing value converts to zero or a subnormal and
+// is accepted; an overflowing one converts to infinity, which the callers
+// reject as non-finite.
 static std::optional<double> parse_whole_number(const std::string &text) {
-  const char *first = text.data();
-  const char *last = first + text.size();
-  if (first != last && *first == '+' && first + 1 != last && first[1] != '-')
-    ++first;
-  double value = 0.0;
-  const auto result = std::from_chars(first, last, value);
-  if (result.ec != std::errc() || result.ptr != last)
+  if (!is_decimal_number(text))
     return std::nullopt;
-  return value;
+  return std::strtod(text.c_str(), nullptr);
 }
 
 static Args parse_args(const std::vector<std::string> &argv) {

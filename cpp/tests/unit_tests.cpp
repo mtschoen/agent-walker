@@ -1092,6 +1092,39 @@ void test_incomplete_line_does_not_claim_its_id() {
   fs::remove_all(root);
 }
 
+// The grammar checker is the only accept/reject decision for --win-start and
+// --now, so it is tested directly against the SPEC grammar.
+void test_decimal_number_grammar() {
+  for (const char *text : {"0", "5", "5.", ".5", "5.25", "+5", "-5", "1e3",
+                           "1E+3", "1e-3", "-.5e10", "+5.e2", "007"})
+    expect(ph::is_decimal_number(text), text);
+  size_t accepted = 0;
+  for (const char *text :
+       {"", ".", "+", "-", "+-5", "-+5", "--5", "e5", ".e5", "1e", "1e+",
+        "1e-", " 1", "1 ", "0x10", "0x1p3", "1_0", "nan", "inf", "-inf",
+        "infinity", "1.2.3", "1e5.0", "1e5e5", "1,5", "5d", "Ù¡"})
+    accepted += ph::is_decimal_number(text) ? 1 : 0;
+  expect(accepted == 0, "the grammar rejects every non-decimal form");
+}
+
+void test_pace_hourly_underflow_and_overflow() {
+  ph::Args underflow =
+      ph::parse_args({"--win-start", "1e-400", "--now", "-2.4e-324"});
+  expect(underflow.error.empty() && underflow.win_start_unix == 0.0 &&
+             *underflow.now_unix == 0.0,
+         "an underflowing --win-start or --now is accepted as zero");
+  ph::Args subnormal = ph::parse_args({"--win-start", "1e-310"});
+  expect(subnormal.error.empty() && subnormal.win_start_unix == 1e-310,
+         "a subnormal --win-start keeps its value");
+  expect(ph::parse_args({"--win-start", "1e400"}).error.find("--win-start") !=
+                 std::string::npos &&
+             ph::parse_args({"--win-start", "0", "--now", "-1e400"})
+                     .error.find("--now") != std::string::npos,
+         "an overflowing --win-start or --now exits 2");
+  expect(ph::parse_args({"--win-start", "1.7976931348623157e308"}).error.empty(),
+         "the largest finite double is accepted");
+}
+
 } // namespace
 
 int main() {
@@ -1112,6 +1145,8 @@ int main() {
   test_pace_hourly_walk();
   test_read_turn_rejects_incomplete_lines();
   test_incomplete_line_does_not_claim_its_id();
+  test_decimal_number_grammar();
+  test_pace_hourly_underflow_and_overflow();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();
