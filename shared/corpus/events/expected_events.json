@@ -437,6 +437,29 @@
         "session_id": "sess-015",
         "slug": "project-pi"
       }
+    ],
+    "16-antigravity": [
+      {
+        "ts": 1747899941.0,
+        "usd": 0.006,
+        "model": "gemini-3-pro",
+        "session_id": "brain-events",
+        "slug": "antigravity"
+      },
+      {
+        "ts": 1747899942.0,
+        "usd": 0.0272,
+        "model": "carbon",
+        "session_id": "brain-events",
+        "slug": "antigravity"
+      },
+      {
+        "ts": 1747899944.0,
+        "usd": 0.004125,
+        "model": "",
+        "session_id": "brain-events",
+        "slug": "antigravity"
+      }
     ]
   }
 }

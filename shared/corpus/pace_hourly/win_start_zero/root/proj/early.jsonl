@@ -1,0 +1,1 @@
+{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":100000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":10000,"output_tokens":20000},"id":"z-1","model":"claude-sonnet-4-6"},"timestamp":"1970-01-01T01:01:40.000Z"}

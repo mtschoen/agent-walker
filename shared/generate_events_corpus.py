@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Sequence
 
 from generate_corpus import price_row_cases
-from pricing_model import WEB_SEARCH_COST_USD, cost_for, price_row
+from pricing_model import (
+    WEB_SEARCH_COST_USD,
+    cost_for,
+    normalize_antigravity,
+    price_row,
+)
 
 ROOT = Path(__file__).resolve().parent
 EVENTS_CORPUS = ROOT / "corpus" / "events"
@@ -663,6 +668,46 @@ def fixture_15_price_rows():
     return name, [expected_record(t, slug, session_id) for t in turns]
 
 
+def fixture_16_antigravity():
+    """An Antigravity brain directory under the root: each PLANNER_RESPONSE
+    is one event with slug "antigravity", the brain directory name as the
+    session id and the lowercased model. A line with no model prices at the
+    default row and reports an empty model (events has no carry-forward);
+    the repeated step index is a duplicate."""
+    name = "16-antigravity"
+    brain = "brain-events"
+
+    def planner(step_index: int, offset: float, model: str | None, **tokens):
+        line = {
+            "type": "PLANNER_RESPONSE",
+            "step_index": step_index,
+            "created_at": iso_z(_IN_WINDOW + offset),
+            **tokens,
+        }
+        if model is not None:
+            line["model"] = model
+        return line
+
+    lines = [
+        {"type": "USER_INPUT", "step_index": 0, "created_at": iso_z(_IN_WINDOW)},
+        planner(1, 1, "Gemini-3-Pro", input_tokens=1000, output_tokens=200),
+        planner(2, 2, "Carbon", input_tokens=3000, cache_read_tokens=4000),
+        planner(2, 3, "Carbon", input_tokens=9000, output_tokens=9000),
+        planner(3, 4, None, input_tokens=500, cache_creation_tokens=700),
+    ]
+    target = EVENTS_CORPUS / name / brain / ".system_generated" / "logs"
+    target.mkdir(parents=True, exist_ok=True)
+    with open(target / "transcript.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for line in lines:
+            f.write(json.dumps(line) + "\n")
+    records = []
+    for line in (lines[1], lines[2], lines[4]):
+        turn_dict = normalize_antigravity(line)
+        turn_dict["message"]["model"] = turn_dict["message"]["model"] or ""
+        records.append(expected_record(turn_dict, "antigravity", brain))
+    return name, records
+
+
 FIXTURES = [
     fixture_01_empty,
     fixture_02_single,
@@ -679,6 +724,7 @@ FIXTURES = [
     fixture_13_byte_edges,
     fixture_14_wrong_typed_usage,
     fixture_15_price_rows,
+    fixture_16_antigravity,
 ]
 
 

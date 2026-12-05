@@ -126,11 +126,25 @@ def write_lines_zst(path: Path, lines: list[dict]) -> None:
     path.write_bytes(compressor.compress(text.encode("utf-8")))
 
 
-def write_lines(path: Path, lines: list[dict]) -> None:
+def compact(line: dict) -> str:
+    return json.dumps(line, separators=(",", ":"))
+
+
+def write_lines(
+    path: Path, lines: list[dict | str | bytes], final_newline: bool = True
+) -> None:
+    """Dicts are written as compact JSON, strings verbatim and bytes as-is
+    (invalid UTF-8). With `final_newline=False` the last line is left
+    unterminated, as in a transcript cut off mid-write."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    encoded = [
+        line
+        if isinstance(line, bytes)
+        else (line if isinstance(line, str) else compact(line)).encode("utf-8")
+        for line in lines
+    ]
+    data = b"\n".join(encoded) + (b"\n" if final_newline and encoded else b"")
+    path.write_bytes(data)
 
 
 def antigravity_path(root: Path, brain_id: str) -> Path:
@@ -157,6 +171,30 @@ def discover(root: Path) -> list[tuple[tuple, Path]]:
                     ((directory.name, parent.stem, agent.stem[len("agent-") :]), agent)
                 )
     return found
+
+
+def walk_order(found: tuple[tuple, Path]) -> tuple[int, bytes]:
+    """SPEC "Dedup scope": the parent (or Antigravity transcript) first, then
+    subagents in ascending byte order of their logical file name."""
+    key, path = found
+    if len(key) == 2:
+        return 0, b""
+    return 1, path.name.removesuffix(".zst").encode("utf-8")
+
+
+def reject_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def read_entries(path: Path):
+    """SPEC "Line-level" rule 1: each line that is valid UTF-8 and exactly one
+    JSON value (only JSON whitespace around it); every other line is skipped.
+    UnicodeDecodeError and JSONDecodeError are both ValueErrors."""
+    for raw in path.read_bytes().split(b"\n"):
+        try:
+            yield json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+        except ValueError:
+            continue
 
 
 def as_turn(entry: dict) -> tuple[dict, bool] | None:
@@ -192,13 +230,22 @@ def reference_walk(
             claimed.add(session_key)
             selected.append((key, path))
 
-    seen_by_group: dict[tuple, set[str]] = {}
+    # A group may hold files kept from different roots; its walk order
+    # depends on file names alone.
+    groups: dict[tuple, list[tuple[tuple, Path]]] = {}
     for key, path in selected:
+        groups.setdefault(key[:2], []).append((key, path))
+    ordered = [
+        found for files in groups.values() for found in sorted(files, key=walk_order)
+    ]
+
+    seen_by_group: dict[tuple, set[str]] = {}
+    for key, path in ordered:
         group = key[:2]
         seen = seen_by_group.setdefault(group, set())
         carried_model = ""
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            parsed = as_turn(json.loads(raw))
+        for entry in read_entries(path):
+            parsed = as_turn(entry)
             if parsed is None:
                 continue
             turn, is_antigravity = parsed
@@ -266,8 +313,14 @@ class Scenario:
     def add_flags(self, *flags: str) -> None:
         self.args += list(flags)
 
-    def write(self, relative: str, lines: list[dict], root: Path | None = None):
-        write_lines((root or self.root) / relative, lines)
+    def write(
+        self,
+        relative: str,
+        lines: list,
+        root: Path | None = None,
+        final_newline: bool = True,
+    ):
+        write_lines((root or self.root) / relative, lines, final_newline)
 
     def finish(self) -> None:
         expected: dict = {"args": self.args, "exit": self.exit_code}
@@ -425,9 +478,211 @@ def scenario_antigravity_step_edges() -> Scenario:
             planner_line(start + 20, "carbon", 0, 2),
             planner_line(start + 3700, "carbon", "7", 1),
             planner_line(start + 3800, "carbon", "7", 2),
+            # u64::MAX renders as an id, so the second copy is a duplicate.
+            planner_line(start + 7300, "carbon", 18446744073709551615, 3),
+            planner_line(start + 7400, "carbon", 18446744073709551615, 4),
+            # Past 64 bits, a float and null give no id: both copies count.
+            planner_line(start + 7500, "carbon", 99999999999999999999, 1),
+            planner_line(start + 7600, "carbon", 99999999999999999999, 2),
+            planner_line(start + 10900, "carbon", 7.5, 1),
+            planner_line(start + 11000, "carbon", 7.5, 2),
+            null_step_line(start + 11100, 1),
+            null_step_line(start + 11200, 2),
         ],
     )
     return scenario
+
+
+def null_step_line(unix: float, step: int) -> dict:
+    line = planner_line(unix, "carbon", None, step)
+    line["step_index"] = None
+    return line
+
+
+def scenario_antigravity_no_model() -> Scenario:
+    """A planner line with no model and nothing to carry prices at the
+    default row; a later model-less line carries the earlier "carbon"."""
+    scenario = Scenario("antigravity_no_model")
+    start = scenario.win_start
+    scenario.write(
+        "brain-nomodel/.system_generated/logs/transcript.jsonl",
+        [
+            planner_line(start + 100, None, 1, 1),
+            planner_line(start + 3700, "carbon", 2, 1),
+            planner_line(start + 7300, None, 3, 1),
+        ],
+    )
+    return scenario
+
+
+def scenario_antigravity_no_model_pool() -> Scenario:
+    """Under --pool gemini, the model-less line with nothing to carry maps to
+    no pool; the carried "carbon" line still counts."""
+    scenario = Scenario("antigravity_no_model_pool")
+    scenario.source_tree = "pace_hourly/antigravity_no_model/root"
+    scenario.add_flags("--pool", "gemini")
+    scenario.pool = "gemini"
+    return scenario
+
+
+def scenario_walk_order_parent_first() -> Scenario:
+    """SPEC "Dedup scope": the parent is walked before its subagent. The two
+    copies of "wo-shared" differ in usage and land in different buckets."""
+    scenario = Scenario("walk_order_parent_first")
+    start = scenario.win_start
+    scenario.write(
+        "proj/sess/subagents/agent-x.jsonl",
+        [claude_line(start + 100, SONNET_46, "wo-shared", 2)],
+    )
+    scenario.write(
+        "proj/sess.jsonl", [claude_line(start + 3700, SONNET_46, "wo-shared", 1)]
+    )
+    return scenario
+
+
+def scenario_walk_order_subagent_names() -> Scenario:
+    """Subagents walk in ascending byte order of file name: "agent-B" before
+    "agent-a", the opposite of a case-insensitive directory listing."""
+    scenario = Scenario("walk_order_subagent_names")
+    start = scenario.win_start
+    scenario.write("proj/sess.jsonl", [claude_line(start + 7300, SONNET_46, "p", 1)])
+    scenario.write(
+        "proj/sess/subagents/agent-a.jsonl",
+        [claude_line(start + 100, SONNET_46, "wo-sub", 3)],
+    )
+    scenario.write(
+        "proj/sess/subagents/agent-B.jsonl",
+        [claude_line(start + 3700, SONNET_46, "wo-sub", 1)],
+    )
+    return scenario
+
+
+def scenario_walk_order_across_roots() -> Scenario:
+    """One group whose subagent comes from the primary root and whose parent
+    comes from the extra root: the parent still walks first."""
+    scenario = Scenario("walk_order_across_roots")
+    start = scenario.win_start
+    scenario.add_flags("--extra-projects-root", "{root2}")
+    scenario.has_second_root = True
+    scenario.write(
+        "proj/sess/subagents/agent-x.jsonl",
+        [claude_line(start + 100, SONNET_46, "wo-roots", 2)],
+    )
+    scenario.write(
+        "proj/sess.jsonl",
+        [claude_line(start + 3700, SONNET_46, "wo-roots", 1)],
+        root=scenario.second_root,
+    )
+    return scenario
+
+
+INVALID_UTF8_MARKER = "INVALID-UTF8-MARKER"
+
+
+def line_shape_scenario(name: str, message_id: str, malformed) -> Scenario:
+    """`malformed(line)` turns a complete in-window turn into a line the SPEC
+    skips (bucket 0); the valid copy of the same id after it (bucket 1) must
+    count, so the skipped line claimed nothing."""
+    scenario = Scenario(name)
+    start = scenario.win_start
+    bad = claude_line(start + 100, SONNET_46, message_id, 3)
+    good = claude_line(start + 3700, SONNET_46, message_id, 1)
+    scenario.write("proj/shape.jsonl", [malformed(bad), good])
+    return scenario
+
+
+def with_invalid_utf8(line: dict) -> bytes:
+    """`line` with a top-level string holding a lone 0xE9 byte."""
+    text = compact({"cwd": INVALID_UTF8_MARKER, **line})
+    return text.encode("utf-8").replace(INVALID_UTF8_MARKER.encode(), b"caf\xe9")
+
+
+def truncated_line(unix: float, message_id: str) -> str:
+    """A turn cut off before the root's closing brace. "message" is moved
+    last, so every field the turn needs precedes the cut."""
+    line = claude_line(unix, SONNET_46, message_id, 3)
+    line["message"] = line.pop("message")
+    text = compact(line)
+    assert text.endswith('"}}')  # the model string, message, then the root
+    return text[:-1]
+
+
+def scenario_line_truncated() -> Scenario:
+    """A final line cut before its closing brace, with every field it needs
+    before the cut, is skipped. The parent's cut line has an id of its own;
+    agent-x's cut copy of "ls-cut" must not claim the id, so agent-y's valid
+    copy (walked after it) counts."""
+    scenario = Scenario("line_truncated")
+    start = scenario.win_start
+    scenario.write(
+        "proj/sess.jsonl",
+        [
+            claude_line(start + 7300, SONNET_46, "ls-good", 1),
+            truncated_line(start + 100, "ls-alone"),
+        ],
+        final_newline=False,
+    )
+    scenario.write(
+        "proj/sess/subagents/agent-x.jsonl",
+        [truncated_line(start + 100, "ls-cut")],
+        final_newline=False,
+    )
+    scenario.write(
+        "proj/sess/subagents/agent-y.jsonl",
+        [claude_line(start + 3700, SONNET_46, "ls-cut", 1)],
+    )
+    return scenario
+
+
+def scenario_case_sensitive_keys() -> Scenario:
+    """Case-variant keys are unknown keys: these lines add nothing, and a
+    message holding "model" and "Model" prices by "model" (Opus 5.5)."""
+    scenario = Scenario("case_sensitive_keys")
+    start = scenario.win_start
+    message_variant = claude_line(start + 100, SONNET_46, "ck-message", 3)
+    message_variant["Message"] = message_variant.pop("message")
+    usage_variant = claude_line(start + 100, SONNET_46, "ck-usage", 3)
+    usage_variant["message"]["Usage"] = usage_variant["message"].pop("usage")
+    tokens_variant = claude_line(start + 100, SONNET_46, "ck-tokens", 3)
+    tokens_variant["message"]["usage"] = {"INPUT_TOKENS": 1_000_000}
+    timestamp_variant = claude_line(start + 100, SONNET_46, "ck-timestamp", 3)
+    timestamp_variant["TIMESTAMP"] = timestamp_variant.pop("timestamp")
+    planner_variant = planner_line(start + 100, "carbon", 1, 3)
+    planner_variant["Type"] = planner_variant.pop("type")
+    both_models = claude_line(start + 3700, OPUS_55, "ck-model", 1)
+    both_models["message"]["Model"] = "x"
+    scenario.write(
+        "proj/keys.jsonl",
+        [
+            message_variant,
+            usage_variant,
+            tokens_variant,
+            timestamp_variant,
+            planner_variant,
+            both_models,
+        ],
+    )
+    return scenario
+
+
+def scenario_win_start_zero() -> Scenario:
+    scenario = Scenario("win_start_zero", win_start=0, now=7200)
+    scenario.write("proj/early.jsonl", [claude_line(3700, SONNET_46, "z-1", 1)])
+    return scenario
+
+
+def scenario_win_start_underflow() -> Scenario:
+    """`--win-start 1e-400` underflows to 0 and is accepted as 0: the same
+    buckets as win_start_zero."""
+    scenario = Scenario("win_start_underflow", win_start=0, now=7200)
+    scenario.source_tree = "pace_hourly/win_start_zero/root"
+    scenario.args[scenario.args.index("--win-start") + 1] = "1e-400"
+    return scenario
+
+
+def scenario_window_max_buckets() -> Scenario:
+    """Exactly 1,000,000 buckets is the largest window that is not an error."""
+    return Scenario("window_max_buckets", win_start=0, now=999_999 * 3600)
 
 
 def write_pool_tree(scenario: Scenario) -> None:
@@ -514,8 +769,9 @@ def scenario_archive_root() -> Scenario:
 
 
 def scenario_window_too_long() -> Scenario:
-    """1,000,001 buckets or more is a usage error, not an allocation."""
-    scenario = Scenario("window_too_long", win_start=0, now=3_700_000_000)
+    """1,000,001 buckets (one past the limit) is a usage error, not an
+    allocation."""
+    scenario = Scenario("window_too_long", win_start=0, now=1_000_000 * 3600)
     scenario.exit_code = 2
     scenario.stderr_contains = "window"
     return scenario
@@ -562,6 +818,26 @@ def build_scenarios() -> list[Scenario]:
         scenario_model_carry(),
         scenario_antigravity(),
         scenario_antigravity_step_edges(),
+        scenario_antigravity_no_model(),
+        scenario_antigravity_no_model_pool(),
+        scenario_walk_order_parent_first(),
+        scenario_walk_order_subagent_names(),
+        scenario_walk_order_across_roots(),
+        line_shape_scenario(
+            "line_trailing_word", "ls-word", lambda line: compact(line) + " xyz"
+        ),
+        line_shape_scenario(
+            "line_trailing_brace", "ls-brace", lambda line: compact(line) + "}"
+        ),
+        line_shape_scenario(
+            "line_two_values", "ls-two", lambda line: compact(line) + '{"x":1}'
+        ),
+        line_shape_scenario("line_invalid_utf8", "ls-utf8", with_invalid_utf8),
+        scenario_line_truncated(),
+        scenario_case_sensitive_keys(),
+        scenario_win_start_zero(),
+        scenario_win_start_underflow(),
+        scenario_window_max_buckets(),
         scenario_pool("pool_none", None),
         scenario_pool("pool_gemini", "gemini"),
         scenario_pool("pool_3p", "3p"),
