@@ -76,11 +76,16 @@ def turn(
     }
 
 
+class Unterminated(str):
+    """A raw final line written without its trailing newline (a transcript
+    cut off mid-write). Only valid as the last entry of a file."""
+
+
 def write_jsonl(path: Path, entries: list[dict | str | bytes]) -> None:
     """Write one entry per line. Dicts are json-dumped; raw strings are
     written verbatim (malformed-line rungs); raw bytes are written as-is
-    (invalid-UTF-8 rungs). Binary mode keeps byte rungs and embedded CR
-    exact on every platform."""
+    (invalid-UTF-8 rungs); an Unterminated string gets no newline. Binary
+    mode keeps byte rungs and embedded CR exact on every platform."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         for entry in entries:
@@ -89,7 +94,8 @@ def write_jsonl(path: Path, entries: list[dict | str | bytes]) -> None:
             else:
                 text = entry if isinstance(entry, str) else json.dumps(entry)
                 f.write(text.encode("utf-8"))
-            f.write(b"\n")
+            if not isinstance(entry, Unterminated):
+                f.write(b"\n")
 
 
 # Replica compresses transcripts at zstd level 10 (packages/replica/replica/
@@ -1216,6 +1222,220 @@ def fixture_23_serde_private_keys():
     return slug, {f"{sid}.jsonl": entries}
 
 
+def fixture_24_walk_order_parent_first():
+    """SPEC "Dedup scope": the parent is walked before its subagents. Both
+    hold "wo-shared" with different usage; the parent's copy is before the
+    window start (trailing only) and claims the id, so the subagent's
+    in-window copy is a duplicate. Walking the subagent first would count
+    its copy in both buckets instead."""
+    slug = "24-walk-order-parent-first"
+    sid = "order"
+    parent = [
+        turn(
+            "claude-opus-4-7",
+            PRE_WIN,
+            msg_id="wo-shared",
+            input_tokens=1000,
+            output_tokens=500,
+        )
+    ]
+    subagent = [
+        turn(
+            "claude-opus-4-7",
+            FRESH,
+            msg_id="wo-shared",
+            input_tokens=7000,
+            output_tokens=3000,
+        )
+    ]
+    # Listed subagent first: the reference walk must order by name, not by
+    # the order this dict happens to hold.
+    return slug, {
+        f"{sid}/subagents/agent-acompact-x.jsonl": subagent,
+        f"{sid}.jsonl": parent,
+    }
+
+
+def fixture_25_walk_order_subagent_names():
+    """SPEC "Dedup scope": subagents are walked in ascending byte order of
+    file name. "agent-B" sorts before "agent-a" by bytes, the opposite of a
+    case-insensitive directory listing (NTFS, APFS), and each claims
+    "wo-sub" with different usage, so only agent-B's copy counts."""
+    slug = "25-walk-order-subagent-names"
+    sid = "names"
+    parent = [
+        turn(
+            "claude-sonnet-4-6",
+            FRESH,
+            msg_id="wo-parent",
+            input_tokens=100,
+            output_tokens=50,
+        )
+    ]
+
+    def copy(input_tokens: int) -> list[dict]:
+        return [
+            turn(
+                "claude-opus-4-7",
+                FRESH,
+                msg_id="wo-sub",
+                input_tokens=input_tokens,
+                output_tokens=1000,
+            )
+        ]
+
+    return slug, {
+        f"{sid}.jsonl": parent,
+        f"{sid}/subagents/agent-a.jsonl": copy(9000),
+        f"{sid}/subagents/agent-B.jsonl": copy(2000),
+    }
+
+
+def line_shape_turn(msg_id: str, input_tokens: int) -> dict:
+    return turn(
+        "claude-opus-4-7",
+        FRESH,
+        msg_id=msg_id,
+        input_tokens=input_tokens,
+        output_tokens=1000,
+    )
+
+
+def fixture_26_trailing_bytes():
+    """SPEC "Line-level" rule 1: a complete turn followed by anything but
+    whitespace is not a JSON line. Each malformed copy is skipped without
+    claiming its id, so the valid copy after it counts."""
+    slug = "26-trailing-bytes"
+    sid = "trailing"
+    return slug, {
+        f"{sid}.jsonl": [
+            json.dumps(line_shape_turn("tb-word", 9000)) + " xyz",
+            line_shape_turn("tb-word", 1000),
+            json.dumps(line_shape_turn("tb-brace", 9000)) + "}",
+            line_shape_turn("tb-brace", 2000),
+            json.dumps(line_shape_turn("tb-space", 3000)) + " \t ",
+        ]
+    }
+
+
+def fixture_27_two_values():
+    """SPEC "Line-level" rule 1: two JSON values on one line are skipped,
+    and neither claims its id."""
+    slug = "27-two-values"
+    sid = "twovalues"
+    return slug, {
+        f"{sid}.jsonl": [
+            json.dumps(line_shape_turn("tv-1", 9000)) + '{"x":1}',
+            line_shape_turn("tv-1", 1000),
+            json.dumps(line_shape_turn("tv-2", 9000))
+            + json.dumps(line_shape_turn("tv-3", 9000)),
+            line_shape_turn("tv-2", 2000),
+            line_shape_turn("tv-3", 3000),
+        ]
+    }
+
+
+def fixture_28_truncated_final_line():
+    """SPEC "Line-level" rule 1: a final line cut off before its closing
+    brace (no trailing newline) is skipped even though every field it needs
+    precedes the cut, and it does not claim its id: the subagent's copy,
+    walked after the parent, counts."""
+    slug = "28-truncated-final-line"
+    sid = "truncated"
+    cut = json.dumps(line_shape_turn("tr-cut", 9000))
+    assert cut.endswith("}}")
+    return slug, {
+        f"{sid}.jsonl": [line_shape_turn("tr-good", 500), Unterminated(cut[:-1])],
+        f"{sid}/subagents/agent-x.jsonl": [line_shape_turn("tr-cut", 1000)],
+    }
+
+
+INVALID_UTF8_MARKER = "INVALID-UTF8-MARKER"
+
+
+def invalid_utf8_line(entry: dict) -> bytes:
+    """`entry` with a top-level string field holding a lone 0xE9 byte (Latin-1
+    e-acute), which is not valid UTF-8."""
+    text = json.dumps({"cwd": INVALID_UTF8_MARKER, **entry})
+    return text.encode("utf-8").replace(INVALID_UTF8_MARKER.encode(), b"caf\xe9")
+
+
+def fixture_29_invalid_utf8_string():
+    """SPEC "Line-level" rule 1: a complete turn whose string holds an
+    invalid UTF-8 byte is skipped, and the valid copy after it counts."""
+    slug = "29-invalid-utf8-string"
+    sid = "badbytes"
+    return slug, {
+        f"{sid}.jsonl": [
+            invalid_utf8_line(line_shape_turn("iu-1", 9000)),
+            line_shape_turn("iu-1", 1000),
+        ]
+    }
+
+
+def fixture_30_case_sensitive_keys():
+    """SPEC "Line-level": keys match case-sensitively. Case variants of
+    message, usage, a token field, timestamp and type are unknown keys, so
+    those lines count $0, and a message holding both "model" and "Model"
+    prices by "model" (Opus 5.5, not the default row)."""
+    slug = "30-case-sensitive-keys"
+    sid = "casekeys"
+    usage = {"input_tokens": 1000000, "output_tokens": 1000}
+    message = {"role": "assistant", "model": "claude-opus-4-7", "usage": usage}
+    timestamp = iso(FRESH)
+    return slug, {
+        f"{sid}.jsonl": [
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "Message": {**message, "id": "ck-message"},
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "assistant",
+                    "id": "ck-usage",
+                    "model": "claude-opus-4-7",
+                    "Usage": usage,
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    **message,
+                    "id": "ck-input",
+                    "usage": {"INPUT_TOKENS": 1000000},
+                },
+            },
+            {
+                "type": "assistant",
+                "TIMESTAMP": timestamp,
+                "message": {**message, "id": "ck-timestamp"},
+            },
+            {
+                "Type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "created_at": timestamp,
+                "model": "carbon",
+                "input_tokens": 1000000,
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "assistant",
+                    "id": "ck-model",
+                    "model": "claude-opus-5-5",
+                    "Model": "x",
+                    "usage": usage,
+                },
+            },
+        ]
+    }
+
+
 FIXTURES = [
     fixture_01_single_parent,
     fixture_02_parent_acompact,
@@ -1239,25 +1459,51 @@ FIXTURES = [
     fixture_21_antigravity,
     fixture_22_long_model_ids,
     fixture_23_serde_private_keys,
+    fixture_24_walk_order_parent_first,
+    fixture_25_walk_order_subagent_names,
+    fixture_26_trailing_bytes,
+    fixture_27_two_values,
+    fixture_28_truncated_final_line,
+    fixture_29_invalid_utf8_string,
+    fixture_30_case_sensitive_keys,
 ]
+
+
+def walk_order_key(relative: str) -> tuple[int, bytes]:
+    """SPEC "Dedup scope": parent transcripts first, then subagents in
+    ascending byte order of their logical file name (without `.zst`).
+    sorted() is stable, so parents keep their listed order."""
+    if "/subagents/" not in relative:
+        return 0, b""
+    name = relative.rsplit("/", 1)[-1]
+    return 1, name.removesuffix(".zst").encode("utf-8")
+
+
+def reject_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def json_line(text: str):
+    """SPEC "Line-level" rule 1: exactly one JSON value with only JSON
+    whitespace around it. json.loads already rejects trailing data and
+    allows only space, tab, CR and LF around the value; NaN and Infinity
+    are Python extensions, rejected here."""
+    return json.loads(text, parse_constant=reject_constant)
 
 
 def walk_group(files: dict[str, list]) -> tuple[float, float]:
     """Reference walk: matches the spec exactly."""
     trailing = window = 0.0
     seen_ids: set[str] = set()
-    for entries in files.values():
-        for entry in entries:
+    for relative in sorted(files, key=walk_order_key):
+        for entry in files[relative]:
             if isinstance(entry, bytes):
                 continue  # invalid-UTF-8 rung: skipped by every impl
             if isinstance(entry, str):
-                stripped = entry.strip()
-                if not stripped:
-                    continue  # blank / whitespace-only line
                 try:
-                    entry = json.loads(stripped)
-                except Exception:
-                    continue  # malformed JSON
+                    entry = json_line(entry)
+                except ValueError:
+                    continue  # not exactly one JSON value (SPEC rule 1)
             if not isinstance(entry, dict):
                 continue  # non-object root (e.g., JSON array)
             if entry.get("type") == "PLANNER_RESPONSE":
