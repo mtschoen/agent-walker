@@ -94,12 +94,28 @@ func TestParseISO8601Variants(t *testing.T) {
 		{"2025-01-01T00:00:00Z", true},
 		{"2025-01-01T00:00:00.123Z", true},
 		{"2025-01-01T00:00:00+05:30", true},
+		{"2025-01-01T00:00:00junk", false},
 	}
 	for _, c := range cases {
 		_, ok := parseISO8601(c.in)
 		if ok != c.want {
 			t.Errorf("parseISO8601(%q) ok=%v; want %v", c.in, ok, c.want)
 		}
+	}
+}
+
+// TestParseISO8601Zoneless: no zone suffix reads as UTC, with or without a
+// fraction, matching the Z form exactly.
+func TestParseISO8601Zoneless(t *testing.T) {
+	for _, zoneless := range []string{"2026-05-28T21:56:40", "2026-05-28T21:56:40.25"} {
+		got, ok := parseISO8601(zoneless)
+		want, _ := parseISO8601(zoneless + "Z")
+		if !ok || got != want {
+			t.Errorf("parseISO8601(%q) = (%v, %v); want (%v, true)", zoneless, got, ok, want)
+		}
+	}
+	if got, _ := parseISO8601("1970-01-01T00:00:01.25"); got != 1.25 {
+		t.Errorf("parseISO8601(epoch + 1.25) = %v; want 1.25", got)
 	}
 }
 

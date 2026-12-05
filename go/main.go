@@ -222,8 +222,14 @@ func defaultProjectsRoot() string {
 	return filepath.Join(".claude", "projects")
 }
 
-// parseISO8601 parses an ISO 8601 timestamp (with optional Z suffix) to a
-// Unix epoch float64. Returns (0, false) on failure.
+// zonelessLayout parses a timestamp with no zone suffix as UTC; time.Parse
+// accepts a fractional second after the seconds field even though the layout
+// has none.
+const zonelessLayout = "2006-01-02T15:04:05"
+
+// parseISO8601 parses an ISO 8601 timestamp (with an optional Z suffix or
+// offset; none means UTC) to a Unix epoch float64. Returns (0, false) on
+// failure.
 func parseISO8601(timestamp string) (float64, bool) {
 	if timestamp == "" {
 		return 0, false
@@ -234,10 +240,10 @@ func parseISO8601(timestamp string) (float64, bool) {
 		normalized += "+00:00"
 	}
 
-	// Try RFC3339Nano first (most common), then RFC3339.
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, normalized); err == nil {
-			return float64(t.UnixNano()) / 1e9, true
+	// Try RFC3339Nano first (most common), then RFC3339, then no zone.
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, zonelessLayout} {
+		if parsed, err := time.Parse(layout, normalized); err == nil {
+			return float64(parsed.UnixNano()) / 1e9, true
 		}
 	}
 	return 0, false
