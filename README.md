@@ -47,6 +47,13 @@ roots in that config, so the same subscription used from multiple machines can
 be aggregated by the host that has filesystem access to all of them. See
 "Multi-host setup" below and the `## Roots` section in [`SPEC.md`](SPEC.md).
 
+Antigravity writes its transcripts to
+`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`, and
+no default root reaches them. To count Antigravity turns, add the brain
+directory as an extra projects root, either per call with
+`--extra-projects-root ~/.gemini/antigravity/brain` or as a
+`walker-roots.json` entry; without it `pace-hourly --pool gemini` reports zeros.
+
 Native search accepts `--transcript-format claude-code|codex|qwen-code` to select a provider
 before discovery, counts, and limits. Codex search supports current
 `response_item` messages and legacy `event_msg` conversation records; system and

@@ -9,8 +9,9 @@ still honored as an env var fallback) so existing callers (progress-beacon
 hooks, statusline binary lookups) keep working unchanged.
 
 A native walker over Claude Code transcript JSONLs, with Codex rollout support
-for historical search. Used by the agent-statusline status line to answer
-three questions fast:
+for historical search. The agent-statusline status line calls the first two
+modes below; the third is a subcommand built for its weekly pace needle, and
+switching the status line over to it is separate work:
 
 1. **Cost mode** (the bare-flag invocation, default): `walker --period N
    --win-start T [--projects-root P] [--now T]` → trailing + window USD.
@@ -20,9 +21,10 @@ three questions fast:
    in assistant message text) and compute calibration `bias_factor`.
 
 3. **Pace mode** (`pace-hourly`): `walker pace-hourly --win-start T [--now T]
-   [--pool gemini|3p]` emits hourly USD buckets since the window start (the
-   weekly pace needle). It prices Claude turns and Antigravity
-   (`PLANNER_RESPONSE`) turns with the shared price model.
+   [--pool gemini|3p]` emits hourly USD buckets since the window start. It
+   prices Claude turns and Antigravity (`PLANNER_RESPONSE`) turns with the
+   shared price model. Antigravity turns are counted only when the caller
+   adds `~/.gemini/antigravity/brain` as an extra projects root.
 
 Two auxiliary subcommands round out the native tool (not used by the status
 line): `events` (one NDJSON line per assistant turn, feeds the `/spend`

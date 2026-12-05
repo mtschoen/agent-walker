@@ -19,8 +19,9 @@ walker --period <seconds> --win-start <unix-epoch> [--projects-root <path>]
 | `--now`          | no       | f64     | current wall clock      |
 
 `--win-start` and `--now` accept Unix epochs with optional fractional
-seconds. `--now` exists so conformance tests can pin "now" to a fixed
-moment; production callers omit it.
+seconds. A value that underflows to zero, such as `1e-400`, is accepted as
+`0` in every mode. `--now` exists so conformance tests can pin "now" to a
+fixed moment; production callers omit it.
 
 ### Output
 
@@ -105,7 +106,7 @@ COST OPTIONS (default mode):
     --now <unix>                  Pin "now" (default: wall clock; for tests).
 
 PACE-HOURLY OPTIONS:
-    --win-start <unix>            Required. First hour of the window.
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
     --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
     (plus the root flags and --now above; no --period)
 
@@ -217,8 +218,9 @@ The combined list is:
   silently with a stderr diagnostic. (This is the SMB-mount-unreachable
   case — walker must keep going.)
 - Order: primary first, CLI extras in order, config extras in order.
-  Order is informational; results are aggregated and must not depend on
-  it within float epsilon.
+  Root order decides only which file discovery keeps when two roots offer
+  the same session key (`## Discovery`). It never changes the walk order
+  inside a group, which follows file names alone (`## Dedup scope`).
 
 Per-group dedup (`seen_ids` on `message.id`) is unchanged. Per-file
 mtime filter is unchanged. All applied uniformly across roots.
@@ -262,6 +264,11 @@ its live `.jsonl` and no archive is inflated only to be discarded by the
 existing `message.id` dedup. Two archive roots offering the same session
 resolve the same way: first root wins.
 
+Keys are claimed per file, so one group can hold files kept from different
+roots, for example a live parent and an archived subagent. Those files are
+still walked in the in-group order of `## Dedup scope`: parent first, then
+subagents by file name, whatever root each came from.
+
 The mtime prune below runs BEFORE the session-key claim: a file the prune
 skips does not claim its key.
 
@@ -292,13 +299,24 @@ file must never fail a statusline tick.
 
 Within each surviving file, accept a line iff:
 
-1. It parses as JSON (skip silently otherwise).
+1. The line is exactly one complete JSON value, followed by nothing but
+   JSON whitespace (space, tab, CR, LF), and is valid UTF-8 throughout,
+   including inside strings. Anything else is skipped silently: a truncated
+   line (such as a final line cut off before its closing brace), trailing
+   bytes after the value (`{...} xyz`, `{...}}`), two values on one line
+   (`{...}{...}`), and a line with an invalid UTF-8 byte. A skipped line
+   claims no message id.
 2. `entry.message.role == "assistant"` (skip otherwise).
 3. If `entry.message.id` is set and already seen **in this group's
    dedup set**, skip.
 4. `entry.timestamp` parses as ISO 8601 (with optional `Z` suffix,
    interpreted as UTC). Skip otherwise.
 5. `entry.timestamp >= min(period_cutoff, win_start)`.
+
+Keys match exactly and case-sensitively at every depth. `Message`, `Usage`,
+`INPUT_TOKENS`, `TIMESTAMP` and `Type` are unknown keys and are ignored like
+any other, so an object holding both `"model"` and `"Model"` prices by
+`model` alone.
 
 **Antigravity lines.** A JSON line whose `type` is `"PLANNER_RESPONSE"` is
 treated as an assistant turn, in place of rule 2, with these fields:
@@ -320,8 +338,17 @@ possibly empty). Floats (`7.0`, `7e0`), booleans, null, arrays, objects and
 integers outside the 64-bit range give no id, so the turn skips dedup.
 
 Lenient per-field parsing applies as for Claude lines. The remaining rules
-(dedup, timestamp, window) apply unchanged. This shape applies to `cost`,
-`events` and `pace-hourly`; `search` ignores Antigravity transcripts.
+(dedup, timestamp, window) apply unchanged. A planner line with no `model`
+and, in `pace-hourly`, nothing to carry forward prices at the default row
+(row 16) and maps to no `--pool`. This shape applies to `cost`, `events` and
+`pace-hourly`; `search` ignores Antigravity transcripts.
+
+**Where Antigravity transcripts live.** Antigravity writes each conversation
+to `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
+No default root reaches that directory: a caller that wants Antigravity turns
+adds `~/.gemini/antigravity/brain` as an extra projects root, with
+`--extra-projects-root` or a `walker-roots.json` entry. Without it,
+`pace-hourly --pool gemini` reports all zeros.
 
 ## Pricing
 
@@ -450,8 +477,16 @@ Per **session group**. The dedup `seen_ids` set is local to one
 is NOT performed — the only collision pattern observed in real corpora
 is parent ↔ its-own-acompact-subagent, which session-grouping handles.
 
-Within a group, files are walked in any order; a single shared
-`seen_ids` set is consulted before counting.
+Within a group, the parent transcript `<session_id>.jsonl` is walked
+first, then the `subagents/agent-*.jsonl` files in ascending byte order of
+file name. An archive file orders by its logical name, the name without
+`.zst`. The order depends on these names alone, never on which root a file
+came from, on root order, or on directory enumeration order. A single
+shared `seen_ids` set is consulted before counting, so when copies of one
+message id differ in usage or timestamp, the copy walked first that claims
+the id decides the result. Real transcripts do hold such copies, and copies
+with different timestamps can land in different buckets, so this order is
+part of the contract.
 
 ## Concurrency
 
@@ -664,8 +699,9 @@ produces the same output as the other modes produce for an empty root (zeros,
 exit 0). Number formatting of `hourly` values is free; conformance compares
 each bucket to within 0.01.
 
-**Walk.** Discovery, grouping by `(slug, session_id)` with subagents, and
-per-group dedup are as in `cost`, including the Antigravity layout.
+**Walk.** Discovery, grouping by `(slug, session_id)` with subagents, the
+in-group walk order and per-group dedup are as in `cost`, including the
+Antigravity layout.
 
 - File-level prune: skip files with `mtime < win_start`.
 - Line-level: the accept rules above with cutoff `ts >= win_start`.
@@ -694,6 +730,10 @@ per-group dedup are as in `cost`, including the Antigravity layout.
 
   Anything else maps to no pool and never counts under `--pool`. Without
   `--pool`, every accepted turn counts, Antigravity or not.
+- **Bucket and pool checks come last.** A turn whose bucket index falls
+  outside `[0, buckets)`, or that `--pool` filters out, still claims its
+  message id and still feeds the model carry-forward; those two checks
+  decide only whether its cost is added to a bucket.
 
 ### `search <pattern> [flags]`
 
@@ -949,8 +989,9 @@ invokes each binary against the corpus and asserts agreement to
 Pace-hourly fixtures live under `shared/corpus/pace_hourly/<scenario>/` with a
 sibling `expected.json`; the harness compares each `hourly` bucket to within
 0.01 and ignores `elapsed_ms`, `files_walked` and `groups`. Scenarios cover the
-bucket boundaries, dedup, the id-marking order, model carry-forward,
-Antigravity directories, the `--pool` filter, multi-root and empty roots.
+bucket boundaries, the bucket limit, dedup, the in-group walk order, the
+id-marking order, line shapes, model carry-forward, Antigravity directories
+and step ids, the `--pool` filter, multi-root and empty roots.
 Price fixtures cover every row of the Pricing table.
 
 Archive fixtures live under `shared/corpus/cost_archive/<scenario>/` and
