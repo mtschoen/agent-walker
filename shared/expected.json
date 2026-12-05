@@ -8,7 +8,7 @@
   "_aggregate": {
     "trailing_usd": 155.902205,
     "window_usd": 155.867205,
-    "files_walked_min": 33,
+    "files_walked_min": 34,
     "groups": 28
   },
   "fixtures": {
@@ -205,7 +205,8 @@
       "window_usd": 0.0575,
       "files": [
         "truncated.jsonl",
-        "truncated/subagents/agent-x.jsonl"
+        "truncated/subagents/agent-x.jsonl",
+        "truncated/subagents/agent-y.jsonl"
       ]
     },
     "29-invalid-utf8-string": {

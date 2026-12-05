@@ -1335,18 +1335,26 @@ def fixture_27_two_values():
     }
 
 
+def truncated(msg_id: str) -> Unterminated:
+    """A turn cut off before the root's closing brace. "message" is the last
+    key, so every field the turn needs precedes the cut."""
+    text = json.dumps(line_shape_turn(msg_id, 9000))
+    assert text.endswith("}}}")
+    return Unterminated(text[:-1])
+
+
 def fixture_28_truncated_final_line():
     """SPEC "Line-level" rule 1: a final line cut off before its closing
     brace (no trailing newline) is skipped even though every field it needs
-    precedes the cut, and it does not claim its id: the subagent's copy,
-    walked after the parent, counts."""
+    precedes the cut. The parent's cut line has an id of its own, so it
+    fails on acceptance alone; agent-x's cut copy of "tr-cut" must not claim
+    the id, so agent-y's valid copy (walked after it) counts."""
     slug = "28-truncated-final-line"
     sid = "truncated"
-    cut = json.dumps(line_shape_turn("tr-cut", 9000))
-    assert cut.endswith("}}")
     return slug, {
-        f"{sid}.jsonl": [line_shape_turn("tr-good", 500), Unterminated(cut[:-1])],
-        f"{sid}/subagents/agent-x.jsonl": [line_shape_turn("tr-cut", 1000)],
+        f"{sid}.jsonl": [line_shape_turn("tr-good", 500), truncated("tr-alone")],
+        f"{sid}/subagents/agent-x.jsonl": [truncated("tr-cut")],
+        f"{sid}/subagents/agent-y.jsonl": [line_shape_turn("tr-cut", 1000)],
     }
 
 
