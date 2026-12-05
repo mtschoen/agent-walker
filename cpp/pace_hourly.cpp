@@ -193,11 +193,12 @@ struct WalkSettings {
 // cost to add, or nullopt when the line is dropped or filtered out. Updates
 // the group's seen ids and the file's carried model.
 static std::optional<std::pair<size_t, double>>
-accept_line(simdjson::ondemand::document &doc, const WalkSettings &settings,
+accept_line(simdjson::ondemand::document &document,
+            const WalkSettings &settings,
             std::unordered_set<std::string> &seen_ids,
             std::string &carried_model, std::string &id_storage) {
   TurnFields turn;
-  if (!read_turn(doc, turn, id_storage) || !turn.is_assistant)
+  if (!read_turn(document, turn, id_storage) || !turn.is_assistant)
     return std::nullopt;
   if (!turn.message_id.empty() &&
       seen_ids.find(std::string(turn.message_id)) != seen_ids.end())
@@ -239,25 +240,26 @@ static SparseBuckets walk_group(const std::vector<fs::path> &paths,
     std::string carried_model;
 
     std::string_view buffer(data);
-    size_t pos = 0;
-    while (pos < buffer.size()) {
-      size_t newline = buffer.find('\n', pos);
+    size_t position = 0;
+    while (position < buffer.size()) {
+      size_t newline = buffer.find('\n', position);
       size_t end = (newline == std::string_view::npos) ? buffer.size() : newline;
       size_t line_end = end;
-      if (line_end > pos && buffer[line_end - 1] == '\r')
+      if (line_end > position && buffer[line_end - 1] == '\r')
         --line_end;
-      std::string_view line = buffer.substr(pos, line_end - pos);
-      pos = (newline == std::string_view::npos) ? buffer.size() : newline + 1;
+      std::string_view line = buffer.substr(position, line_end - position);
+      position =
+          (newline == std::string_view::npos) ? buffer.size() : newline + 1;
 
-      size_t line_off = static_cast<size_t>(line.data() - buffer.data());
+      size_t line_offset = static_cast<size_t>(line.data() - buffer.data());
       simdjson::padded_string_view view(
           line.data(), line.size(),
-          buffer.size() - line_off + simdjson::SIMDJSON_PADDING);
-      simdjson::ondemand::document doc;
-      if (parser.iterate(view).get(doc) != simdjson::SUCCESS)
+          buffer.size() - line_offset + simdjson::SIMDJSON_PADDING);
+      simdjson::ondemand::document document;
+      if (parser.iterate(view).get(document) != simdjson::SUCCESS)
         continue;
       auto accepted =
-          accept_line(doc, settings, seen_ids, carried_model, id_storage);
+          accept_line(document, settings, seen_ids, carried_model, id_storage);
       if (accepted)
         by_bucket[accepted->first] += accepted->second;
     }
