@@ -220,7 +220,7 @@ pub fn widePath(alloc: Allocator, path: []const u8) ![:0]u16 {
     const verbatim = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
     const device = std.unicode.utf8ToUtf16LeStringLiteral("\\\\.\\");
     if (std.mem.startsWith(u16, resolved, verbatim) or std.mem.startsWith(u16, resolved, device)) {
-        return alloc.dupeZ(u16, resolved);
+        return alloc.dupeSentinel(u16, resolved, 0);
     }
     const unc = std.unicode.utf8ToUtf16LeStringLiteral("\\\\");
     if (std.mem.startsWith(u16, resolved, unc)) {
