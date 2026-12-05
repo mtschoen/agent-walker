@@ -21,6 +21,7 @@ mod pricing;
 mod search;
 mod transcript;
 mod turn;
+mod usage;
 mod walker_roots;
 
 const SUBCOMMANDS: [&str; 6] = [

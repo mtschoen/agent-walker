@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
+pub use crate::usage::Usage;
 use regex::Regex;
-use serde::{Deserialize, Deserializer};
 
 const WEB_SEARCH_COST_USD: f64 = 0.01;
 const CACHE_READ_MULTIPLIER: f64 = 0.10;
@@ -25,72 +25,6 @@ pub struct PriceRow {
     pub input_rate: f64,
     pub output_rate: f64,
     pub cache_read_multiplier: f64,
-}
-
-#[derive(Deserialize, Default)]
-pub struct Usage {
-    #[serde(default, deserialize_with = "lenient_count")]
-    pub input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_count")]
-    pub output_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_count")]
-    pub cache_read_input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_count")]
-    pub cache_creation_input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_object")]
-    cache_creation: CacheCreation,
-    #[serde(default, deserialize_with = "lenient_object")]
-    server_tool_use: ServerToolUse,
-}
-
-#[derive(Deserialize, Default)]
-struct CacheCreation {
-    #[serde(default, deserialize_with = "lenient_count")]
-    ephemeral_5m_input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_count")]
-    ephemeral_1h_input_tokens: u64,
-}
-
-#[derive(Deserialize, Default)]
-struct ServerToolUse {
-    #[serde(default, deserialize_with = "lenient_count")]
-    web_search_requests: u64,
-}
-
-pub(crate) fn lenient_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    if value.is_object() {
-        Ok(T::deserialize(value).unwrap_or_default())
-    } else {
-        Ok(T::default())
-    }
-}
-
-/// Usage from an already-parsed `usage` member; non-objects count as zero.
-pub(crate) fn lenient_usage(value: serde_json::Value) -> Usage {
-    if value.is_object() {
-        Usage::deserialize(value).unwrap_or_default()
-    } else {
-        Usage::default()
-    }
-}
-
-/// A JSON number in [0, 2^64) is truncated; other values count as zero.
-pub(crate) fn lenient_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(coerce_count)
-}
-
-pub(crate) fn coerce_count(value: serde_json::Value) -> u64 {
-    value.as_u64().unwrap_or_else(|| {
-        value
-            .as_f64()
-            .filter(|number| (0.0..18_446_744_073_709_551_616.0).contains(number))
-            .map_or(0, |number| number as u64)
-    })
 }
 
 fn prompt_tokens(usage: &Usage) -> u64 {

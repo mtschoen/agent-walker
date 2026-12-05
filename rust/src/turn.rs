@@ -4,7 +4,7 @@ use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::pricing::{coerce_count, lenient_usage, Usage};
+use crate::usage::{Count, Usage};
 
 #[derive(Default)]
 pub(crate) struct Turn {
@@ -70,7 +70,7 @@ impl<'de> Visitor<'de> for MessageVisitor {
                 0 => message.role = string_value(fields.next_value()?),
                 1 => message.id = string_value(fields.next_value()?),
                 2 => message.model = string_value(fields.next_value()?),
-                _ => message.usage = lenient_usage(fields.next_value()?),
+                _ => message.usage = fields.next_value::<Usage>()?,
             }
         }
         Ok(MaybeMessage(valid.then_some(message)))
@@ -86,8 +86,8 @@ impl<'de> Visitor<'de> for MessageVisitor {
                 message.id = string_value(id);
                 if let Some(model) = items.next_element::<Value>()? {
                     message.model = string_value(model);
-                    if let Some(usage) = items.next_element::<Value>()? {
-                        message.usage = lenient_usage(usage);
+                    if let Some(usage) = items.next_element::<Usage>()? {
+                        message.usage = usage;
                         if items.next_element::<IgnoredAny>()?.is_some() {
                             while items.next_element::<IgnoredAny>()?.is_some() {}
                             return Ok(MaybeMessage(None));
@@ -103,15 +103,13 @@ impl<'de> Visitor<'de> for MessageVisitor {
         Ok(MaybeMessage(None))
     }
 
+    // Integers that fit 64 bits arrive here; every other number arrives as a
+    // map under `arbitrary_precision`, has no role, and so is not a turn.
     fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
         Ok(MaybeMessage(None))
     }
 
     fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(MaybeMessage(None))
-    }
-
-    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
         Ok(MaybeMessage(None))
     }
 
@@ -195,17 +193,15 @@ impl<'de> Visitor<'de> for TurnVisitor {
                 Field::CreatedAt => planner.timestamp = string_value(fields.next_value()?),
                 Field::StepIndex => planner.message_id = step_id(fields.next_value()?),
                 Field::Model => planner.model = string_value(fields.next_value()?),
-                Field::InputTokens => {
-                    planner.usage.input_tokens = coerce_count(fields.next_value()?)
-                }
+                Field::InputTokens => planner.usage.input_tokens = fields.next_value::<Count>()?.0,
                 Field::OutputTokens => {
-                    planner.usage.output_tokens = coerce_count(fields.next_value()?)
+                    planner.usage.output_tokens = fields.next_value::<Count>()?.0
                 }
                 Field::CacheReadTokens => {
-                    planner.usage.cache_read_input_tokens = coerce_count(fields.next_value()?)
+                    planner.usage.cache_read_input_tokens = fields.next_value::<Count>()?.0
                 }
                 Field::CacheCreationTokens => {
-                    planner.usage.cache_creation_input_tokens = coerce_count(fields.next_value()?)
+                    planner.usage.cache_creation_input_tokens = fields.next_value::<Count>()?.0
                 }
                 Field::Other => {
                     fields.next_value::<IgnoredAny>()?;
@@ -242,6 +238,7 @@ pub(crate) fn read_turn(line: &str) -> Option<Turn> {
 mod tests {
     use super::*;
     use crate::pricing::cost_for;
+    use serde::de::Unexpected;
 
     #[test]
     fn planner_response_overrides_message_and_maps_lenient_usage() {
@@ -321,6 +318,34 @@ mod tests {
         let three = wrap(r#"["assistant","m","x"]"#);
         assert_eq!(three.model.as_deref(), Some("x"));
         assert_eq!(three.usage.input_tokens, 0);
+    }
+
+    #[test]
+    fn out_of_range_numbers_anywhere_leave_the_line_usable() {
+        let turn = read_turn(
+            r#"{"timestamp":"t","extra":[1e400,{"a":-1e400}],"message":{"role":"assistant",
+                "id":1e400,"model":"x","content":1e400,"usage":{"input_tokens":5,
+                "cache_creation":1e400,"server_tool_use":1e400,"other":1e400}}}"#,
+        )
+        .unwrap();
+        assert!(turn.message_id.is_none());
+        assert_eq!(turn.usage.input_tokens, 5);
+        let usage_number =
+            read_turn(r#"{"timestamp":"t","message":{"role":"assistant","usage":1e400}}"#).unwrap();
+        assert_eq!(usage_number.usage.input_tokens, 0);
+        assert!(read_turn(r#"{"timestamp":"t","message":1e400}"#).is_none());
+        let tuple =
+            read_turn(r#"{"timestamp":"t","message":["assistant",1e400,"x",1e400]}"#).unwrap();
+        assert!(tuple.message_id.is_none());
+    }
+
+    #[test]
+    fn message_visitor_describes_what_it_expects() {
+        let error = <serde_json::Error as serde::de::Error>::invalid_type(
+            Unexpected::Unit,
+            &MessageVisitor,
+        );
+        assert!(error.to_string().contains("a message"));
     }
 
     #[test]
