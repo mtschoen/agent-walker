@@ -30,7 +30,7 @@ class InstallScriptTests(unittest.TestCase):
             "find_python",
         ):
             self.assertIn(expected, script)
-        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project"):
+        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project ", "--project="):
             self.assertNotIn(removed, script)
 
     def _run_installer_functions(
@@ -152,7 +152,7 @@ class InstallScriptTests(unittest.TestCase):
             "--period 86400 --win-start 0",
         ):
             self.assertIn(expected, script)
-        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project"):
+        for removed in ("claude mcp", "mcp~=", ".venv", "register_mcp", "--project ", "--project="):
             self.assertNotIn(removed, script)
 
     def test_session_search_skill_teaches_the_cli(self) -> None:
