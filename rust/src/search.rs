@@ -283,20 +283,35 @@ impl<'de> Deserialize<'de> for PlainObject {
     }
 }
 
+/// The deepest container nesting `serde_json::from_str::<Value>` accepts
+/// (127 levels: its recursion limit of 128 rejects the 128th). RawValue
+/// capture does not enforce that limit, so `parse_plain` counts levels
+/// itself: it accepts and rejects exactly the lines the normal parser does,
+/// and its recursion stays bounded.
+const MAXIMUM_PLAIN_DEPTH: usize = 127;
+
 /// `serde_json::from_str::<Value>` without the private-key readings: object
 /// keys are plain strings, so only scalars reach `Value`'s own parser.
 fn parse_plain(text: &str) -> serde_json::Result<Value> {
-    match text.trim_start().as_bytes().first() {
+    parse_plain_within(text, MAXIMUM_PLAIN_DEPTH)
+}
+
+fn parse_plain_within(text: &str, remaining_depth: usize) -> serde_json::Result<Value> {
+    let opener = text.trim_start().as_bytes().first().copied();
+    if matches!(opener, Some(b'{' | b'[')) && remaining_depth == 0 {
+        return Err(serde::de::Error::custom("recursion limit exceeded"));
+    }
+    match opener {
         Some(b'{') => {
             let mut object = serde_json::Map::new();
             for (key, value) in serde_json::from_str::<PlainObject>(text)?.0 {
-                object.insert(key, parse_plain(value.get())?);
+                object.insert(key, parse_plain_within(value.get(), remaining_depth - 1)?);
             }
             Ok(Value::Object(object))
         }
         Some(b'[') => serde_json::from_str::<Vec<Box<RawValue>>>(text)?
             .iter()
-            .map(|item| parse_plain(item.get()))
+            .map(|item| parse_plain_within(item.get(), remaining_depth - 1))
             .collect::<serde_json::Result<_>>()
             .map(Value::Array),
         _ => serde_json::from_str(text),
@@ -1433,6 +1448,63 @@ mod tests {
         let missing = PathBuf::from("/nonexistent/path/to/file.jsonl");
         let msgs = scan_file(&missing, TranscriptFormat::ClaudeCode, false, false, None);
         assert!(msgs.is_empty());
+    }
+
+    /// A user line whose `x` member nests `depth` containers, the innermost
+    /// holding `inner`, so the whole line nests `depth + 1` levels.
+    fn nested_line(content: &str, depth: usize, inner: &str) -> String {
+        format!(
+            r#"{{"message":{{"role":"user","content":"{content}"}},"x":{}{inner}{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn plain_parse_accepts_exactly_the_depths_value_accepts() {
+        let marker = r#"{"$serde_json::private::Number":"7"}"#;
+        for depth in MAXIMUM_PLAIN_DEPTH - 3..MAXIMUM_PLAIN_DEPTH + 2 {
+            for inner in ["", "1", "{}", r#"{"a":1}"#, marker] {
+                let line = nested_line("c", depth, inner);
+                assert_eq!(
+                    parse_plain(&line).is_ok(),
+                    serde_json::from_str::<Value>(&line).is_ok(),
+                    "depth {depth} inner {inner:?}"
+                );
+            }
+        }
+        // The boundary sits where the test expects it, not past both parsers.
+        assert!(parse_plain(&nested_line("c", MAXIMUM_PLAIN_DEPTH - 1, "")).is_ok());
+        assert!(parse_plain(&nested_line("c", MAXIMUM_PLAIN_DEPTH, "")).is_err());
+    }
+
+    #[test]
+    fn scan_file_skips_lines_nested_past_the_limit_without_crashing() {
+        // Unmarked and marked lines nested past serde_json's limit are
+        // skipped (the unmarked one through the plain retry); the deepest
+        // accepted marked line and an ordinary line are still read.
+        let dir = tempdir_path("scan-deep");
+        let path = dir.join("session.jsonl");
+        let marker = r#"{"$serde_json::private::Number":"x"}"#;
+        let lines = [
+            nested_line("needle unmarked deep", 5_000, ""),
+            nested_line("needle marked deep", MAXIMUM_PLAIN_DEPTH, marker),
+            nested_line("needle marked limit", MAXIMUM_PLAIN_DEPTH - 2, marker),
+            r#"{"message":{"role":"user","content":"needle shallow"}}"#.to_string(),
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let texts: Vec<_> = scan_file(&path, TranscriptFormat::ClaudeCode, false, false, None)
+            .into_iter()
+            .map(|message| (message.line_number, message.text_default))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            texts,
+            [
+                (3, "needle marked limit".to_string()),
+                (4, "needle shallow".to_string())
+            ]
+        );
     }
 
     #[test]
