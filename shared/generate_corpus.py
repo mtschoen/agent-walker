@@ -860,7 +860,10 @@ def fixture_15_sonnet5():
 def fixture_17_sonnet45_noncollision():
     """Regression guard: claude-sonnet-4-5 must NOT match the "sonnet-5"
     branch (no such substring) and prices at the generic sonnet $3/$15.
-    One turn is dated after NOW (FUTURE_TS), so it lands in both buckets
+    claude-sonnet-50 guards the near miss: it contains the "sonnet-5" stem
+    but its tail ("0") is neither "-", "[" nor end of id (and is not
+    "[-.]5"), so the scan rejects the tail and also prices at the generic
+    sonnet $3/$15. One turn is dated after NOW (FUTURE_TS), so it lands in both buckets
     like the FRESH turn: no row consults the timestamp."""
     slug = "17-sonnet45-noncollision"
     sid = "sonnet45"
@@ -878,6 +881,15 @@ def fixture_17_sonnet45_noncollision():
             "claude-sonnet-4-5",
             FRESH,
             msg_id="s45b",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
+        turn(
+            "claude-sonnet-50",
+            FRESH,
+            msg_id="s50a",
             input_tokens=1000,
             output_tokens=500,
             cache_read=10000,

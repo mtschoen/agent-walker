@@ -244,7 +244,7 @@ const gemini_needles = [_][]const u8{ "gemini", "orchestrator", "carbon", "neon"
 
 fn containsAnyFolded(text: []const u8, needles: []const []const u8) bool {
     for (needles) |needle| {
-        if (std.ascii.indexOfIgnoreCase(text, needle) != null) return true;
+        if (std.ascii.findIgnoreCase(text, needle) != null) return true;
     }
     return false;
 }
