@@ -180,3 +180,18 @@ fn pricing_matches_reference_cost_rows() {
         );
     }
 }
+
+#[test]
+fn cached_rows_match_the_uncached_matcher_on_both_sides_of_the_tier() {
+    for model in ["claude-haiku-5-5", "claude-opus-4-1-20250805", "unknown"] {
+        for prompt in [0, HAIKU_TIER_TOKENS, HAIKU_TIER_TOKENS + 1] {
+            for _ in 0..2 {
+                assert_eq!(
+                    cached_price_row(model, prompt),
+                    price_row(model, prompt),
+                    "{model} {prompt}"
+                );
+            }
+        }
+    }
+}

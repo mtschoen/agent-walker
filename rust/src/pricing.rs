@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub use crate::usage::Usage;
@@ -8,6 +10,8 @@ const CACHE_READ_MULTIPLIER: f64 = 0.10;
 const WRITE_MULTIPLIER_5M: f64 = 1.25;
 const WRITE_MULTIPLIER_1H: f64 = 2.0;
 const HAIKU_TIER_TOKENS: u64 = 100_000;
+/// Distinct model strings remembered per thread; later ones are priced uncached.
+const MAXIMUM_CACHED_MODELS: usize = 1024;
 
 static OPUS_FOUR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"opus-4(?:-1)?(?:[-@][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?(?:\[|\n?\z)")
@@ -20,7 +24,7 @@ static GEMINI_PRO: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Gemini Pro pattern")
 });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PriceRow {
     pub input_rate: f64,
     pub output_rate: f64,
@@ -92,8 +96,31 @@ pub fn price_row(model: &str, prompt_tokens: u64) -> PriceRow {
     }
 }
 
+thread_local! {
+    /// Per model string: the row at or below the prompt tier and the row above
+    /// it. `price_row` depends on the prompt only through that one threshold.
+    static RATES: RefCell<HashMap<String, [PriceRow; 2]>> = RefCell::new(HashMap::new());
+}
+
+/// `price_row` memoized per thread, so a model's matchers run once per
+/// thread instead of once per turn.
+fn cached_price_row(model: &str, prompt_tokens: u64) -> PriceRow {
+    let tier = usize::from(prompt_tokens > HAIKU_TIER_TOKENS);
+    RATES.with(|cache| {
+        if let Some(rows) = cache.borrow().get(model) {
+            return rows[tier];
+        }
+        let rows = [price_row(model, 0), price_row(model, u64::MAX)];
+        let mut cache = cache.borrow_mut();
+        if cache.len() < MAXIMUM_CACHED_MODELS {
+            cache.insert(model.to_owned(), rows);
+        }
+        rows[tier]
+    })
+}
+
 pub fn cost_for(usage: &Usage, model: &str) -> f64 {
-    let row = price_row(model, prompt_tokens(usage));
+    let row = cached_price_row(model, prompt_tokens(usage));
     let five_minute = usage.cache_creation.ephemeral_5m_input_tokens;
     let one_hour = usage.cache_creation.ephemeral_1h_input_tokens;
     let weighted_writes = if five_minute != 0 || one_hour != 0 {
