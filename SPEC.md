@@ -711,14 +711,15 @@ Antigravity layout.
   `buckets`; a turn up to the end of the last bucket (for example `now + 1`)
   still counts there. There is no separate `ts > now` check.
 - **Id-marking order.** A message id is added to the group's seen set only
-  after the line passes every other check (parseable timestamp, in window).
-  A truncated or out-of-window copy must not suppress a later valid copy.
+  after the line passes the line checks (parseable timestamp, not before
+  `--win-start`). A truncated copy, or a copy before `--win-start`, must not
+  suppress a later valid copy.
   `cost` and `events` keep the order in Line-level (id check before the
   timestamp), so `pace-hourly` has its own filter order in each language.
 - **Model carry-forward.** Within one file, a turn with an empty or missing
   model is priced with the most recent non-empty model among the turns already
-  accepted from that file. Lines dropped by dedup, timestamp or window never
-  feed the carry. With no such model the model is the empty string, which
+  accepted from that file. Lines dropped by dedup, by an unparseable timestamp
+  or by a timestamp before `--win-start` never feed the carry. With no such model the model is the empty string, which
   prices as the sonnet default. `cost` and `events` keep their per-turn model
   rule.
 - **`--pool`.** With `--pool gemini` or `--pool 3p`, a turn counts only if it
@@ -730,8 +731,8 @@ Antigravity layout.
 
   Anything else maps to no pool and never counts under `--pool`. Without
   `--pool`, every accepted turn counts, Antigravity or not.
-- **Bucket and pool checks come last.** A turn whose bucket index falls
-  outside `[0, buckets)`, or that `--pool` filters out, still claims its
+- **Bucket and pool checks come last.** A turn at or after `--win-start`
+  whose bucket index is past the last bucket, or that `--pool` filters out, still claims its
   message id and still feeds the model carry-forward; those two checks
   decide only whether its cost is added to a bucket.
 
