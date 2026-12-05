@@ -56,6 +56,8 @@ TOLERANCE = 0.01  # $
 BIAS_TOLERANCE = 0.001
 EVENTS_USD_TOLERANCE = 1e-4
 EVENTS_TS_TOLERANCE = 1e-6
+# A printed f64 epoch near 1.8e9 keeps about seven fractional digits.
+PACE_WIN_START_TOLERANCE = 1e-6
 SEARCH_TEST_TIMEOUT = float(os.environ.get("WALKER_TEST_TIMEOUT", "60"))
 
 # Hit fields that vary per run (absolute tempdir paths) — strip before compare.
@@ -1930,19 +1932,44 @@ def _stage_pace_hourly_roots(scenario: Path, expected: dict, staging: Path) -> d
         else:
             destination.mkdir()
     args = expected["args"]
-    win_start = (
-        float(args[args.index("--win-start") + 1]) if "--win-start" in args else 0.0
-    )
+    win_start = _pace_hourly_win_start(args) if "--win-start" in args else 0.0
     aged = win_start - 30 * 86400
     for relative in expected.get("aged_files", []):
         os.utime(roots["{root}"] / relative, (aged, aged))
     return roots
 
 
+def _pace_hourly_win_start(args: list[str]) -> float:
+    """The `--win-start` value as Python parses it (`1e-400` is 0.0)."""
+    return float(args[args.index("--win-start") + 1])
+
+
+def _pace_hourly_stdout_problem(stdout: str, expected: dict) -> str | None:
+    """SPEC "Output": exactly one JSON line, matching the expectation."""
+    lines = stdout.strip().splitlines()
+    if len(lines) != 1:
+        return f"expected one stdout line, got {len(lines)}: {lines[:3]!r}"
+    try:
+        got = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        return f"unparseable stdout: {exc}"
+    if not isinstance(got, dict):
+        return f"stdout is not a JSON object: {lines[0][:120]!r}"
+    return _pace_hourly_mismatch(got, expected)
+
+
 def _pace_hourly_mismatch(got: dict, expected: dict) -> str | None:
     """First difference between a pace-hourly result and the expectation."""
     want = _pace_hourly_expected_buckets(expected)
     hourly = got.get("hourly")
+    win_start = got.get("win_start")
+    want_win_start = _pace_hourly_win_start(expected["args"])
+    if (
+        not isinstance(win_start, (int, float))
+        or isinstance(win_start, bool)
+        or abs(win_start - want_win_start) > PACE_WIN_START_TOLERANCE
+    ):
+        return f"win_start {win_start!r} != {want_win_start}"
     if got.get("buckets") != expected["buckets"]:
         return f"buckets {got.get('buckets')} != {expected['buckets']}"
     if not isinstance(hourly, list) or len(hourly) != len(want):
@@ -1988,12 +2015,7 @@ def check_pace_hourly(lang: str, binary: Path) -> bool:
         ):
             problem = f"exit 2 stderr lacks {expected.get('stderr_contains', '')!r}"
         elif expected["exit"] == 0:
-            try:
-                problem = _pace_hourly_mismatch(
-                    json.loads(result.stdout.strip().splitlines()[-1]), expected
-                )
-            except (IndexError, json.JSONDecodeError) as exc:
-                problem = f"unparseable stdout: {exc}"
+            problem = _pace_hourly_stdout_problem(result.stdout, expected)
         print(f"  [{lang:>4s}] {label:38s} {'FAIL' if problem else ' OK '}")
         if problem:
             print(f"        {problem}")
@@ -2590,6 +2612,37 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             None,
         ),
         (
+            "pace-hourly: --now underflows to 0",
+            [
+                "pace-hourly",
+                "--win-start",
+                "0",
+                "--now",
+                "1e-400",
+                "--no-config",
+                "--projects-root",
+                "no-such-root-for-grammar-check",
+            ],
+            0,
+            None,
+        ),
+        (
+            "cost: --win-start and --now underflow to 0",
+            [
+                "--period",
+                "60",
+                "--win-start",
+                "1e-400",
+                "--now",
+                "1e-400",
+                "--no-config",
+                "--projects-root",
+                "no-such-root-for-grammar-check",
+            ],
+            0,
+            None,
+        ),
+        (
             "pace-hourly: unknown flag",
             ["pace-hourly", "--win-start", "0", "--bogus", "--no-config"],
             2,
@@ -2600,9 +2653,32 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
         ("--version (events)", ["events", "--version"], 0, None),
     ]
 
+    # Exit-0 rows that print a result, and the result they must print. An
+    # empty root gives zero buckets; the window comes from the parsed flags.
+    stdout_expectations = {
+        "pace-hourly: signed fraction exponent --win-start": {
+            "args": ["--win-start", "+.5e1"],
+            "buckets": 1,
+            "hourly": [0.0],
+        },
+        "pace-hourly: --now underflows to 0": {
+            "args": ["--win-start", "0"],
+            "buckets": 1,
+            "hourly": [0.0],
+        },
+    }
     for label, args, expected_exit, must_contain in cases:
         result = run(args)
         ok = result.returncode == expected_exit
+        stdout_problem = None
+        if ok and label in stdout_expectations:
+            stdout_problem = _pace_hourly_stdout_problem(
+                result.stdout, stdout_expectations[label]
+            )
+        elif ok and label.startswith("cost: ") and expected_exit == 0:
+            stdout_problem = _cost_zero_stdout_problem(result.stdout)
+        if stdout_problem:
+            ok = False
         if ok and expected_exit == 2:
             # All exit-2 paths MUST emit a diagnostic to stderr.
             if result.stderr.strip() == "":
@@ -2626,9 +2702,26 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
                 print(f"        stderr: {stderr_preview!r}")
             if stdout_preview:
                 print(f"        stdout: {stdout_preview!r}")
+            if stdout_problem:
+                print(f"        {stdout_problem}")
             all_ok = False
 
     return all_ok
+
+
+def _cost_zero_stdout_problem(stdout: str) -> str | None:
+    """Cost mode over an empty root: one JSON line with both totals at 0."""
+    lines = stdout.strip().splitlines()
+    if len(lines) != 1:
+        return f"expected one stdout line, got {len(lines)}"
+    try:
+        got = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        return f"unparseable stdout: {exc}"
+    if not isinstance(got, dict):
+        return f"stdout is not a JSON object: {lines[0][:120]!r}"
+    ok, _, _ = within_tolerance(got, {"trailing_usd": 0.0, "window_usd": 0.0})
+    return None if ok else f"expected zero totals, got {lines[0][:120]!r}"
 
 
 def check_omit_now_smoke(lang: str, binary: Path) -> bool:
