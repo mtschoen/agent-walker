@@ -195,3 +195,16 @@ fn cached_rows_match_the_uncached_matcher_on_both_sides_of_the_tier() {
         }
     }
 }
+
+#[test]
+fn model_strings_over_the_key_limit_are_priced_but_not_cached() {
+    let at_limit = "x".repeat(MAXIMUM_CACHED_MODEL_BYTES - 4) + "opus";
+    let over_limit = "y".repeat(MAXIMUM_CACHED_MODEL_BYTES - 3) + "opus";
+    for model in [&at_limit, &over_limit] {
+        assert_eq!(cached_price_row(model, 0), price_row(model, 0));
+    }
+    RATES.with(|cache| {
+        assert!(cache.borrow().contains_key(&at_limit));
+        assert!(!cache.borrow().contains_key(&over_limit));
+    });
+}

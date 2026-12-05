@@ -201,6 +201,7 @@ impl<'de> Deserialize<'de> for Usage {
 }
 
 /// A token count: a JSON number in [0, 2^64) truncated toward zero, else 0.
+/// Needs borrowed input (`from_str` / `from_slice`): from a reader every count reads 0.
 pub(crate) struct Count(pub u64);
 
 /// Converts the source text of one JSON value. Strings, literals, arrays and

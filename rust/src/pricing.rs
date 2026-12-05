@@ -12,6 +12,8 @@ const WRITE_MULTIPLIER_1H: f64 = 2.0;
 const HAIKU_TIER_TOKENS: u64 = 100_000;
 /// Distinct model strings remembered per thread; later ones are priced uncached.
 const MAXIMUM_CACHED_MODELS: usize = 1024;
+/// Longer model strings are priced uncached so the cache keys stay small.
+const MAXIMUM_CACHED_MODEL_BYTES: usize = 256;
 
 static OPUS_FOUR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"opus-4(?:-1)?(?:[-@][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?(?:\[|\n?\z)")
@@ -112,7 +114,7 @@ fn cached_price_row(model: &str, prompt_tokens: u64) -> PriceRow {
         }
         let rows = [price_row(model, 0), price_row(model, u64::MAX)];
         let mut cache = cache.borrow_mut();
-        if cache.len() < MAXIMUM_CACHED_MODELS {
+        if cache.len() < MAXIMUM_CACHED_MODELS && model.len() <= MAXIMUM_CACHED_MODEL_BYTES {
             cache.insert(model.to_owned(), rows);
         }
         rows[tier]
