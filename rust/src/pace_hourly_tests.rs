@@ -127,10 +127,17 @@ fn append_bad_lines(path: &std::path::Path) -> io::Result<()> {
         .write_all(b"\r\n\x7bbad json\n\xff\n\n")
 }
 
+// Unique per call, like the other modules' tempdir_path helpers: a stale
+// directory left by a crashed run whose pid is later reused cannot collide.
 fn tempdir(label: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("walker-hourly-{label}-{}", std::process::id()));
-    fs::create_dir(&directory).unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "walker-hourly-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).unwrap();
     directory
 }
 
@@ -262,3 +269,4 @@ fn missing_root_with_default_now_emits_a_zero_bucket() {
     assert_eq!(output.hourly, [0.0]);
     assert_eq!((output.groups, output.files_walked), (0, 0));
 }
+
