@@ -560,7 +560,8 @@ fn discover_files(
             }
         }
         if root.from_archive && skipped_suffixes > 0 {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "walker: {}: skipped {} files with an unrecognized suffix",
                 root.path.display(),
                 skipped_suffixes

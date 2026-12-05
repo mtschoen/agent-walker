@@ -8,7 +8,7 @@
 //   * Undecodable .zst -> None plus one stderr line; the walk continues.
 
 use std::fs::{read_dir, File};
-use std::io::{BufRead, BufReader, Cursor, Read, Result as IoResult};
+use std::io::{BufRead, BufReader, Cursor, Read, Result as IoResult, Write};
 use std::path::{Path, PathBuf};
 
 /// The conventional directory name replica writes archives into, relative to
@@ -76,7 +76,8 @@ pub(crate) fn read_transcript(path: &Path) -> Option<Vec<u8>> {
     match zstd::decode_all(&raw[..]) {
         Ok(plain) => Some(plain),
         Err(_) => {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "walker: unreadable archive file, skipping: {}",
                 path.display()
             );

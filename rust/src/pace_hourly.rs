@@ -222,9 +222,12 @@ fn calculate(args: Args, started: Instant) -> Result<Output, String> {
     })
 }
 
+// Every write ignores its error: println!/eprintln! panic on a closed pipe,
+// and the release profile aborts on panic.
 fn usage_error(error: &str) -> i32 {
-    eprintln!("walker: pace-hourly: {error}");
-    eprintln!("usage: agent-walker pace-hourly --win-start <unix> [--now <unix>] [--pool gemini|3p] [root flags]");
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "walker: pace-hourly: {error}");
+    let _ = writeln!(stderr, "usage: agent-walker pace-hourly --win-start <unix> [--now <unix>] [--pool gemini|3p] [root flags]");
     2
 }
 
@@ -233,7 +236,11 @@ pub fn run(raw: &[String]) -> i32 {
     let args = match parse_args(raw) {
         Ok(Some(args)) => args,
         Ok(None) => {
-            println!("rust/{}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "rust/{}",
+                env!("CARGO_PKG_VERSION")
+            );
             return 0;
         }
         Err(error) => return usage_error(&error),

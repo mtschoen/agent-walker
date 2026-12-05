@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{read_dir, DirEntry};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -162,7 +163,8 @@ pub(crate) fn discover_groups(
             }
         }
         if root.from_archive && skipped_suffixes > 0 {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "walker: {}: skipped {} files with an unrecognized suffix",
                 root.path.display(),
                 skipped_suffixes
