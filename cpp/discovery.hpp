@@ -10,6 +10,7 @@
 #ifndef WALKER_DISCOVERY_HPP
 #define WALKER_DISCOVERY_HPP
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -137,15 +138,48 @@ inline bool entry_mtime_before(const fs::directory_entry &entry,
   return file_mtime_to_unix(mtime) < earliest;
 }
 
+namespace discovery_detail {
+
+// One discovered file and its place in the group's walk order.
+struct OrderedFile {
+  bool is_subagent = false;
+  std::string logical_name; // "agent-<id>.jsonl" for a subagent, else empty
+  fs::path path;
+};
+
+// SPEC walk order inside a group: the parent transcript first, then the
+// subagent transcripts in ascending byte order of their logical file name
+// (an archived agent-<id>.jsonl.zst orders as agent-<id>.jsonl). The walk
+// order decides which copy of a duplicated message id counts, so it must not
+// follow directory enumeration order (NTFS lists the <sid>/ directory before
+// <sid>.jsonl). Stable, so files with equal keys keep discovery order.
+inline std::vector<fs::path> walk_order(std::vector<OrderedFile> &files) {
+  std::stable_sort(files.begin(), files.end(),
+                   [](const OrderedFile &left, const OrderedFile &right) {
+                     if (left.is_subagent != right.is_subagent)
+                       return right.is_subagent;
+                     return left.logical_name < right.logical_name;
+                   });
+  std::vector<fs::path> paths;
+  paths.reserve(files.size());
+  for (OrderedFile &file : files)
+    paths.push_back(std::move(file.path));
+  return paths;
+}
+
+} // namespace discovery_detail
+
 // Group transcripts by group_key(slug, session_id), pruning files whose
-// mtime is before `earliest`. Pass -infinity to disable the prune (skips
-// the mtime fetch entirely - beacons-history must see every transcript).
-// include_antigravity adds the ("antigravity", <directory>) groups; only the
-// modes that count Antigravity turns (cost, events) ask for them.
+// mtime is before `earliest`, each group in SPEC walk order. Pass -infinity
+// to disable the prune (skips the mtime fetch entirely - beacons-history
+// must see every transcript). include_antigravity adds the ("antigravity",
+// <directory>) groups; only the modes that count Antigravity turns (cost,
+// events, pace-hourly) ask for them.
 inline GroupMap discover_groups(const std::vector<ResolvedRoot> &roots,
                                 double earliest,
                                 bool include_antigravity = false) {
-  GroupMap groups;
+  std::unordered_map<std::string, std::vector<discovery_detail::OrderedFile>>
+      ordered_groups;
   std::unordered_set<std::string> claimed;
   const bool prune = earliest > -std::numeric_limits<double>::infinity();
   for_each_transcript(
@@ -162,7 +196,13 @@ inline GroupMap discover_groups(const std::vector<ResolvedRoot> &roots,
         key.append(agent_id);
         if (!claimed.insert(std::move(key)).second)
           return;
-        groups[group_key(slug, session_id)].push_back(entry.path());
+        discovery_detail::OrderedFile file;
+        file.path = entry.path();
+        if (!agent_id.empty()) {
+          file.is_subagent = true;
+          file.logical_name = "agent-" + agent_id + ".jsonl";
+        }
+        ordered_groups[group_key(slug, session_id)].push_back(std::move(file));
       });
   if (include_antigravity) {
     for_each_antigravity_transcript(
@@ -176,9 +216,16 @@ inline GroupMap discover_groups(const std::vector<ResolvedRoot> &roots,
           key.push_back('\0');
           if (!claimed.insert(std::move(key)).second)
             return;
-          groups[group_key("antigravity", brain_id)].push_back(entry.path());
+          discovery_detail::OrderedFile file;
+          file.path = entry.path();
+          ordered_groups[group_key("antigravity", brain_id)].push_back(
+              std::move(file));
         });
   }
+  GroupMap groups;
+  groups.reserve(ordered_groups.size());
+  for (auto &[key, files] : ordered_groups)
+    groups.emplace(key, discovery_detail::walk_order(files));
   return groups;
 }
 

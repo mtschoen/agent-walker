@@ -1125,6 +1125,51 @@ void test_pace_hourly_underflow_and_overflow() {
          "the largest finite double is accepted");
 }
 
+// SPEC walk order: the parent transcript first, then subagents in ascending
+// byte order of their logical file name (.jsonl.zst orders as .jsonl).
+void test_group_walk_order() {
+  fs::path root = make_temp_dir("walk-order");
+  fs::remove_all(root);
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path parent = root / "proj" / "s1.jsonl";
+  fs::path subagents = root / "proj" / "s1" / "subagents";
+  write_file(parent, pace_line("2026-05-10T00:00:10Z", "x", "claude-sonnet-4-6",
+                               1000000));
+  write_file(subagents / "agent-q.jsonl",
+             pace_line("2026-05-10T01:01:40Z", "x", "claude-sonnet-4-6", 2000000));
+  write_file(subagents / "agent-a.jsonl", "{}\n");
+  write_file(subagents / "agent-a-b.jsonl", "{}\n");
+  write_file(subagents / "agent-b.jsonl.zst", "");
+  write_file(subagents / "agent-B.jsonl", "{}\n");
+
+  walker::GroupMap groups = walker::discover_groups({{root, false}}, -1e308);
+  const std::vector<fs::path> expected = {
+      parent, subagents / "agent-B.jsonl", subagents / "agent-a-b.jsonl",
+      subagents / "agent-a.jsonl", subagents / "agent-b.jsonl.zst",
+      subagents / "agent-q.jsonl"};
+  expect(groups.size() == 1 &&
+             groups[walker::group_key("proj", "s1")] == expected,
+         "a group walks its parent first, then subagents by logical name");
+
+  // The repro: the parent copy of id x counts (bucket 0); the subagent copy,
+  // an hour later with twice the tokens, is the duplicate.
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 3;
+  ph::SparseBuckets buckets =
+      ph::walk_group(groups[walker::group_key("proj", "s1")], settings);
+  expect(buckets.size() == 1 && buckets[0].first == 0 &&
+             near(buckets[0].second, 3.0),
+         "pace-hourly: the parent copy of a duplicated id wins");
+  const std::vector<fs::path> &paths = groups[walker::group_key("proj", "s1")];
+  expect(near(walker::walk_group(paths, win_start, win_start).window, 3.0),
+         "cost: the parent copy of a duplicated id wins");
+  auto records = walker::events::walk_group_events(paths, "proj", "s1", win_start);
+  expect(records.size() == 1 && near(records[0].usd, 3.0),
+         "events: the parent copy of a duplicated id wins");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -1147,6 +1192,7 @@ int main() {
   test_incomplete_line_does_not_claim_its_id();
   test_decimal_number_grammar();
   test_pace_hourly_underflow_and_overflow();
+  test_group_walk_order();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();
