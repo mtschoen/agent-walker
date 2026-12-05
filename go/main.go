@@ -40,7 +40,7 @@ COST OPTIONS (default mode):
     --now <unix>                  Pin "now" (default: wall clock; for tests).
 
 PACE-HOURLY OPTIONS:
-    --win-start <unix>            Required. First hour of the window.
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
     --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
     (plus the root flags and --now above; no --period)
 
