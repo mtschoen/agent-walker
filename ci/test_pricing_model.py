@@ -9,7 +9,15 @@ from shared.pricing_model import (
 MILLION = 1_000_000
 
 COST_CASES = (
-    ("claude-fable-5-2", {"input_tokens": 1000, "cache_read_input_tokens": MILLION, "output_tokens": 1000}, 0.248),
+    (
+        "claude-fable-5-2",
+        {
+            "input_tokens": 1000,
+            "cache_read_input_tokens": MILLION,
+            "output_tokens": 1000,
+        },
+        0.248,
+    ),
     ("claude-mythos-5.1", {"cache_read_input_tokens": MILLION}, 0.25),
     ("claude-fable-5", {"cache_read_input_tokens": MILLION}, 1.0),
     ("claude-opus-5-5", {"input_tokens": MILLION}, 4.0),
@@ -25,7 +33,11 @@ COST_CASES = (
     ("claude-sonnet-4-5", {"input_tokens": MILLION}, 3.0),
     ("claude-haiku-5-5", {"input_tokens": 100_000}, 0.01),
     ("claude-haiku-5-5", {"input_tokens": 100_001}, 0.0500005),
-    ("claude-haiku-5-5", {"input_tokens": 1, "cache_read_input_tokens": 100_000}, 0.0050005),
+    (
+        "claude-haiku-5-5",
+        {"input_tokens": 1, "cache_read_input_tokens": 100_000},
+        0.0050005,
+    ),
     ("claude-3-5-haiku-20241022", {"input_tokens": MILLION}, 0.8),
     ("claude-haiku-4-5", {"input_tokens": MILLION}, 1.0),
     ("carbon-1", {"input_tokens": MILLION}, 8.0),
@@ -36,8 +48,16 @@ COST_CASES = (
     ("argon-2", {"input_tokens": MILLION}, 2.0),
     ("gemini-3-flash", {"input_tokens": MILLION}, 0.5),
     ("mystery-model", {"input_tokens": MILLION}, 3.0),
-    ("claude-sonnet-4-6", {"cache_creation": {"ephemeral_1h_input_tokens": MILLION}}, 6.0),
-    ("claude-sonnet-4-6", {"cache_creation": {"ephemeral_5m_input_tokens": MILLION}}, 3.75),
+    (
+        "claude-sonnet-4-6",
+        {"cache_creation": {"ephemeral_1h_input_tokens": MILLION}},
+        6.0,
+    ),
+    (
+        "claude-sonnet-4-6",
+        {"cache_creation": {"ephemeral_5m_input_tokens": MILLION}},
+        3.75,
+    ),
     ("claude-sonnet-4-6", {"cache_creation_input_tokens": MILLION}, 3.75),
     (
         "claude-sonnet-4-6",
@@ -58,11 +78,32 @@ class CostForTests(unittest.TestCase):
                 self.assertAlmostEqual(cost_for(usage, model_id), expected, places=9)
 
     def test_lenient_token_coercion(self) -> None:
-        usage = {"input_tokens": "5", "output_tokens": True, "cache_read_input_tokens": -1}
+        usage = {
+            "input_tokens": "5",
+            "output_tokens": True,
+            "cache_read_input_tokens": -1,
+        }
         self.assertEqual(cost_for(usage, "claude-sonnet-4-6"), 0.0)
         self.assertAlmostEqual(
             cost_for({"input_tokens": 1_000_000.9}, "claude-sonnet-4-6"), 3.0, places=9
         )
+
+    def test_model_ids_match_as_ascii(self) -> None:
+        # SPEC "Pricing": ids are lowercased and scanned as ASCII. A trailing
+        # newline is not an end of string, non-ASCII digits are not digits,
+        # and a non-ASCII letter does not fold into an ASCII one.
+        cases = (
+            ("claude-opus-4\n", 5.0),
+            ("claude-sonnet-5\n", 3.0),
+            ("claude-opus-4-٢٠٢٥٠٥١٤", 5.0),
+            ("claude-haiKu-4-5", 3.0),
+            ("CLAUDE-OPUS-4", 15.0),
+        )
+        for model_id, expected in cases:
+            with self.subTest(model=model_id):
+                self.assertAlmostEqual(
+                    cost_for({"input_tokens": MILLION}, model_id), expected, places=9
+                )
 
 
 class PoolTests(unittest.TestCase):
@@ -103,6 +144,31 @@ class NormalizeAntigravityTests(unittest.TestCase):
     def test_missing_step_index_has_no_id(self) -> None:
         entry = {key: value for key, value in self.ENTRY.items() if key != "step_index"}
         self.assertIsNone(normalize_antigravity(entry)["message"]["id"])
+
+    def test_step_index_renders_per_spec(self) -> None:
+        # SPEC "Antigravity lines": 64-bit integers and strings give an id;
+        # floats, booleans, null, containers and wider integers give none.
+        cases = (
+            (18446744073709551615, "agy-step:18446744073709551615"),
+            (-9223372036854775808, "agy-step:-9223372036854775808"),
+            ("7", "agy-step:7"),
+            ("", "agy-step:"),
+            (18446744073709551616, None),
+            (-9223372036854775809, None),
+            (99999999999999999999, None),
+            (7.0, None),
+            (7.5, None),
+            (True, None),
+            (None, None),
+            ([7], None),
+            ({"step": 7}, None),
+        )
+        for step_index, expected in cases:
+            with self.subTest(step_index=step_index):
+                entry = dict(self.ENTRY, step_index=step_index)
+                self.assertEqual(
+                    normalize_antigravity(entry)["message"]["id"], expected
+                )
 
 
 if __name__ == "__main__":

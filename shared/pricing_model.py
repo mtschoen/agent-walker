@@ -2,6 +2,9 @@
 
 Mirrors SPEC.md "Pricing" and statusline_lib.cost (the code wins where the
 two disagree). Per-MTok rates are (input, output, cache_read_multiplier).
+Model ids are lowercased and matched as ASCII (SPEC "Pricing"): only ASCII
+letters fold, `\d` and `\s` are ASCII-only, and `\Z` anchors at the true end
+of the id, so a trailing newline is not an end of string.
 """
 
 from __future__ import annotations
@@ -22,32 +25,46 @@ FAMILY_RATES = {
     "haiku": (1.0, 5.0),
 }
 
-HAIKU_5_5_PATTERN = re.compile(r"haiku-5[-.]5")
+ASCII_LOWERCASE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def ascii_lower(model_id: str) -> str:
+    """Fold ASCII letters only, as every implementation does."""
+    return (model_id or "").translate(ASCII_LOWERCASE)
+
+
+def ascii_pattern(source: str) -> re.Pattern[str]:
+    return re.compile(source, re.ASCII)
+
+
+HAIKU_5_5_PATTERN = ascii_pattern(r"haiku-5[-.]5")
 
 # First match wins; "sonnet-5" does not match "claude-sonnet-4-5".
 VERSION_PRICES = (
-    (re.compile(r"(fable|mythos)-5[-.]2"), 8.0, 40.0, 0.025),
-    (re.compile(r"(fable|mythos)-5[-.]1"), 10.0, 50.0, 0.025),
-    (re.compile(r"opus-5[-.]5"), 4.0, 20.0, 0.05),
+    (ascii_pattern(r"(fable|mythos)-5[-.]2"), 8.0, 40.0, 0.025),
+    (ascii_pattern(r"(fable|mythos)-5[-.]1"), 10.0, 50.0, 0.025),
+    (ascii_pattern(r"opus-5[-.]5"), 4.0, 20.0, 0.05),
     (
-        re.compile(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)"),
+        ascii_pattern(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|\Z)"),
         15.0,
         75.0,
         CACHE_READ_MULTIPLIER,
     ),
-    (re.compile(r"sonnet-5[-.]5"), 2.0, 10.0, 0.05),
-    (re.compile(r"sonnet-5(?:-|\[|$)"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"sonnet-5[-.]5"), 2.0, 10.0, 0.05),
+    (ascii_pattern(r"sonnet-5(?:-|\[|\Z)"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
     (HAIKU_5_5_PATTERN, 0.10, 0.50, CACHE_READ_MULTIPLIER),
-    (re.compile(r"haiku-3-5|3-5-haiku"), 0.8, 4.0, CACHE_READ_MULTIPLIER),
-    (re.compile(r"carbon"), 8.0, 40.0, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"haiku-3-5|3-5-haiku"), 0.8, 4.0, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"carbon"), 8.0, 40.0, CACHE_READ_MULTIPLIER),
     (
-        re.compile(r"neon|orchestrator|gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro"),
+        ascii_pattern(r"neon|orchestrator|gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro"),
         3.0,
         15.0,
         CACHE_READ_MULTIPLIER,
     ),
-    (re.compile(r"argon"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
-    (re.compile(r"hydrogen|flash"), 0.50, 2.50, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"argon"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"hydrogen|flash"), 0.50, 2.50, CACHE_READ_MULTIPLIER),
 )
 
 POOL_SUBSTRINGS = (
@@ -96,7 +113,7 @@ def prompt_tokens(usage: dict) -> int:
 
 def price_row(model_id: str, usage: dict | None = None) -> tuple[float, float, float]:
     """(input_per_mtok, output_per_mtok, cache_read_multiplier) for a model."""
-    name = (model_id or "").lower()
+    name = ascii_lower(model_id)
     if HAIKU_5_5_PATTERN.search(name) and prompt_tokens(usage or {}) > (
         HAIKU_5_5_TIER_TOKENS
     ):
@@ -143,14 +160,26 @@ def cost_for(usage: dict, model_id: str) -> float:
     return token_cost + web_searches * WEB_SEARCH_COST_USD
 
 
+def antigravity_step_id(step_index) -> str | None:
+    """SPEC "Antigravity lines": a JSON integer that fits a signed or unsigned
+    64-bit value renders in decimal and a string renders as its text; floats,
+    booleans, null, arrays, objects and wider integers give no id."""
+    if isinstance(step_index, str):
+        return f"agy-step:{step_index}"
+    if isinstance(step_index, bool) or not isinstance(step_index, int):
+        return None
+    if -(2**63) <= step_index < 2**64:
+        return f"agy-step:{step_index}"
+    return None
+
+
 def normalize_antigravity(entry: dict) -> dict:
     """Turn a PLANNER_RESPONSE line into the Claude assistant-turn shape."""
-    step_index = entry.get("step_index")
     return {
         "timestamp": entry.get("created_at"),
         "message": {
             "role": "assistant",
-            "id": f"agy-step:{step_index}" if step_index is not None else None,
+            "id": antigravity_step_id(entry.get("step_index")),
             "model": entry.get("model"),
             "usage": {
                 "input_tokens": as_int(entry.get("input_tokens")),
@@ -165,8 +194,8 @@ def normalize_antigravity(entry: dict) -> dict:
 
 
 def pool_for_model(model_id: str) -> str:
-    """Quota pool ("3p", "gemini") by case-insensitive substring, else ""."""
-    name = (model_id or "").lower()
+    """Quota pool ("3p", "gemini") by ASCII case-insensitive substring, else ""."""
+    name = ascii_lower(model_id)
     for pool, substrings in POOL_SUBSTRINGS:
         if any(substring in name for substring in substrings):
             return pool
