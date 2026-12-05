@@ -54,3 +54,25 @@ func TestLongLineDoesNotEndTheWalk(t *testing.T) {
 		t.Errorf("pace-hourly buckets = %+v; want one 3.0 bucket", sparse)
 	}
 }
+
+// TestInvalidUTF8LineIsSkipped: the invalid copy of id dup neither counts nor
+// claims the id, so the valid copy after it (worth 3.0 USD) counts once.
+func TestInvalidUTF8LineIsSkipped(t *testing.T) {
+	turn := func(model string) string {
+		return `{"timestamp":"2026-05-10T00:00:10Z","message":{"role":"assistant","id":"dup","model":"` + model + `","usage":{"input_tokens":1000000}}}`
+	}
+	body := turn("claude-opus-4-1\xff") + "\n" + turn("claude-sonnet-4-6") + "\n"
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	winStart, _ := parseISO8601("2026-05-10T00:00:00Z")
+	if result := walkGroup([]string{path}, winStart, winStart); !almostEqual(result.window, 3.0) {
+		t.Fatalf("window = %v; want 3.0 from the valid line only", result.window)
+	}
+	var visited int
+	forEachTranscriptLine(path, func([]byte) { visited++ })
+	if visited != 1 {
+		t.Fatalf("visited %d lines; want 1", visited)
+	}
+}
