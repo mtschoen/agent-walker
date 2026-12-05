@@ -208,3 +208,34 @@ fn model_strings_over_the_key_limit_are_priced_but_not_cached() {
         assert!(!cache.borrow().contains_key(&over_limit));
     });
 }
+
+#[test]
+fn models_past_the_cache_cap_are_still_priced_by_the_matcher() {
+    // A fresh thread gets an empty thread-local cache whatever ran before.
+    std::thread::spawn(|| {
+        let families = [
+            "claude-haiku-5-5",
+            "claude-opus-4-1",
+            "claude-sonnet-4",
+            "unknown",
+        ];
+        let models: Vec<String> = (0..MAXIMUM_CACHED_MODELS + 64)
+            .map(|index| format!("{}-{index}", families[index % families.len()]))
+            .collect();
+        // Twice, so the second pass reads every cached row and recomputes
+        // every row the full cache refused.
+        for _ in 0..2 {
+            for model in &models {
+                for prompt in [0, HAIKU_TIER_TOKENS + 1] {
+                    assert_eq!(
+                        cached_price_row(model, prompt),
+                        price_row(model, prompt),
+                        "{model} {prompt}"
+                    );
+                }
+            }
+        }
+    })
+    .join()
+    .unwrap();
+}
