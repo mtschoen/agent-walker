@@ -19,8 +19,7 @@ walker --period <seconds> --win-start <unix-epoch> [--projects-root <path>]
 | `--now`          | no       | f64     | current wall clock      |
 
 `--win-start` and `--now` accept Unix epochs with optional fractional
-seconds. A value that underflows to zero, such as `1e-400`, is accepted as
-`0` in every mode. `--now` exists so conformance tests can pin "now" to a
+seconds. `--now` exists so conformance tests can pin "now" to a
 fixed moment; production callers omit it.
 
 ### Output
@@ -691,6 +690,7 @@ grammar is an optional sign (`+` or `-`), digits with an optional fraction
 (`5.`, `.5` and `5.25` all count) and an optional exponent (`e` or `E`, an
 optional sign, digits). Hex (`0x10`, `0x1p3`), digit separators (`1_0`),
 surrounding whitespace and the empty string exit 2 in every implementation.
+A value that underflows to zero, such as `1e-400`, is accepted as `0`.
 A non-finite `--win-start` or `--now` (nan, inf), or a window of more than
 1,000,000 buckets, exits 2 with a usage line.
 

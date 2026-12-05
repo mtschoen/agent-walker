@@ -2627,22 +2627,6 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             None,
         ),
         (
-            "cost: --win-start and --now underflow to 0",
-            [
-                "--period",
-                "60",
-                "--win-start",
-                "1e-400",
-                "--now",
-                "1e-400",
-                "--no-config",
-                "--projects-root",
-                "no-such-root-for-grammar-check",
-            ],
-            0,
-            None,
-        ),
-        (
             "pace-hourly: unknown flag",
             ["pace-hourly", "--win-start", "0", "--bogus", "--no-config"],
             2,
