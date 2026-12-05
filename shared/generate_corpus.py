@@ -132,7 +132,7 @@ RECENT = NOW_UNIX - 5 * 3600  # 5h ago: in trailing AND in window
 PRE_WIN = NOW_UNIX - 12 * 3600  # 12h ago: in trailing, NOT in window
 OLD = NOW_UNIX - 2 * 86400  # 2 days ago: out of trailing AND window
 # Future anchor after NOW so it lands in BOTH buckets (no upper bound on ts).
-SONNET5_STANDARD_TS = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+FUTURE_TS = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
 
 
 def fixture_01_single_parent():
@@ -853,15 +853,15 @@ def fixture_15_sonnet5():
 
 def fixture_17_sonnet45_noncollision():
     """Regression guard: claude-sonnet-4-5 must NOT match the "sonnet-5"
-    branch (no such substring) and prices at the generic sonnet $3/$15,
-    date-independent. Dated at SONNET5_STANDARD_TS to prove the date rule
-    does not touch it."""
+    branch (no such substring) and prices at the generic sonnet $3/$15.
+    One turn is dated after NOW (FUTURE_TS), so it lands in both buckets
+    like the FRESH turn: no row consults the timestamp."""
     slug = "17-sonnet45-noncollision"
     sid = "sonnet45"
     turns = [
         turn(
             "claude-sonnet-4-5",
-            SONNET5_STANDARD_TS,
+            FUTURE_TS,
             msg_id="s45a",
             input_tokens=1000,
             output_tokens=500,

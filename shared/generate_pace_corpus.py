@@ -164,7 +164,6 @@ def as_turn(entry: dict) -> tuple[dict, bool] | None:
     if not isinstance(entry, dict):
         return None
     if entry.get("type") == "PLANNER_RESPONSE":
-        step_index = entry.get("step_index")
         return normalize_antigravity(entry), True
     message = entry.get("message")
     if isinstance(message, dict) and message.get("role") == "assistant":
