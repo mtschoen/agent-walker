@@ -274,9 +274,13 @@ pub fn run(gpa: Allocator, argv: []const []const u8) !void {
         slot.scratch.deinit();
         slot.results.deinit();
     };
-    var threads: std.ArrayList(std.Thread) = .empty;
-    for (slots) |*slot| try threads.append(alloc, try std.Thread.spawn(.{}, worker, .{ &context, slot }));
-    for (threads.items) |thread| thread.join();
+    {
+        // The deferred join also runs when a later spawn fails, so no started
+        // worker outlives the slots and context the deferred frees release.
+        var threads = try std.ArrayList(std.Thread).initCapacity(alloc, slots.len);
+        defer for (threads.items) |thread| thread.join();
+        for (slots) |*slot| threads.appendAssumeCapacity(try std.Thread.spawn(.{}, worker, .{ &context, slot }));
+    }
 
     const hourly = try alloc.alloc(f64, buckets);
     @memset(hourly, 0.0);

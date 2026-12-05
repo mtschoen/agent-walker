@@ -298,9 +298,13 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
     for (slots) |*s| s.* = .{ .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator) };
     defer for (slots) |*s| s.arena.deinit();
 
-    var threads: std.ArrayList(std.Thread) = .empty;
-    for (slots) |*s| try threads.append(alloc, try std.Thread.spawn(.{}, worker, .{ &queue, s, cutoff }));
-    for (threads.items) |t| t.join();
+    {
+        // The deferred join also runs when a later spawn fails, so no started
+        // worker outlives the slot arenas the deferred deinit above releases.
+        var threads = try std.ArrayList(std.Thread).initCapacity(alloc, slots.len);
+        defer for (threads.items) |thread| thread.join();
+        for (slots) |*slot| threads.appendAssumeCapacity(try std.Thread.spawn(.{}, worker, .{ &queue, slot, cutoff }));
+    }
 
     for (slots) |*s| try records.appendSlice(alloc, s.records.items);
 

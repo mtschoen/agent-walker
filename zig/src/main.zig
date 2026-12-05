@@ -1680,11 +1680,14 @@ fn runCost(gpa: Allocator, args: [][]const u8) !void {
 
     const ncpu = std.Thread.getCpuCount() catch 4;
     const nw = @min(8, ncpu);
-    var thr: std.ArrayList(std.Thread) = .empty;
     const wctx = Wctx{ .q = &queue, .acc = &accum, .pc = pc, .ws = cli.win_start };
-    var k: usize = 0;
-    while (k < nw) : (k += 1) try thr.append(alloc, try std.Thread.spawn(.{}, doWork, .{wctx}));
-    for (thr.items) |th| th.join();
+    {
+        // The deferred join also runs when a later spawn fails, so no started
+        // worker outlives the queue, accumulator and arena it reads.
+        var threads = try std.ArrayList(std.Thread).initCapacity(alloc, nw);
+        defer for (threads.items) |thread| thread.join();
+        for (0..nw) |_| threads.appendAssumeCapacity(try std.Thread.spawn(.{}, doWork, .{wctx}));
+    }
 
     const elapsed_ms: u64 = @intCast(@divTrunc((perfNow() - t0) * 1000, frq));
 
