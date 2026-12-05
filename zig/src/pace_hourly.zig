@@ -449,3 +449,17 @@ test "--pool counts only Antigravity turns of that pool, using the carried model
     var plain_carried: []const u8 = "";
     try std.testing.expect(acceptLine(alloc, claude, testSettings(null), &plain_seen, &plain_carried) != null);
 }
+
+test "a line with trailing content is dropped and does not claim its id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var seen = std.StringHashMap(void).init(alloc);
+    var carried: []const u8 = "";
+    const line = try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:05:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 1_000_000 });
+    for ([_][]const u8{ " xyz", "}", "{\"x\":1}" }) |trailing| {
+        const joined = try std.mem.concat(alloc, u8, &.{ line, trailing });
+        try std.testing.expect(acceptLine(alloc, joined, testSettings(null), &seen, &carried) == null);
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 4.0), acceptLine(alloc, line, testSettings(null), &seen, &carried).?.cost, 1e-9);
+}

@@ -350,6 +350,23 @@ test {
     _ = pricing;
     _ = turn_reader;
     _ = pace_hourly;
+    _ = events;
+}
+
+test "a cost line with trailing content is skipped and does not claim its id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"m\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
+    var seen = std.StringHashMap(void).init(alloc);
+    var trailing: f64 = 0.0;
+    var window: f64 = 0.0;
+    processLine(alloc, line ++ " xyz", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "{\"x\":1}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    try std.testing.expectEqual(@as(f64, 0.0), trailing);
+    processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
 // ─── mtime filter ────────────────────────────────────────────────────────────

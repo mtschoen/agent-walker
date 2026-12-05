@@ -328,3 +328,21 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
     }
     main.writeStdout(buf.items);
 }
+
+// ─── Tests ───────────────────────────────────────────────────────────────────
+
+test "an events line with trailing content is skipped and does not claim its id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"m\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
+    var seen = std.StringHashMap(void).init(alloc);
+    var records: std.ArrayList(EventRecord) = .empty;
+    processLine(alloc, line ++ " xyz", &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line ++ "}", &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line ++ "{\"x\":1}", &seen, "slug", "sid", 0.0, &records);
+    try std.testing.expectEqual(@as(usize, 0), records.items.len);
+    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
+    try std.testing.expectEqual(@as(usize, 1), records.items.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), records.items[0].usd, 1e-9);
+}
