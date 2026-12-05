@@ -353,6 +353,44 @@ test {
     _ = events;
 }
 
+test "a group walks its parent first, then the rest in byte order of logical file name" {
+    var paths = [_][]const u8{
+        "root/slug/sid/subagents/agent-b.jsonl",
+        "root/slug/sid/subagents/agent-a.jsonl",
+        "root/slug/sid/subagents/agent-a-b.jsonl.zst",
+        "archive/host/slug/sid.jsonl.zst",
+        "root/slug/sid/subagents/agent-B.jsonl",
+    };
+    sortGroupPaths("sid", &paths);
+    const expected = [_][]const u8{
+        "archive/host/slug/sid.jsonl.zst",
+        "root/slug/sid/subagents/agent-B.jsonl",
+        "root/slug/sid/subagents/agent-a-b.jsonl.zst",
+        "root/slug/sid/subagents/agent-a.jsonl",
+        "root/slug/sid/subagents/agent-b.jsonl",
+    };
+    for (expected, paths) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "the first subagent file by name claims a shared message id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Discovery listed the two files in reverse name order; each claims "shared".
+    var paths = [_][]const u8{ "slug/sid/subagents/agent-b.jsonl", "slug/sid/subagents/agent-a.jsonl" };
+    const line_for_a = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"shared\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
+    const line_for_b = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"shared\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5000000}}}";
+    sortGroupPaths("sid", &paths);
+    var seen = std.StringHashMap(void).init(alloc);
+    var trailing: f64 = 0.0;
+    var window: f64 = 0.0;
+    for (paths) |path| {
+        const line = if (std.mem.endsWith(u8, path, "agent-a.jsonl")) line_for_a else line_for_b;
+        processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
+}
+
 test "a cost line with trailing content is skipped and does not claim its id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1060,7 +1098,38 @@ pub fn discoverGroups(alloc: Allocator, roots: []const ResolvedRoot, earliest: f
             try claimGroups(alloc, &map, &claimed, &per_root);
         }
     }
+    var groups = map.iterator();
+    while (groups.next()) |group| {
+        const key = group.key_ptr.*;
+        const session_id = key[(std.mem.indexOfScalar(u8, key, 0) orelse 0) + 1 ..];
+        sortGroupPaths(session_id, group.value_ptr.items);
+    }
     return map;
+}
+
+/// SPEC "Discovery": a group walks its parent transcript `<session_id>.jsonl`
+/// first, then the other files in ascending byte order of file name, an
+/// archive `.jsonl.zst` file ordering by its `.jsonl` name. Directory
+/// enumeration order (getdents64, readdir, FindFirstFileW) is unspecified, and
+/// the first copy of a message id is the one that counts, so it must not leak.
+pub fn sortGroupPaths(session_id: []const u8, paths: [][]const u8) void {
+    std.mem.sort([]const u8, paths, session_id, groupPathLessThan);
+}
+
+fn logicalName(path: []const u8) []const u8 {
+    const name = std.fs.path.basename(path);
+    return if (archive.isCompressedTranscript(name)) name[0 .. name.len - ".zst".len] else name;
+}
+
+fn isParentTranscript(session_id: []const u8, path: []const u8) bool {
+    const name = logicalName(path);
+    return std.mem.startsWith(u8, name, session_id) and std.mem.eql(u8, name[session_id.len..], archive.transcript_suffix);
+}
+
+fn groupPathLessThan(session_id: []const u8, left: []const u8, right: []const u8) bool {
+    const left_is_parent = isParentTranscript(session_id, left);
+    if (left_is_parent != isParentTranscript(session_id, right)) return left_is_parent;
+    return std.mem.lessThan(u8, logicalName(left), logicalName(right));
 }
 
 /// Merge one root's groups into `map`, keeping the first file to claim each
