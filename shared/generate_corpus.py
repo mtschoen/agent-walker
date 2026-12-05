@@ -1357,7 +1357,7 @@ def main():
         "groups": len(FIXTURES) - len(ROOT_LAYOUT_FIXTURES),
     }
 
-    with open(EXPECTED_PATH, "w", encoding="utf-8") as f:
+    with open(EXPECTED_PATH, "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, indent=2)
         f.write("\n")
 
@@ -1417,7 +1417,9 @@ def main():
             ):
                 slug_dir.mkdir(parents=True, exist_ok=True)
                 (slug_dir / "ignored.jsonl.gz").write_bytes(b"\x1f\x8b")
-                (slug_dir / "notes.txt").write_text("ignored\n", encoding="utf-8")
+                (slug_dir / "notes.txt").write_text(
+                    "ignored\n", encoding="utf-8", newline="\n"
+                )
         # 02 counts the live file only; every other scenario counts all files.
         if name == "02-live-shadows-archive":
             counted = {k: v for k, v in counted.items() if k.startswith("live/")}
@@ -1430,7 +1432,7 @@ def main():
         }
 
     (CORPUS_COST_ARCHIVE / "expected.json").write_text(
-        json.dumps(archive_expected, indent=2) + "\n", encoding="utf-8"
+        json.dumps(archive_expected, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     archive_sub_dir = ROOT / "corpus" / "archive_subcommands"
     if archive_sub_dir.exists():
@@ -1473,13 +1475,17 @@ def main():
         }
     )
 
-    (live_sub / "my-sess.jsonl").write_text(parent_payload + "\n", encoding="utf-8")
+    (live_sub / "my-sess.jsonl").write_text(
+        parent_payload + "\n", encoding="utf-8", newline="\n"
+    )
     (live_sub_sub / "agent-sub1.jsonl").write_text(
-        subagent_payload + "\n", encoding="utf-8"
+        subagent_payload + "\n", encoding="utf-8", newline="\n"
     )
     write_jsonl_zst(archive_sub_host / "my-sess.jsonl.zst", [parent_payload])
     write_jsonl_zst(archive_sub_subagents / "agent-sub1.jsonl.zst", [subagent_payload])
-    (archive_sub_host / "ignored.xyz").write_text("skip me\n", encoding="utf-8")
+    (archive_sub_host / "ignored.xyz").write_text(
+        "skip me\n", encoding="utf-8", newline="\n"
+    )
 
     print(f"Wrote cost archive scenarios under {CORPUS_COST_ARCHIVE}")
 

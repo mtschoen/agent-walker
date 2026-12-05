@@ -311,7 +311,7 @@ def fixture_09_subagent():
     # Subagent file: <slug>/<session>/subagents/agent-x.jsonl
     sub_path = EVENTS_CORPUS / name / slug / session_id / "subagents" / "agent-x.jsonl"
     sub_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(sub_path, "w", encoding="utf-8") as f:
+    with open(sub_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(sub_turn))
         f.write("\n")
     return name, [
@@ -708,7 +708,7 @@ def main() -> None:
         "fixtures": fixtures_map,
     }
 
-    with open(EXPECTED_PATH, "w", encoding="utf-8") as f:
+    with open(EXPECTED_PATH, "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, indent=2)
         f.write("\n")
 
