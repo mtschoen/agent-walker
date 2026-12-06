@@ -235,6 +235,7 @@ jobs:
         if: needs.detect-changes.outputs.go == 'true'
         with:
           go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
 
       - name: Build Rust
         if: needs.detect-changes.outputs.rust == 'true'
