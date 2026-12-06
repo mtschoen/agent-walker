@@ -1028,16 +1028,16 @@ def _events_sort_key(record: dict) -> tuple:
 
 def check_events(lang: str, binary: Path) -> bool:
     """Run events subcommand against each fixture; compare NDJSON output to expected."""
-    if not EVENTS_EXPECTED.is_file():
-        print(
-            f"  [{lang:>4s}] events expected file missing -- skipping events assertions"
-        )
-        return True
     if lang not in IMPLS_WITH_EVENTS:
         print(
             f"  [{lang:>4s}] events subcommand -- skipping (not in IMPLS_WITH_EVENTS)"
         )
         return True
+    if not EVENTS_EXPECTED.is_file():
+        print(
+            f"  [{lang:>4s}] {'events':30s} FAIL  missing expected file {EVENTS_EXPECTED}"
+        )
+        return False
 
     expected_data = json.loads(EVENTS_EXPECTED.read_text(encoding="utf-8"))
     pin_now = expected_data["pin_now"]
