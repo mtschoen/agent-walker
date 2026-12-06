@@ -941,9 +941,7 @@ This aggregation boundary is search-only. Cost, events, beacons, active-session
 tracking, and every native bare-flag invocation remain Claude-specific.
 
 - **Binary discovery** (first hit wins): `$AGENT_WALKER_BINARY`,
-  `$CLAUDE_WALKER_BINARY` (deprecated alias), `~/.claude/walker[.exe]`,
-  `~/.local/bin/agent-walker[.exe]`, `~/.local/bin/claude-walker[.exe]`
-  (deprecated alias), then `PATH`.
+  `~/.claude/walker[.exe]`, `~/.local/bin/agent-walker[.exe]`, then `PATH`.
 - **Claude provider:** subprocesses `walker search ... --format jsonl`, retaining
   native multi-root and mounted-host behavior.
 - **Codex provider:** runs the same native search with

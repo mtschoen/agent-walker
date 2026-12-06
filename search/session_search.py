@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Provider-aware historical agent-session search CLI.
 
-Claude Code, Codex and Qwen Code search use the native agent-walker binary
-(installed as `claude-walker` as a back-compat alias). OpenCode search reads
+Claude Code, Codex and Qwen Code search use the native agent-walker binary.
+OpenCode search reads
 its SQLite database through the sibling opencode_search module. Cost, event,
 and beacon modes remain Claude-only.
 
@@ -44,17 +44,13 @@ def _binary_candidates() -> list[Path]:
     """Discovery chain, first existing wins (per SPEC.md CLI section).
 
     1. $AGENT_WALKER_BINARY (exact path).
-    2. $CLAUDE_WALKER_BINARY (exact path; back-compat alias for #1).
-    3. ~/.claude/walker[.exe]
-    4. ~/.local/bin/agent-walker[.exe]
-    5. ~/.local/bin/claude-walker[.exe] (back-compat alias)
-    6. PATH lookup for agent-walker / claude-walker / walker.
+    2. ~/.claude/walker[.exe]
+    3. ~/.local/bin/agent-walker[.exe]
+    4. PATH lookup for agent-walker / walker.
     """
     candidates: list[Path] = []
 
-    override = os.environ.get("AGENT_WALKER_BINARY") or os.environ.get(
-        "CLAUDE_WALKER_BINARY"
-    )
+    override = os.environ.get("AGENT_WALKER_BINARY")
     if override:
         candidates.append(Path(override))
 
@@ -62,12 +58,11 @@ def _binary_candidates() -> list[Path]:
     for directory, stem in (
         (home / ".claude", "walker"),
         (home / ".local" / "bin", "agent-walker"),
-        (home / ".local" / "bin", "claude-walker"),
     ):
         candidates.append(directory / f"{stem}.exe")
         candidates.append(directory / stem)
 
-    for name in ("agent-walker", "claude-walker", "walker"):
+    for name in ("agent-walker", "walker"):
         found = shutil.which(name)
         if found:
             candidates.append(Path(found))
@@ -81,8 +76,8 @@ def _resolve_binary() -> Path:
             return candidate
     raise RuntimeError(
         "agent-walker binary not found. Install it (run install.sh / install.bat in the "
-        "agent-walker repo), or set AGENT_WALKER_BINARY (or the legacy CLAUDE_WALKER_BINARY) "
-        "to its path. Looked in $AGENT_WALKER_BINARY, $CLAUDE_WALKER_BINARY, ~/.claude/, "
+        "agent-walker repo), or set AGENT_WALKER_BINARY "
+        "to its path. Looked in $AGENT_WALKER_BINARY, ~/.claude/, "
         "~/.local/bin/, and PATH."
     )
 

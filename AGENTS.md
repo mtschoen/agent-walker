@@ -1,12 +1,7 @@
 # agent-walker - agent instructions
 
-Renamed from claude-walker when it moved into schoen-lab/satellites
-(2026-06-11). As of 2026-08-03 the binary's own identity caught up: the
-installed binary, `AGENT_WALKER_BINARY` env var, and CLI help text are now
-`agent-walker`. `claude-walker` is kept everywhere as a deprecated back-compat
-alias (a second copied binary from `install.{sh,bat}`, and `CLAUDE_WALKER_BINARY`
-still honored as an env var fallback) so existing callers (progress-beacon
-hooks, statusline binary lookups) keep working unchanged.
+The installed binary, the `AGENT_WALKER_BINARY` env var, and the CLI help
+text are all named `agent-walker`.
 
 A native walker over Claude Code transcript JSONLs, with Codex rollout support
 for historical search. The agent-statusline status line calls the first two

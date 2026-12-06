@@ -19,6 +19,9 @@ import session_search
 from process_safe import ProcessResult, ProcessTimeout
 
 
+_REAL_RESOLVER = session_search._resolve_binary
+
+
 def _fake_result(returncode=0, stdout="", stderr=""):
     return ProcessResult(returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -26,6 +29,37 @@ def _fake_result(returncode=0, stdout="", stderr=""):
 @pytest.fixture(autouse=True)
 def _stub_binary(monkeypatch):
     monkeypatch.setattr(session_search, "_resolve_binary", lambda: Path("walker"))
+
+
+def test_real_binary_discovery_rejects_retired_names_and_finds_canonical(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(session_search, "_resolve_binary", _REAL_RESOLVER)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path))
+    retired_override = tmp_path / "retired-override"
+    retired_override.write_text("retired", encoding="utf-8")
+    alias = tmp_path / ".local" / "bin" / "claude-walker"
+    alias.parent.mkdir(parents=True)
+    alias.write_text("retired", encoding="utf-8")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "claude-walker").write_text("retired", encoding="utf-8")
+    monkeypatch.setattr(
+        session_search.shutil,
+        "which",
+        lambda name: str(alias) if name == "claude-walker" else None,
+    )
+    monkeypatch.delenv("AGENT_WALKER_BINARY", raising=False)
+    monkeypatch.setenv("CLAUDE_WALKER_BINARY", str(retired_override))
+
+    with pytest.raises(RuntimeError, match="agent-walker binary not found"):
+        _REAL_RESOLVER()
+
+    canonical = alias.with_name("agent-walker")
+    canonical.write_text("canonical", encoding="utf-8")
+    assert _REAL_RESOLVER() == canonical
 
 
 def test_stdout_none_raises_runtimeerror_not_attributeerror(monkeypatch):
