@@ -89,12 +89,12 @@ class CostForTests(unittest.TestCase):
         )
 
     def test_model_ids_match_as_ascii(self) -> None:
-        # SPEC "Pricing": ids are lowercased and scanned as ASCII. A trailing
-        # newline is not an end of string, non-ASCII digits are not digits,
-        # and a non-ASCII letter does not fold into an ASCII one.
+        # SPEC "Pricing": ids are lowercased and scanned as ASCII. Like the
+        # native matchers, `$` accepts one final newline; non-ASCII digits are
+        # not digits, and a non-ASCII letter does not fold into an ASCII one.
         cases = (
-            ("claude-opus-4\n", 5.0),
-            ("claude-sonnet-5\n", 3.0),
+            ("claude-opus-4\n", 15.0),
+            ("claude-sonnet-5\n", 2.0),
             ("claude-opus-4-٢٠٢٥٠٥١٤", 5.0),
             ("claude-haiKu-4-5", 3.0),
             ("CLAUDE-OPUS-4", 15.0),

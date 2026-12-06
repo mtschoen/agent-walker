@@ -839,21 +839,23 @@ def fixture_14_mythos():
 
 
 def fixture_15_sonnet5():
-    """Sonnet 5 prices at $2/$10 regardless of the turn date (the dated
-    intro/standard switch is gone). FRESH lands in both buckets."""
+    """Sonnet 5 and 5.5 keep their version rates on both sides of September."""
     slug = "15-sonnet5"
     sid = "sonnet5"
-    turns = [
-        turn(
-            "claude-sonnet-5",
-            FRESH,
-            msg_id="s5i1",
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read=10000,
-            cache_write=2000,
-        ),
-    ]
+    turns = []
+    for model, prefix in (("claude-sonnet-5", "s5"), ("claude-sonnet-5-5", "s55")):
+        for timestamp, suffix in ((FRESH, "pre"), (FUTURE_TS, "post")):
+            turns.append(
+                turn(
+                    model,
+                    timestamp,
+                    msg_id=f"{prefix}{suffix}",
+                    input_tokens=1000,
+                    output_tokens=500,
+                    cache_read=10000,
+                    cache_write=2000,
+                )
+            )
     return slug, {f"{sid}.jsonl": turns}
 
 

@@ -1,10 +1,11 @@
-"""Single Python price model shared by the fixture generators.
+r"""Single Python price model shared by the fixture generators.
 
 Mirrors SPEC.md "Pricing" and statusline_lib.cost (the code wins where the
 two disagree). Per-MTok rates are (input, output, cache_read_multiplier).
 Model ids are lowercased and matched as ASCII (SPEC "Pricing"): only ASCII
-letters fold, `\d` and `\s` are ASCII-only, and `\Z` anchors at the true end
-of the id, so a trailing newline is not an end of string.
+letters fold, `\d` and `\s` are ASCII-only, and `$` accepts one final newline
+like the native matchers. Python's `$` can also match before a final Unicode
+newline, a difference from the native ASCII matchers that fixture ids avoid.
 """
 
 from __future__ import annotations
@@ -47,13 +48,13 @@ VERSION_PRICES = (
     (ascii_pattern(r"(fable|mythos)-5[-.]1"), 10.0, 50.0, 0.025),
     (ascii_pattern(r"opus-5[-.]5"), 4.0, 20.0, 0.05),
     (
-        ascii_pattern(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|\Z)"),
+        ascii_pattern(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)"),
         15.0,
         75.0,
         CACHE_READ_MULTIPLIER,
     ),
     (ascii_pattern(r"sonnet-5[-.]5"), 2.0, 10.0, 0.05),
-    (ascii_pattern(r"sonnet-5(?:-|\[|\Z)"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
+    (ascii_pattern(r"sonnet-5(?:-|\[|$)"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
     (HAIKU_5_5_PATTERN, 0.10, 0.50, CACHE_READ_MULTIPLIER),
     (ascii_pattern(r"haiku-3-5|3-5-haiku"), 0.8, 4.0, CACHE_READ_MULTIPLIER),
     (ascii_pattern(r"carbon"), 8.0, 40.0, CACHE_READ_MULTIPLIER),
