@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the native walker, its claude-walker alias, and the stdlib-only
+# Install the native walker and the stdlib-only
 # session-search CLI at ~/.local/bin. Smoke test before reporting success.
 #
 # Usage: install.sh
@@ -59,6 +59,21 @@ build_rust() {
     return 1
 }
 
+# Copy to a temporary file beside the destination, then rename it into place:
+# a plain cp onto a running binary fails with "Text file busy".
+install_walker_binary() {
+    local source_path="$1" destination="$2" staging
+    staging="$(mktemp "$destination.XXXXXX")"
+    cp "$source_path" "$staging"
+    chmod 755 "$staging"
+    mv -f "$staging" "$destination"
+}
+
+# Remove the second binary copy that earlier installs left in the install directory.
+remove_legacy_alias() {
+    rm -f "$1/claude-walker" "$1/claude-walker.exe" 2>/dev/null || true
+}
+
 walker_bin=""
 for builder in build_cpp build_go build_rust; do
     if walker_bin="$("$builder")"; then
@@ -74,16 +89,12 @@ fi
 
 mkdir -p "$HOME/.local/bin"
 target="$HOME/.local/bin/agent-walker"
-alias_target="$HOME/.local/bin/claude-walker"
 case "$walker_bin" in
-    *.exe) target="$target.exe"; alias_target="$alias_target.exe" ;;
+    *.exe) target="$target.exe" ;;
 esac
-cp "$walker_bin" "$target"
-# claude-walker is a deprecated back-compat alias for existing callers
-# (progress-beacon hooks, statusline lookups). Remove once every consumer
-# has migrated to the agent-walker name.
-cp "$walker_bin" "$alias_target"
-echo "installed $walker_bin -> $target (alias: $alias_target)"
+install_walker_binary "$walker_bin" "$target"
+remove_legacy_alias "$HOME/.local/bin"
+echo "installed $walker_bin -> $target"
 
 # Both smoke tests run against an empty temporary root with --no-config, so
 # they never walk the real transcripts (a whole fleet can take a minute).

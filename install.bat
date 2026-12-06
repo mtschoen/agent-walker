@@ -1,5 +1,5 @@
 @echo off
-REM Install the native walker, its claude-walker.exe alias, and the stdlib-only
+REM Install the native walker and the stdlib-only
 REM session-search CLI at %USERPROFILE%\.local\bin.
 REM
 REM Usage: install.bat
@@ -35,11 +35,11 @@ echo built walker via %BUILT_VIA%: %WALKER_BIN%
 set "INSTALL_DIR=%USERPROFILE%\.local\bin"
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 copy /Y "%WALKER_BIN%" "%INSTALL_DIR%\agent-walker.exe" >nul || goto :error
-REM claude-walker.exe is a deprecated back-compat alias for existing callers
-REM (progress-beacon hooks, statusline lookups). Remove once every consumer
-REM has migrated to the agent-walker name.
-copy /Y "%WALKER_BIN%" "%INSTALL_DIR%\claude-walker.exe" >nul || goto :error
-echo installed %WALKER_BIN% -^> %INSTALL_DIR%\agent-walker.exe ^(alias: claude-walker.exe^)
+REM Remove the second binary copy that earlier installs left in the install directory.
+if exist "%INSTALL_DIR%\claude-walker.exe" (
+    if not exist "%INSTALL_DIR%\claude-walker.exe\*" del /F /Q "%INSTALL_DIR%\claude-walker.exe" >nul 2>&1
+)
+echo installed %WALKER_BIN% -^> %INSTALL_DIR%\agent-walker.exe
 
 REM Both smoke tests run against an empty temporary root with --no-config, so
 REM they never walk the real transcripts (a whole fleet can take a minute).

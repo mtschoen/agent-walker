@@ -266,11 +266,10 @@ are documented inline in `cpp/main.cpp`.
 ## Install
 
 `bash install.sh` (Linux/git-bash) or `install.bat` (cmd) builds the
-walker and copies the binary as `agent-walker(.exe)` to `~/.local/bin/`,
-with a second copy installed as `claude-walker(.exe)` — a deprecated
-back-compat alias for callers that still look it up by the old name
-(progress-beacon hooks, statusline binary discovery). The script
-smoke-tests the primary `agent-walker` binary's bare-flag cost-mode
+walker and copies the binary as `agent-walker(.exe)` to `~/.local/bin/`
+(on Unix via a temporary file and `mv`, so a running binary does not block
+the install; a copy left by earlier installs under another name is removed).
+The script smoke-tests the primary `agent-walker` binary's bare-flag cost-mode
 invocation before exiting and warns if `~/.local/bin` isn't on PATH.
 
 Both scripts build whichever impl the host has a toolchain for: C++ (the

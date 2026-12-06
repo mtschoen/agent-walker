@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ HANG_GUARD_SECONDS = 300.0
 
 
 class InstallScriptTests(unittest.TestCase):
-    def test_posix_installer_adds_search_cli_and_preserves_native_alias(self) -> None:
+    def test_posix_installer_adds_search_cli_without_an_alias(self) -> None:
         script = (ROOT / "install.sh").read_text(encoding="utf-8")
 
         for expected in (
@@ -25,7 +26,6 @@ class InstallScriptTests(unittest.TestCase):
             "search/opencode_search.py",
             "shared/process_safe.py",
             "agent-walker-search",
-            "claude-walker",
             "find_python",
         ):
             self.assertIn(expected, script)
@@ -38,6 +38,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertLess(
             script.index('smoke_root="$(mktemp -d)"'), script.index(cost_smoke)
         )
+        self.assertNotIn('cp "$walker_bin"', script)
         for removed in (
             "claude mcp",
             "mcp~=",
@@ -63,6 +64,8 @@ class InstallScriptTests(unittest.TestCase):
         sources = []
         for name in (
             "find_python",
+            "install_walker_binary",
+            "remove_legacy_alias",
             "absolute_path",
             "shell_quote",
             "write_search_launcher",
@@ -116,6 +119,58 @@ class InstallScriptTests(unittest.TestCase):
                     ).strip()
                     self.assertEqual(discovered, str(interpreters / expected_name))
 
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX file semantics")
+    def test_posix_installer_replaces_the_binary_without_writing_through_it(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            built = root / "built"
+            built.write_text("new", encoding="utf-8")
+            install_dir = root / "home" / ".local" / "bin"
+            install_dir.mkdir(parents=True)
+            target = install_dir / "agent-walker"
+            target.write_text("old", encoding="utf-8")
+            running = target.open(encoding="utf-8")  # stands in for a running image
+            try:
+                self._run_installer_functions(
+                    'install_walker_binary "$BUILT" "$TARGET"',
+                    os.environ.get("PATH", ""),
+                    root,
+                    {"BUILT": str(built), "TARGET": str(target)},
+                )
+                self.assertEqual(running.read(), "old")
+            finally:
+                running.close()
+            self.assertEqual(target.read_text(encoding="utf-8"), "new")
+            self.assertTrue(os.access(target, os.X_OK))
+            self.assertEqual(
+                sorted(path.name for path in install_dir.iterdir()), ["agent-walker"]
+            )
+
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX file semantics")
+    def test_posix_installer_removes_a_leftover_alias_and_tolerates_absence(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            install_dir = root / "home" / ".local" / "bin"
+            install_dir.mkdir(parents=True)
+            kept = install_dir / "agent-walker"
+            kept.write_text("binary", encoding="utf-8")
+            for name in ("claude-walker", "claude-walker.exe"):
+                (install_dir / name).write_text("old alias", encoding="utf-8")
+            for _ in range(2):  # the second pass finds nothing to remove
+                self._run_installer_functions(
+                    'remove_legacy_alias "$INSTALL_DIR"',
+                    os.environ.get("PATH", ""),
+                    root,
+                    {"INSTALL_DIR": str(install_dir)},
+                )
+            self.assertEqual(
+                [path.name for path in install_dir.iterdir()], ["agent-walker"]
+            )
+
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_launcher_passes_paths_literally(self) -> None:
         hostile = 'dir $(touch subst_marker) `touch tick_marker` it\'s "quoted" $USER'
@@ -153,7 +208,7 @@ class InstallScriptTests(unittest.TestCase):
             for marker in ("subst_marker", "tick_marker"):
                 self.assertEqual(list(root.rglob(marker)), [])
 
-    def test_windows_installer_adds_search_cli_and_preserves_native_alias(self) -> None:
+    def test_windows_installer_adds_search_cli_without_an_alias(self) -> None:
         script = (ROOT / "install.bat").read_text(encoding="utf-8")
 
         for expected in (
@@ -163,9 +218,12 @@ class InstallScriptTests(unittest.TestCase):
             "agent-walker-search.py",
             "agent-walker-search.bat",
             'call "%INSTALL_DIR%\\agent-walker-search.bat" --help',
-            "claude-walker",
+            'if not exist "%INSTALL_DIR%\\claude-walker.exe\\*" del /F /Q "%INSTALL_DIR%\\claude-walker.exe"',
         ):
             self.assertIn(expected, script)
+        self.assertNotIn(
+            'copy /Y "%WALKER_BIN%" "%INSTALL_DIR%\\claude-walker.exe"', script
+        )
         cost_smoke = (
             '--period 86400 --win-start 0 --projects-root "%SMOKE_ROOT%" --no-config'
         )
@@ -186,6 +244,38 @@ class InstallScriptTests(unittest.TestCase):
             "--project=",
         ):
             self.assertNotIn(removed, script)
+
+    @unittest.skipUnless(os.name == "nt", "exercises cmd file deletion semantics")
+    def test_windows_installer_removes_only_a_leftover_alias_file(self) -> None:
+        script = (ROOT / "install.bat").read_text(encoding="utf-8")
+        start = script.index('if exist "%INSTALL_DIR%\\claude-walker.exe" (')
+        end = script.index("\n)", start) + 2
+        cleanup = script[start:end]
+        with tempfile.TemporaryDirectory() as directory:
+            install_dir = Path(directory)
+            cleanup_script = install_dir / "cleanup.bat"
+            cleanup_script.write_text("@echo off\n" + cleanup + "\n", encoding="utf-8")
+            alias = install_dir / "claude-walker.exe"
+            alias.write_text("old alias", encoding="utf-8")
+            alias.chmod(stat.S_IREAD)
+            completed = run_captured(
+                ["cmd", "/d", "/c", str(cleanup_script)],
+                env={**os.environ, "INSTALL_DIR": str(install_dir)},
+                timeout=HANG_GUARD_SECONDS,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertFalse(alias.exists())
+
+            alias.mkdir()
+            sentinel = alias / "keep.txt"
+            sentinel.write_text("not an installer-owned file", encoding="utf-8")
+            completed = run_captured(
+                ["cmd", "/d", "/c", str(cleanup_script)],
+                env={**os.environ, "INSTALL_DIR": str(install_dir)},
+                timeout=HANG_GUARD_SECONDS,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "not an installer-owned file")
 
     def test_session_search_skill_teaches_the_cli(self) -> None:
         skill_path = ROOT / "skills" / "session-search" / "SKILL.md"
