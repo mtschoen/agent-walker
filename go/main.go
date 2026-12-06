@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -13,11 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/bytedance/sonic"
 )
 
-const version = "go/0.1.1"
+const version = "go/0.2.0"
 
 const helpText = `agent-walker - fast cost & progress walker over Claude Code transcripts
 
@@ -30,6 +26,7 @@ SUBCOMMANDS:
     cost              Trailing + window USD over the transcript fleet (default)
     search <pattern>  Cross-root/-machine content search over transcripts
     events            One NDJSON line per assistant turn (ts, usd, model, session)
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
 
@@ -41,6 +38,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -64,7 +66,7 @@ func wantsHelp(raw []string) bool {
 		return true
 	}
 	switch raw[0] {
-	case "cost", "beacons-latest", "beacons-history", "search", "events":
+	case "cost", "beacons-latest", "beacons-history", "search", "events", "pace-hourly":
 		return len(raw) > 1 && isHelpFlag(raw[1])
 	}
 	return false
@@ -220,143 +222,14 @@ func defaultProjectsRoot() string {
 	return filepath.Join(".claude", "projects")
 }
 
-// JSON structures for a JSONL line.
-//
-// Wrong-typed fields are treated as absent rather than poisoning the line,
-// per SPEC.md "Lenient per-field parsing": the lenient* wrapper types absorb
-// type mismatches instead of failing the whole-entry unmarshal.
+// zonelessLayout parses a timestamp with no zone suffix as UTC; time.Parse
+// accepts a fractional second after the seconds field even though the layout
+// has none.
+const zonelessLayout = "2006-01-02T15:04:05"
 
-type entry struct {
-	Timestamp lenientString `json:"timestamp"`
-	Message   *message      `json:"message"`
-}
-
-type message struct {
-	Role  lenientString `json:"role"`
-	ID    lenientString `json:"id"`
-	Model lenientString `json:"model"`
-	Usage *usage        `json:"usage"`
-}
-
-type usage struct {
-	InputTokens              lenientCount   `json:"input_tokens"`
-	OutputTokens             lenientCount   `json:"output_tokens"`
-	CacheReadInputTokens     lenientCount   `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens lenientCount   `json:"cache_creation_input_tokens"`
-	ServerToolUse            *serverToolUse `json:"server_tool_use"`
-}
-
-// serverToolUse is the nested usage.server_tool_use object; nil when absent.
-type serverToolUse struct {
-	WebSearchRequests lenientCount `json:"web_search_requests"`
-}
-
-// lenientString unmarshals a JSON string; any other type is an absent field.
-type lenientString string
-
-func (s *lenientString) UnmarshalJSON(b []byte) error {
-	var v string
-	if err := sonic.Unmarshal(b, &v); err == nil {
-		*s = lenientString(v)
-	}
-	return nil
-}
-
-// lenientCount accepts any JSON number, truncated toward zero; values outside
-// [0, math.MaxUint64] and non-number tokens are treated as absent (0).
-type lenientCount uint64
-
-func (c *lenientCount) UnmarshalJSON(b []byte) error {
-	var u uint64
-	if err := sonic.Unmarshal(b, &u); err == nil {
-		*c = lenientCount(u)
-		return nil
-	}
-	var f float64
-	if err := sonic.Unmarshal(b, &f); err == nil && f >= 0 && f < 18446744073709551616.0 {
-		*c = lenientCount(uint64(f))
-	}
-	return nil
-}
-
-// UnmarshalJSON on usage absorbs a non-object value as an absent subtree.
-func (u *usage) UnmarshalJSON(b []byte) error {
-	type usageAlias usage // drops the method set, avoiding recursion
-	var a usageAlias
-	if err := sonic.Unmarshal(b, &a); err == nil {
-		*u = usage(a)
-	}
-	return nil
-}
-
-// UnmarshalJSON on serverToolUse absorbs a non-object value the same way.
-func (s *serverToolUse) UnmarshalJSON(b []byte) error {
-	type stuAlias serverToolUse
-	var a stuAlias
-	if err := sonic.Unmarshal(b, &a); err == nil {
-		*s = serverToolUse(a)
-	}
-	return nil
-}
-
-// sonnet5StandardFrom is the intro->standard boundary for Sonnet 5. Intro
-// pricing runs through 2026-08-31 inclusive; standard applies from 2026-09-01
-// onward. Selection is a lexicographic compare of the turn's ISO-8601 date
-// prefix ("YYYY-MM-DD") against this string — monotonic for zero-padded dates,
-// no timezone math.
-const sonnet5StandardFrom = "2026-09-01"
-
-// ratesForModel returns (inputPerMTok, outputPerMTok) for a model string.
-// datePrefix is the turn's ISO-8601 timestamp (only its leading 10-char
-// "YYYY-MM-DD" is consulted, and only for the sonnet-5 family).
-func ratesForModel(model, datePrefix string) (float64, float64) {
-	lower := strings.ToLower(model)
-	switch {
-	// fable/mythos first: the Fable family bills at $10/$50 and must win
-	// before any substring that could collide.
-	case strings.Contains(lower, "fable"), strings.Contains(lower, "mythos"):
-		return 10.0, 50.0
-	case strings.Contains(lower, "opus"):
-		return 5.0, 25.0
-	case strings.Contains(lower, "haiku"):
-		return 1.0, 5.0
-	// sonnet-5 BEFORE the generic sonnet default. "sonnet-5" does NOT match
-	// "claude-sonnet-4-5" (no such substring), so Sonnet 4.5 keeps the
-	// generic sonnet rates below, date-independent.
-	case strings.Contains(lower, "sonnet-5"):
-		if len(datePrefix) >= 10 && datePrefix[:10] >= sonnet5StandardFrom {
-			return 3.0, 15.0 // standard
-		}
-		return 2.0, 10.0 // intro
-	default: // sonnet or unknown -> sonnet
-		return 3.0, 15.0
-	}
-}
-
-// webSearchCostUSD is the flat charge per server-side web search request
-// (billed $10 / 1,000), added on top of token cost. Matches SPEC.md.
-const webSearchCostUSD = 0.01
-
-// costForTurn computes the dollar cost of one assistant turn. datePrefix is
-// the turn's ISO-8601 timestamp, threaded through for date-aware sonnet-5.
-func costForTurn(u *usage, model, datePrefix string) float64 {
-	if u == nil {
-		return 0
-	}
-	inputRate, outputRate := ratesForModel(model, datePrefix)
-	tokenCost := (float64(u.InputTokens)*inputRate +
-		float64(u.CacheReadInputTokens)*inputRate*0.10 +
-		float64(u.CacheCreationInputTokens)*inputRate*1.25 +
-		float64(u.OutputTokens)*outputRate) / 1_000_000.0
-	var webSearches uint64
-	if u.ServerToolUse != nil {
-		webSearches = uint64(u.ServerToolUse.WebSearchRequests)
-	}
-	return tokenCost + float64(webSearches)*webSearchCostUSD
-}
-
-// parseISO8601 parses an ISO 8601 timestamp (with optional Z suffix) to a
-// Unix epoch float64. Returns (0, false) on failure.
+// parseISO8601 parses an ISO 8601 timestamp (with an optional Z suffix or
+// offset; none means UTC) to a Unix epoch float64. Returns (0, false) on
+// failure.
 func parseISO8601(timestamp string) (float64, bool) {
 	if timestamp == "" {
 		return 0, false
@@ -367,10 +240,10 @@ func parseISO8601(timestamp string) (float64, bool) {
 		normalized += "+00:00"
 	}
 
-	// Try RFC3339Nano first (most common), then RFC3339.
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, normalized); err == nil {
-			return float64(t.UnixNano()) / 1e9, true
+	// Try RFC3339Nano first (most common), then RFC3339, then no zone.
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, zonelessLayout} {
+		if parsed, err := time.Parse(layout, normalized); err == nil {
+			return float64(parsed.UnixNano()) / 1e9, true
 		}
 	}
 	return 0, false
@@ -389,160 +262,34 @@ func walkGroup(paths []string, periodCutoff, winStart float64) groupResult {
 	seenIDs := make(map[string]struct{})
 
 	for _, path := range paths {
-		file, err := openTranscript(path)
-		if err != nil {
-			continue
-		}
-		scanner := bufio.NewScanner(file)
-		// Increase token buffer for long lines (some JSONL entries can be large).
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 4*1024*1024)
-
-		for scanner.Scan() {
-			// scanner.Bytes() aliases the scanner buffer (no allocation); the
-			// parse consumes it before the next Scan(), so aliasing is safe.
-			// Avoids the Text()+[]byte() double copy per line.
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
+		forEachTranscriptLine(path, func(line []byte) {
+			turn, ok := readTurn(line)
+			if !ok || !turn.isAssistant {
+				return
 			}
-
-			var e entry
-			if err := sonic.Unmarshal(line, &e); err != nil {
-				continue
-			}
-
-			msg := e.Message
-			if msg == nil || msg.Role != "assistant" {
-				continue
-			}
-
-			// Dedup by message ID (if present).
-			if msg.ID != "" {
-				if _, already := seenIDs[string(msg.ID)]; already {
-					continue
+			if turn.messageID != "" {
+				if _, already := seenIDs[turn.messageID]; already {
+					return
 				}
-				seenIDs[string(msg.ID)] = struct{}{}
+				seenIDs[turn.messageID] = struct{}{}
 			}
-
-			// Timestamp must be parseable and in range.
-			if e.Timestamp == "" {
-				continue
+			if turn.timestamp == "" {
+				return
 			}
-			ts, ok := parseISO8601(string(e.Timestamp))
-			if !ok || ts < earliest {
-				continue
+			timestamp, ok := parseISO8601(turn.timestamp)
+			if !ok || timestamp < earliest {
+				return
 			}
-
-			cost := costForTurn(msg.Usage, string(msg.Model), string(e.Timestamp))
-			if ts >= periodCutoff {
+			cost := costFor(turn.usage, turn.model)
+			if timestamp >= periodCutoff {
 				result.trailing += cost
 			}
-			if ts >= winStart {
+			if timestamp >= winStart {
 				result.window += cost
 			}
-		}
-		file.Close()
+		})
 	}
 	return result
-}
-
-// groupKey identifies a unique (slug, session) pair.
-type groupKey struct {
-	slug      string
-	sessionID string
-}
-
-// discoverGroups finds all JSONL files under every root, applies the mtime
-// filter, and groups them by (slug, session_id). Groups merge naturally
-// across roots: same (slug, session_id) on two roots concatenates the path
-// lists, and dedup happens later in walkGroup via seenIDs on message.id.
-func discoverGroups(roots []resolvedRoot, earliest float64) map[groupKey][]string {
-	groups := make(map[groupKey][]string)
-	claimed := make(map[string]struct{})
-	earliestTime := time.Unix(0, int64(earliest*1e9))
-
-	for _, resolved := range roots {
-		root := resolved.Path
-		skippedSuffixes := 0
-		slugEntries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, slugEntry := range slugEntries {
-			if !slugEntry.IsDir() {
-				continue
-			}
-			slug := slugEntry.Name()
-			slugDir := filepath.Join(root, slug)
-			entries, err := os.ReadDir(slugDir)
-			if err != nil {
-				continue
-			}
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					sessionID, ok := parentSessionID(entry.Name())
-					if !ok {
-						skippedSuffixes++
-						continue
-					}
-					path := filepath.Join(slugDir, entry.Name())
-					info, err := entry.Info()
-					if err != nil || !info.Mode().IsRegular() {
-						continue
-					}
-					if info.ModTime().Before(earliestTime) {
-						continue
-					}
-					key := slug + "\x00" + sessionID + "\x00"
-					if _, exists := claimed[key]; exists {
-						continue
-					}
-					claimed[key] = struct{}{}
-					group := groupKey{slug: slug, sessionID: sessionID}
-					groups[group] = append(groups[group], path)
-					continue
-				}
-				sessionID := entry.Name()
-				subagentsDir := filepath.Join(slugDir, sessionID, "subagents")
-				subEntries, err := os.ReadDir(subagentsDir)
-				if err != nil {
-					continue
-				}
-				for _, subEntry := range subEntries {
-					if subEntry.IsDir() {
-						continue
-					}
-					agentID, ok := subagentAgentID(subEntry.Name())
-					if !ok {
-						skippedSuffixes++
-						continue
-					}
-					info, err := subEntry.Info()
-					if err != nil || !info.Mode().IsRegular() {
-						continue
-					}
-					if info.ModTime().Before(earliestTime) {
-						continue
-					}
-					key := slug + "\x00" + sessionID + "\x00" + agentID
-					if _, exists := claimed[key]; exists {
-						continue
-					}
-					claimed[key] = struct{}{}
-					group := groupKey{slug: slug, sessionID: sessionID}
-					groups[group] = append(groups[group],
-						filepath.Join(subagentsDir, subEntry.Name()))
-				}
-			}
-		}
-		if resolved.FromArchive && skippedSuffixes > 0 {
-			fmt.Fprintf(os.Stderr,
-				"walker: %s: skipped %d files with an unrecognized suffix\n",
-				root, skippedSuffixes)
-		}
-	}
-	return groups
 }
 
 // output is the JSON shape we print to stdout.
@@ -579,6 +326,8 @@ func main() {
 		case "events":
 			runEvents(raw[1:])
 			return
+		case "pace-hourly":
+			os.Exit(runPaceHourly(raw[1:]))
 		}
 		first := raw[0]
 		// Any non-flag first positional that didn't match a subcommand is
@@ -607,7 +356,7 @@ func runCost(rawArgs []string) {
 
 	roots := ResolveRoots(args.projectsRoot, args.projectsRootExplicit,
 		args.extraProjectsRoots, args.archiveRoots, args.readConfig)
-	groups := discoverGroups(roots, earliest)
+	groups := discoverGroups(roots, earliest, true)
 
 	// Count totals before we consume the map.
 	totalGroups := uint64(len(groups))
@@ -673,12 +422,8 @@ func runCost(rawArgs []string) {
 		ElapsedMS:   elapsedMS,
 	}
 
-	// Marshal with 6-decimal precision matching the Rust reference output.
-	// encoding/json will use shortest representation, so we format manually.
 	fmt.Printf(
 		"{\"trailing_usd\":%.6f,\"window_usd\":%.6f,\"files_walked\":%d,\"groups\":%d,\"elapsed_ms\":%d}\n",
 		out.TrailingUSD, out.WindowUSD, out.FilesWalked, out.Groups, out.ElapsedMS,
 	)
-
-	_ = out // fields printed above via fmt.Printf
 }

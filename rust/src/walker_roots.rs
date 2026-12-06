@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -204,7 +205,8 @@ fn archive_roots_in_effective_order(
     }
     for archive_path in cli_archives.iter().chain(config_archives.iter()) {
         if !archive_path.is_dir() {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "walker: archive root not a directory, skipping: {}",
                 archive_path.display()
             );

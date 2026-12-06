@@ -17,11 +17,8 @@ import (
 	"os"
 	"runtime"
 	"sort"
-	"strings"
 	"sync"
 	"time"
-
-	"github.com/bytedance/sonic"
 )
 
 // eventsArguments mirrors cost-mode arguments, but --win-start is OPTIONAL here
@@ -140,59 +137,33 @@ func walkGroupEvents(paths []string, slug, sessionID string, cutoff float64) []e
 	seenIDs := make(map[string]struct{})
 
 	for _, path := range paths {
-		file, err := openTranscript(path)
-		if err != nil {
-			continue
-		}
-		scanner := bufio.NewScanner(file)
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 4*1024*1024)
-
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
+		forEachTranscriptLine(path, func(line []byte) {
+			turn, ok := readTurn(line)
+			if !ok || !turn.isAssistant {
+				return
 			}
-
-			var e entry
-			if err := sonic.Unmarshal([]byte(line), &e); err != nil {
-				continue
-			}
-
-			msg := e.Message
-			if msg == nil || msg.Role != "assistant" {
-				continue
-			}
-
-			// Dedup by message ID (if present).
-			if msg.ID != "" {
-				if _, already := seenIDs[string(msg.ID)]; already {
-					continue
+			if turn.messageID != "" {
+				if _, already := seenIDs[turn.messageID]; already {
+					return
 				}
-				seenIDs[string(msg.ID)] = struct{}{}
+				seenIDs[turn.messageID] = struct{}{}
 			}
-
-			// Timestamp must be parseable and in range.
-			if e.Timestamp == "" {
-				continue
+			if turn.timestamp == "" {
+				return
 			}
-			ts, ok := parseISO8601(string(e.Timestamp))
-			if !ok || ts < cutoff {
-				continue
+			timestamp, ok := parseISO8601(turn.timestamp)
+			if !ok || timestamp < cutoff {
+				return
 			}
-
-			model := strings.ToLower(string(msg.Model))
-			usd := costForTurn(msg.Usage, model, string(e.Timestamp))
-
+			model := lowercaseASCII(turn.model)
 			records = append(records, eventRecord{
-				TS:        ts,
-				USD:       usd,
+				TS:        timestamp,
+				USD:       costFor(turn.usage, model),
 				Model:     model,
 				SessionID: sessionID,
 				Slug:      slug,
 			})
-		}
-		file.Close()
+		})
 	}
 	return records
 }
@@ -218,12 +189,12 @@ func runEvents(rawArgs []string) {
 	roots := ResolveRoots(primary, primaryExplicit, args.extraProjectsRoots,
 		args.archiveRoots, args.readConfig)
 	if len(roots) == 0 {
-		// Primary root doesn't exist — emit nothing, exit 0 (matches cost-mode
+		// Primary root doesn't exist - emit nothing, exit 0 (matches cost-mode
 		// empty-fleet behavior).
 		return
 	}
 
-	groups := discoverGroups(roots, cutoff)
+	groups := discoverGroups(roots, cutoff, true)
 
 	// Collect groups (key + paths) for concurrent processing.
 	type groupWork struct {
@@ -261,7 +232,7 @@ func runEvents(rawArgs []string) {
 		records = append(records, v...)
 	}
 
-	// Sort for deterministic output: (ts, session_id, model) — matches the
+	// Sort for deterministic output: (ts, session_id, model) - matches the
 	// multiset tiebreaker in SPEC §events §Ordering.
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].TS != records[j].TS {

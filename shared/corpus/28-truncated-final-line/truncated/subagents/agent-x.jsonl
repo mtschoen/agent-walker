@@ -1,0 +1,1 @@
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "tr-cut", "model": "claude-opus-4-7", "usage": {"input_tokens": 9000, "output_tokens": 1000, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}

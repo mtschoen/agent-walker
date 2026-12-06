@@ -5,10 +5,15 @@
        Without this, a non-ASCII search pattern arrives transcoded to the
        system codepage (e.g. cp1252) and can never byte-match UTF-8
        transcript content. The value must be exactly "UTF-8", no
-       surrounding whitespace. -->
+       surrounding whitespace.
+       longPathAware lets the narrow and wide file APIs (and so
+       std::filesystem) open paths of 260 characters or more when the
+       machine has LongPathsEnabled=1 (Windows 10 1607+). Without it the
+       walker silently skips every transcript under such a path. -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
 </assembly>

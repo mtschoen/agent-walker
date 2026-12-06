@@ -1,0 +1,18 @@
+{
+  "args": [
+    "--win-start",
+    "1e-400",
+    "--now",
+    "7200",
+    "--projects-root",
+    "{root}"
+  ],
+  "buckets": 3,
+  "exit": 0,
+  "hourly": [
+    0.0,
+    0.6525,
+    0.0
+  ],
+  "source_tree": "pace_hourly/win_start_zero/root"
+}

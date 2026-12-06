@@ -17,6 +17,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
+from generate_corpus import price_row_cases
+from pricing_model import (
+    WEB_SEARCH_COST_USD,
+    cost_for,
+    normalize_antigravity,
+    price_row,
+)
+
 ROOT = Path(__file__).resolve().parent
 EVENTS_CORPUS = ROOT / "corpus" / "events"
 EXPECTED_PATH = EVENTS_CORPUS / "expected_events.json"
@@ -25,42 +33,6 @@ EXPECTED_PATH = EVENTS_CORPUS / "expected_events.json"
 PIN_NOW = 1_747_900_000.0
 PIN_PERIOD = 86_400
 PIN_WIN_START = PIN_NOW - PIN_PERIOD  # == now - period (default win_start)
-
-
-RATES = {
-    "opus": (5.0, 25.0),
-    "sonnet": (3.0, 15.0),
-    "haiku": (1.0, 5.0),
-}
-
-WEB_SEARCH_COST_USD = 0.01  # flat charge per server-side web search request
-
-
-def _rates_for(model_id: str) -> tuple[float, float]:
-    name = (model_id or "").lower()
-    for family, rates in RATES.items():
-        if family in name:
-            return rates
-    return RATES["sonnet"]
-
-
-def cost(
-    model: str,
-    in_tok: int,
-    out_tok: int,
-    cache_read: int = 0,
-    cache_write: int = 0,
-    web_search_requests: int = 0,
-) -> float:
-    """Compute USD cost for one assistant turn per SPEC.md §Pricing."""
-    input_rate, output_rate = _rates_for(model)
-    token_cost = (
-        in_tok * input_rate
-        + cache_read * input_rate * 0.10
-        + cache_write * input_rate * 1.25
-        + out_tok * output_rate
-    ) / 1_000_000
-    return token_cost + web_search_requests * WEB_SEARCH_COST_USD
 
 
 def iso_z(unix: float) -> str:
@@ -133,14 +105,7 @@ def expected_record(turn_dict: dict, slug: str, session_id: str) -> dict:
     ts = datetime.fromisoformat(
         turn_dict["timestamp"].replace("Z", "+00:00")
     ).timestamp()
-    usd = cost(
-        msg.get("model") or "",
-        int(usage.get("input_tokens") or 0),
-        int(usage.get("output_tokens") or 0),
-        int(usage.get("cache_read_input_tokens") or 0),
-        int(usage.get("cache_creation_input_tokens") or 0),
-        int((usage.get("server_tool_use") or {}).get("web_search_requests") or 0),
-    )
+    usd = cost_for(usage, msg.get("model") or "")
     # Field order fixed: ts, usd, model, session_id, slug
     return {
         "ts": ts,
@@ -351,7 +316,7 @@ def fixture_09_subagent():
     # Subagent file: <slug>/<session>/subagents/agent-x.jsonl
     sub_path = EVENTS_CORPUS / name / slug / session_id / "subagents" / "agent-x.jsonl"
     sub_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(sub_path, "w", encoding="utf-8") as f:
+    with open(sub_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(sub_turn))
         f.write("\n")
     return name, [
@@ -661,9 +626,9 @@ def fixture_14_wrong_typed_usage():
         ),
     ]
     write_fixture(name, slug, session_id, lines)
-    son_in, son_out = RATES["sonnet"]
-    opus_in, opus_out = RATES["opus"]
-    haiku_in, haiku_out = RATES["haiku"]
+    son_in, son_out, _ = price_row("claude-sonnet-4-6")
+    opus_in, opus_out, _ = price_row("claude-opus-4-7")
+    haiku_in, haiku_out, _ = price_row("claude-haiku-4-5")
     return name, [
         rec(t, 0.0, "claude-sonnet-4-6"),
         rec(t + 1, 50 * son_out / 1e6, "claude-sonnet-4-6"),
@@ -677,6 +642,70 @@ def fixture_14_wrong_typed_usage():
         rec(t + 8, 2 * WEB_SEARCH_COST_USD, "claude-sonnet-4-6"),
         rec(t + 9, (100 * haiku_in + 50 * haiku_out) / 1e6, "claude-haiku-4-5"),
     ]
+
+
+def fixture_15_price_rows():
+    """The same turns as cost fixture 18-price-rows: one per input-or-cache-read
+    row of the pricing table, so the events path prices every row too."""
+    name = "15-price-rows"
+    slug = "project-pi"
+    session_id = "sess-015"
+    turns = []
+    for index, (model, usage) in enumerate(price_row_cases(), start=1):
+        turns.append(
+            {
+                "type": "assistant",
+                "timestamp": iso_z(_IN_WINDOW + index),
+                "message": {
+                    "id": f"msg-015-{index:02d}",
+                    "role": "assistant",
+                    "model": model,
+                    "usage": usage,
+                },
+            }
+        )
+    write_fixture(name, slug, session_id, turns)
+    return name, [expected_record(t, slug, session_id) for t in turns]
+
+
+def fixture_16_antigravity():
+    """An Antigravity brain directory under the root: each PLANNER_RESPONSE
+    is one event with slug "antigravity", the brain directory name as the
+    session id and the lowercased model. A line with no model prices at the
+    default row and reports an empty model (events has no carry-forward);
+    the repeated step index is a duplicate."""
+    name = "16-antigravity"
+    brain = "brain-events"
+
+    def planner(step_index: int, offset: float, model: str | None, **tokens):
+        line = {
+            "type": "PLANNER_RESPONSE",
+            "step_index": step_index,
+            "created_at": iso_z(_IN_WINDOW + offset),
+            **tokens,
+        }
+        if model is not None:
+            line["model"] = model
+        return line
+
+    lines = [
+        {"type": "USER_INPUT", "step_index": 0, "created_at": iso_z(_IN_WINDOW)},
+        planner(1, 1, "Gemini-3-Pro", input_tokens=1000, output_tokens=200),
+        planner(2, 2, "Carbon", input_tokens=3000, cache_read_tokens=4000),
+        planner(2, 3, "Carbon", input_tokens=9000, output_tokens=9000),
+        planner(3, 4, None, input_tokens=500, cache_creation_tokens=700),
+    ]
+    target = EVENTS_CORPUS / name / brain / ".system_generated" / "logs"
+    target.mkdir(parents=True, exist_ok=True)
+    with open(target / "transcript.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for line in lines:
+            f.write(json.dumps(line) + "\n")
+    records = []
+    for line in (lines[1], lines[2], lines[4]):
+        turn_dict = normalize_antigravity(line)
+        turn_dict["message"]["model"] = turn_dict["message"]["model"] or ""
+        records.append(expected_record(turn_dict, "antigravity", brain))
+    return name, records
 
 
 FIXTURES = [
@@ -694,6 +723,8 @@ FIXTURES = [
     fixture_12_many_sessions,
     fixture_13_byte_edges,
     fixture_14_wrong_typed_usage,
+    fixture_15_price_rows,
+    fixture_16_antigravity,
 ]
 
 
@@ -723,7 +754,7 @@ def main() -> None:
         "fixtures": fixtures_map,
     }
 
-    with open(EXPECTED_PATH, "w", encoding="utf-8") as f:
+    with open(EXPECTED_PATH, "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, indent=2)
         f.write("\n")
 

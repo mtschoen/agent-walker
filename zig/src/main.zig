@@ -3,6 +3,9 @@
 //
 // Linux uses raw syscalls via std.os.linux (no libc). Darwin uses libc (std.c)
 // since it has no stable syscall ABI. Windows uses Win32 directly.
+//
+// Over 500 lines because the three platform discovery walks, the cost walk and
+// the shared JSON helpers grew here together; splitting is a separate task.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -10,10 +13,13 @@ const Allocator = std.mem.Allocator;
 const beacons = @import("beacons.zig");
 const search = @import("search.zig");
 const events = @import("events.zig");
+const pace_hourly = @import("pace_hourly.zig");
+const pricing = @import("pricing.zig");
+const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 const archive = @import("archive.zig");
 
-pub const VERSION = "zig/0.1.1";
+pub const VERSION = "zig/0.2.0";
 pub const is_windows = builtin.os.tag == .windows;
 pub const is_darwin = builtin.os.tag == .macos;
 
@@ -76,6 +82,7 @@ pub const platform = if (is_windows) struct {
     extern "kernel32" fn GetSystemTimeAsFileTime(*FILETIME) callconv(.winapi) void;
     extern "kernel32" fn QueryPerformanceCounter(*LARGE_INTEGER) callconv(.winapi) BOOL;
     extern "kernel32" fn QueryPerformanceFrequency(*LARGE_INTEGER) callconv(.winapi) BOOL;
+    pub extern "kernel32" fn GetFullPathNameW(lpFileName: [*:0]const u16, nBufferLength: u32, lpBuffer: ?[*]u16, lpFilePart: ?*?[*:0]u16) callconv(.winapi) u32;
     pub extern "kernel32" fn GetFileAttributesExW([*:0]const u16, u32, *WIN32_FILE_ATTRIBUTE_DATA) callconv(.winapi) BOOL;
     extern "kernel32" fn GetCommandLineW() callconv(.winapi) [*:0]const u16;
     extern "kernel32" fn GetEnvironmentVariableW([*:0]const u16, [*]u16, u32) callconv(.winapi) u32;
@@ -193,12 +200,41 @@ pub fn writeStderr(bytes: []const u8) void {
     }
 }
 
+/// The Win32 wide form of `path`, made absolute and verbatim (`\\?\C:\...`,
+/// or `\\?\UNC\server\share\...`) so Win32 calls are not capped at MAX_PATH:
+/// without the longPathAware manifest every call on a path of 260 or more
+/// characters fails, and discovery then kept such a file unpruned (mtimeOk
+/// fails open) yet could not read it, or never listed a long slug directory.
+/// GetFullPathNameW resolves relative paths, `/`, `.` and `..` first, since a
+/// verbatim path skips that step. The same conversion Rust's std applies.
+pub fn widePath(alloc: Allocator, path: []const u8) ![:0]u16 {
+    const wide = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path);
+    defer alloc.free(wide);
+    const needed = platform.GetFullPathNameW(wide.ptr, 0, null, null);
+    if (needed == 0) return error.BadPath;
+    const full = try alloc.alloc(u16, needed);
+    defer alloc.free(full);
+    const written = platform.GetFullPathNameW(wide.ptr, needed, full.ptr, null);
+    if (written == 0 or written >= needed) return error.BadPath;
+    const resolved = full[0..written];
+    const verbatim = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
+    const device = std.unicode.utf8ToUtf16LeStringLiteral("\\\\.\\");
+    if (std.mem.startsWith(u16, resolved, verbatim) or std.mem.startsWith(u16, resolved, device)) {
+        return alloc.dupeSentinel(u16, resolved, 0);
+    }
+    const unc = std.unicode.utf8ToUtf16LeStringLiteral("\\\\");
+    if (std.mem.startsWith(u16, resolved, unc)) {
+        return std.mem.concatWithSentinel(alloc, u16, &.{ std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\UNC\\"), resolved[2..] }, 0);
+    }
+    return std.mem.concatWithSentinel(alloc, u16, &.{ verbatim, resolved }, 0);
+}
+
 // ─── File I/O abstraction ────────────────────────────────────────────────────
 
 fn fileOpen(alloc: Allocator, path: []const u8) !PlatformFd {
     if (is_windows) {
-        const wpath = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path);
-        const h = platform.CreateFileW(wpath.ptr, platform.GENERIC_READ, platform.FILE_SHARE_READ, null, platform.OPEN_EXISTING, platform.FILE_ATTRIBUTE_NORMAL, null) orelse return error.OpenFailed;
+        const wide_path = try widePath(alloc, path);
+        const h = platform.CreateFileW(wide_path.ptr, platform.GENERIC_READ, platform.FILE_SHARE_READ, null, platform.OPEN_EXISTING, platform.FILE_ATTRIBUTE_NORMAL, null) orelse return error.OpenFailed;
         if (h == platform.INVALID_HANDLE_VALUE) return error.OpenFailed;
         return h;
     } else if (is_darwin) {
@@ -342,13 +378,98 @@ test "first-line reader stops near metadata newline" {
     try std.testing.expectEqual(@as(usize, 12288), source.bytes_read);
 }
 
+// Tests in imported files only run when something references the file.
+test {
+    _ = pricing;
+    _ = turn_reader;
+    _ = pace_hourly;
+    _ = events;
+}
+
+test "a group walks its parent first, then the rest in byte order of logical file name" {
+    var paths = [_][]const u8{
+        "root/slug/sid/subagents/agent-b.jsonl",
+        "root/slug/sid/subagents/agent-a.jsonl",
+        "root/slug/sid/subagents/agent-a-b.jsonl.zst",
+        "archive/host/slug/sid.jsonl.zst",
+        "root/slug/sid/subagents/agent-B.jsonl",
+    };
+    sortGroupPaths("sid", &paths);
+    const expected = [_][]const u8{
+        "archive/host/slug/sid.jsonl.zst",
+        "root/slug/sid/subagents/agent-B.jsonl",
+        "root/slug/sid/subagents/agent-a-b.jsonl.zst",
+        "root/slug/sid/subagents/agent-a.jsonl",
+        "root/slug/sid/subagents/agent-b.jsonl",
+    };
+    for (expected, paths) |want, got| try std.testing.expectEqualStrings(want, got);
+}
+
+test "the first subagent file by name claims a shared message id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Discovery listed the two files in reverse name order; each claims "shared".
+    var paths = [_][]const u8{ "slug/sid/subagents/agent-b.jsonl", "slug/sid/subagents/agent-a.jsonl" };
+    const line_for_a = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"shared\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
+    const line_for_b = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"shared\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5000000}}}";
+    sortGroupPaths("sid", &paths);
+    var seen = std.StringHashMap(void).init(alloc);
+    var trailing: f64 = 0.0;
+    var window: f64 = 0.0;
+    for (paths) |path| {
+        const line = if (std.mem.endsWith(u8, path, "agent-a.jsonl")) line_for_a else line_for_b;
+        processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
+}
+
+test "a cost line with trailing content is skipped and does not claim its id" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"m\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
+    var seen = std.StringHashMap(void).init(alloc);
+    var trailing: f64 = 0.0;
+    var window: f64 = 0.0;
+    processLine(alloc, line ++ " xyz", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "{\"x\":1}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    try std.testing.expectEqual(@as(f64, 0.0), trailing);
+    processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
+}
+
+test "widePath makes Win32 paths absolute and verbatim" {
+    if (!is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const cases = [_]struct { input: []const u8, expected: []const u8 }{
+        .{ .input = "C:/projects/../slug/a.jsonl", .expected = "\\\\?\\C:\\slug\\a.jsonl" },
+        .{ .input = "\\\\server\\share\\a.jsonl", .expected = "\\\\?\\UNC\\server\\share\\a.jsonl" },
+        .{ .input = "\\\\?\\C:\\already", .expected = "\\\\?\\C:\\already" },
+        .{ .input = "C:\\slug\\*", .expected = "\\\\?\\C:\\slug\\*" },
+    };
+    for (cases) |case| {
+        const wide = try widePath(alloc, case.input);
+        try std.testing.expectEqualStrings(case.expected, try std.unicode.utf16LeToUtf8Alloc(alloc, wide));
+    }
+    const relative = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "slug/a.jsonl"));
+    try std.testing.expect(std.mem.startsWith(u8, relative, "\\\\?\\"));
+    try std.testing.expect(std.mem.endsWith(u8, relative, "\\slug\\a.jsonl"));
+    const long_name: [300]u8 = @splat('x');
+    const long_wide = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "C:/" ++ long_name));
+    try std.testing.expectEqualStrings("\\\\?\\C:\\" ++ long_name, long_wide);
+}
+
 // ─── mtime filter ────────────────────────────────────────────────────────────
 
 fn mtimeOk(alloc: Allocator, path: []const u8, earliest: f64) bool {
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return true;
+        const wide_path = widePath(alloc, path) catch return true;
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return true;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return true;
         return info.ftLastWriteTime.toUnix() >= earliest;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return true;
@@ -610,6 +731,7 @@ const HELP =
     \\    cost              Trailing + window USD over the transcript fleet (default)
     \\    search <pattern>  Cross-root/-machine content search over transcripts
     \\    events            One NDJSON line per assistant turn (ts, usd, model, session)
+    \\    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     \\    beacons-latest    Most recent <progress-beacon> for a session
     \\    beacons-history   Calibration bias_factor over begin/end beacon pairs
     \\
@@ -621,6 +743,11 @@ const HELP =
     \\    --archive-root <path>         Compressed archive root; repeatable.
     \\    --no-config                   Skip ~/.claude/walker-roots.json extras.
     \\    --now <unix>                  Pin "now" (default: wall clock; for tests).
+    \\
+    \\PACE-HOURLY OPTIONS:
+    \\    --win-start <unix>            Required. Window start; bucket 0 begins here.
+    \\    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    \\    (plus the root flags and --now above; no --period)
     \\
     \\GLOBAL:
     \\    -h, --help     Show this help.
@@ -639,59 +766,13 @@ fn isHelpFlag(s: []const u8) bool {
 fn wantsHelp(argv: [][]const u8) bool {
     if (argv.len == 0) return true;
     if (isHelpFlag(argv[0])) return true;
-    const subs = [_][]const u8{ "cost", "beacons-latest", "beacons-history", "search", "events" };
+    const subs = [_][]const u8{ "cost", "beacons-latest", "beacons-history", "search", "events", "pace-hourly" };
     for (subs) |s| {
         if (std.mem.eql(u8, argv[0], s)) {
             return argv.len > 1 and isHelpFlag(argv[1]);
         }
     }
     return false;
-}
-
-// ─── Pricing ─────────────────────────────────────────────────────────────────
-
-/// Flat charge per server-side web search request (billed $10 / 1,000),
-/// added on top of token cost. Matches SPEC.md and the Python reference.
-pub const WEB_SEARCH_COST_USD: f64 = 0.01;
-
-/// Sonnet 5 intro->standard boundary. Intro pricing runs through 2026-08-31
-/// inclusive; standard applies from 2026-09-01 onward. Selection is a
-/// lexicographic compare of the turn's ISO-8601 date prefix ("YYYY-MM-DD")
-/// against this string — monotonic for zero-padded dates, no timezone math.
-pub const SONNET5_STANDARD_FROM = "2026-09-01";
-
-/// `date_prefix` is the turn's ISO-8601 timestamp (only its leading 10-char
-/// "YYYY-MM-DD" is consulted, and only for the sonnet-5 family).
-pub fn modelCost(inp: u64, out_: u64, cr: u64, cw: u64, web_searches: u64, model: []const u8, date_prefix: []const u8) f64 {
-    var buf: [256]u8 = undefined;
-    const n = @min(model.len, buf.len);
-    const lo = std.ascii.lowerString(buf[0..n], model[0..n]);
-    // Ordered family match; see SPEC.md. fable/mythos first ($10/$50), then
-    // opus, haiku, then date-aware sonnet-5, then the generic sonnet default.
-    var ir: f64 = 3.0;
-    var or_: f64 = 15.0;
-    if (std.mem.indexOf(u8, lo, "fable") != null or std.mem.indexOf(u8, lo, "mythos") != null) {
-        ir = 10.0;
-        or_ = 50.0;
-    } else if (std.mem.indexOf(u8, lo, "opus") != null) {
-        ir = 5.0;
-        or_ = 25.0;
-    } else if (std.mem.indexOf(u8, lo, "haiku") != null) {
-        ir = 1.0;
-        or_ = 5.0;
-    } else if (std.mem.indexOf(u8, lo, "sonnet-5") != null) {
-        // "sonnet-5" does NOT match "claude-sonnet-4-5" (no such substring),
-        // so Sonnet 4.5 keeps the generic sonnet default below.
-        const standard = date_prefix.len >= 10 and
-            std.mem.order(u8, date_prefix[0..10], SONNET5_STANDARD_FROM) != .lt;
-        ir = if (standard) 3.0 else 2.0;
-        or_ = if (standard) 15.0 else 10.0;
-    }
-    const token_cost = (@as(f64, @floatFromInt(inp)) * ir +
-        @as(f64, @floatFromInt(cr)) * ir * 0.10 +
-        @as(f64, @floatFromInt(cw)) * ir * 1.25 +
-        @as(f64, @floatFromInt(out_)) * or_) / 1_000_000.0;
-    return token_cost + @as(f64, @floatFromInt(web_searches)) * WEB_SEARCH_COST_USD;
 }
 
 // ─── ISO 8601 ────────────────────────────────────────────────────────────────
@@ -842,8 +923,8 @@ pub fn parseU64Value(scanner: *std.json.Scanner, alloc: Allocator) !u64 {
         .number, .allocated_number => |s| s,
         else => return 0,
     };
-    if (std.fmt.parseInt(i64, slice, 10)) |n| {
-        return if (n >= 0) @intCast(n) else 0;
+    if (std.fmt.parseInt(u64, slice, 10)) |n| {
+        return n;
     } else |_| {}
     // A scanner `.number` token is always a valid JSON number, which
     // parseFloat accepts; the same-line catch keeps the impossible-failure
@@ -895,99 +976,23 @@ fn processLine(
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return;
 
-    var scanner = std.json.Scanner.initCompleteInput(alloc, line);
-    defer scanner.deinit();
+    const turn = turn_reader.readTurn(alloc, line) orelse return;
+    if (!turn.is_assistant) return;
 
-    if (!(enterObject(&scanner) catch return)) return;
-
-    var role_assistant = false;
-    var id_str: ?[]const u8 = null;
-    var ts_value: ?f64 = null;
-    // Raw timestamp string, retained for date-aware sonnet-5 pricing. The
-    // slice points into `line` or the arena; both outlive the modelCost call.
-    var ts_date: []const u8 = "";
-    var model: []const u8 = "";
-    var inp: u64 = 0;
-    var out_: u64 = 0;
-    var cr: u64 = 0;
-    var cw: u64 = 0;
-    var web_searches: u64 = 0;
-
-    while (true) {
-        const key = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-        if (std.mem.eql(u8, key, "message")) {
-            if (!(enterObject(&scanner) catch return)) continue;
-            while (true) {
-                const mkey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                if (std.mem.eql(u8, mkey, "role")) {
-                    const v = parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| role_assistant = std.mem.eql(u8, s, "assistant");
-                } else if (std.mem.eql(u8, mkey, "id")) {
-                    id_str = parseStringValue(&scanner, alloc) catch return;
-                } else if (std.mem.eql(u8, mkey, "model")) {
-                    const v = parseStringValue(&scanner, alloc) catch return;
-                    if (v) |s| model = s;
-                } else if (std.mem.eql(u8, mkey, "usage")) {
-                    if (!(enterObject(&scanner) catch return)) continue;
-                    while (true) {
-                        const ukey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                        if (std.mem.eql(u8, ukey, "input_tokens")) {
-                            inp = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "output_tokens")) {
-                            out_ = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_read_input_tokens")) {
-                            cr = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "cache_creation_input_tokens")) {
-                            cw = parseU64Value(&scanner, alloc) catch return;
-                        } else if (std.mem.eql(u8, ukey, "server_tool_use")) {
-                            // Nested object: descend for web_search_requests.
-                            if (enterObject(&scanner) catch return) {
-                                while (true) {
-                                    const skey = (parseObjectKey(&scanner, alloc) catch return) orelse break;
-                                    if (std.mem.eql(u8, skey, "web_search_requests")) {
-                                        web_searches = parseU64Value(&scanner, alloc) catch return;
-                                    } else {
-                                        scanner.skipValue() catch return;
-                                    }
-                                }
-                            }
-                        } else {
-                            scanner.skipValue() catch return;
-                        }
-                    }
-                } else {
-                    scanner.skipValue() catch return;
-                }
-            }
-        } else if (std.mem.eql(u8, key, "timestamp")) {
-            const v = parseStringValue(&scanner, alloc) catch return;
-            if (v) |s| {
-                ts_value = parseTs(s) catch null;
-                ts_date = s;
-            }
-        } else {
-            scanner.skipValue() catch return;
-        }
+    if (turn.message_id.len > 0) {
+        if (seen.contains(turn.message_id)) return;
+        // alloc is a worker arena: on a put failure the duped key is
+        // reclaimed at arena deinit, so no manual free is needed.
+        const key = alloc.dupe(u8, turn.message_id) catch return;
+        seen.put(key, {}) catch return;
     }
 
-    if (!role_assistant) return;
+    const timestamp_seconds = parseTs(turn.timestamp) catch return;
+    if (timestamp_seconds < earliest) return;
 
-    if (id_str) |id| {
-        if (id.len > 0) {
-            if (seen.contains(id)) return;
-            // alloc is a worker arena: on a put failure the duped key is
-            // reclaimed at arena deinit, so no manual free is needed.
-            const k = alloc.dupe(u8, id) catch return;
-            seen.put(k, {}) catch return;
-        }
-    }
-
-    const ts = ts_value orelse return;
-    if (ts < earliest) return;
-
-    const c = modelCost(inp, out_, cr, cw, web_searches, model, ts_date);
-    if (ts >= pc) trailing.* += c;
-    if (ts >= ws) window.* += c;
+    const cost = pricing.costFor(turn.usage, turn.model);
+    if (timestamp_seconds >= pc) trailing.* += cost;
+    if (timestamp_seconds >= ws) window.* += cost;
 }
 
 // ─── Directory discovery ─────────────────────────────────────────────────────
@@ -1028,10 +1033,10 @@ pub fn isDirectory(path: []const u8) bool {
     defer arena.deinit();
     const alloc = arena.allocator();
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
-        defer alloc.free(wpath);
+        const wide_path = widePath(alloc, path) catch return false;
+        defer alloc.free(wide_path);
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
         return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) != 0;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;
@@ -1117,6 +1122,14 @@ pub fn listSubdirectories(alloc: Allocator, path: []const u8) ![][]const u8 {
 /// (slug,sid) are merged (seen_ids dedup at walk_group time handles
 /// duplicate entries).
 pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !FileMap {
+    return discoverGroups(alloc, roots, earliest, false);
+}
+
+/// `discover`, plus the Antigravity layout when `include_antigravity` is set:
+/// only the modes that count Antigravity turns (cost, events, pace-hourly) ask
+/// for it; beacons and search ignore it. Claude files of every root are
+/// claimed before any Antigravity transcript, as in cpp/discovery.hpp.
+pub fn discoverGroups(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64, include_antigravity: bool) !FileMap {
     var map = FileMap.init(alloc);
     var claimed = std.StringHashMap(void).init(alloc);
     for (roots) |root| {
@@ -1124,23 +1137,7 @@ pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !F
         var skipped_suffixes: u64 = 0;
         var per_root = discoverOneRoot(alloc, root_path, earliest, &skipped_suffixes) catch continue;
         defer per_root.deinit();
-
-        var it = per_root.iterator();
-        while (it.next()) |kv| {
-            // per_root keys are already "slug\x00sid"; the claim key appends
-            // the agent id so a parent and its subagents claim separately.
-            for (kv.value_ptr.*.items) |path| {
-                const base = std.fs.path.basename(path);
-                const agent_id = archive.subagentAgentId(base) orelse "";
-                const claim_key = try std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ kv.key_ptr.*, agent_id });
-                if (claimed.contains(claim_key)) continue;
-                try claimed.put(claim_key, {});
-                const new_key = try alloc.dupe(u8, kv.key_ptr.*);
-                const gop = try map.getOrPut(new_key);
-                if (!gop.found_existing) gop.value_ptr.* = .empty;
-                try gop.value_ptr.*.append(alloc, path);
-            }
-        }
+        try claimGroups(alloc, &map, &claimed, &per_root);
         if (root.from_archive and skipped_suffixes > 0) {
             const message = try std.fmt.allocPrint(
                 alloc,
@@ -1149,6 +1146,109 @@ pub fn discover(alloc: Allocator, roots: []const ResolvedRoot, earliest: f64) !F
             );
             writeStderr(message);
         }
+    }
+    if (include_antigravity) {
+        for (roots) |root| {
+            var per_root = discoverAntigravityOneRoot(alloc, root.path, earliest) catch continue;
+            defer per_root.deinit();
+            try claimGroups(alloc, &map, &claimed, &per_root);
+        }
+    }
+    var groups = map.iterator();
+    while (groups.next()) |group| {
+        const key = group.key_ptr.*;
+        const session_id = key[(std.mem.indexOfScalar(u8, key, 0) orelse 0) + 1 ..];
+        sortGroupPaths(session_id, group.value_ptr.items);
+    }
+    return map;
+}
+
+/// SPEC "Discovery": a group walks its parent transcript `<session_id>.jsonl`
+/// first, then the other files in ascending byte order of file name, an
+/// archive `.jsonl.zst` file ordering by its `.jsonl` name. Directory
+/// enumeration order (getdents64, readdir, FindFirstFileW) is unspecified, and
+/// the first copy of a message id is the one that counts, so it must not leak.
+pub fn sortGroupPaths(session_id: []const u8, paths: [][]const u8) void {
+    std.mem.sort([]const u8, paths, session_id, groupPathLessThan);
+}
+
+fn logicalName(path: []const u8) []const u8 {
+    const name = std.fs.path.basename(path);
+    return if (archive.isCompressedTranscript(name)) name[0 .. name.len - ".zst".len] else name;
+}
+
+fn isParentTranscript(session_id: []const u8, path: []const u8) bool {
+    const name = logicalName(path);
+    return std.mem.startsWith(u8, name, session_id) and std.mem.eql(u8, name[session_id.len..], archive.transcript_suffix);
+}
+
+fn groupPathLessThan(session_id: []const u8, left: []const u8, right: []const u8) bool {
+    const left_is_parent = isParentTranscript(session_id, left);
+    if (left_is_parent != isParentTranscript(session_id, right)) return left_is_parent;
+    return std.mem.lessThan(u8, logicalName(left), logicalName(right));
+}
+
+/// Merge one root's groups into `map`, keeping the first file to claim each
+/// session key. per_root keys are already "slug\x00sid"; the claim key appends
+/// the agent id so a parent and its subagents claim separately.
+fn claimGroups(alloc: Allocator, map: *FileMap, claimed: *std.StringHashMap(void), per_root: *FileMap) !void {
+    var it = per_root.iterator();
+    while (it.next()) |kv| {
+        for (kv.value_ptr.*.items) |path| {
+            const base = std.fs.path.basename(path);
+            const agent_id = archive.subagentAgentId(base) orelse "";
+            const claim_key = try std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ kv.key_ptr.*, agent_id });
+            if (claimed.contains(claim_key)) continue;
+            try claimed.put(claim_key, {});
+            const new_key = try alloc.dupe(u8, kv.key_ptr.*);
+            const gop = try map.getOrPut(new_key);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            try gop.value_ptr.*.append(alloc, path);
+        }
+    }
+}
+
+/// True when `path` names a regular file (not a directory or missing).
+fn isRegularFile(path: []const u8) bool {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    if (is_windows) {
+        const wide_path = widePath(alloc, path) catch return false;
+        var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
+        return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) == 0;
+    } else if (is_darwin) {
+        const terminated_path = alloc.dupeSentinel(u8, path, 0) catch return false;
+        var status: std.c.Stat = undefined;
+        if (std.c.fstatat(std.c.AT.FDCWD, terminated_path, &status, 0) != 0) return false;
+        return (status.mode & 0o170000) == 0o100000;
+    } else {
+        const linux = platform.linux;
+        const terminated_path = alloc.dupeSentinel(u8, path, 0) catch return false;
+        var statx_buf: linux.Statx = std.mem.zeroes(linux.Statx);
+        const result = linux.statx(linux.AT.FDCWD, terminated_path, 0, .{}, &statx_buf);
+        const signed: isize = @bitCast(result);
+        if (signed < 0) return false;
+        return (statx_buf.mode & 0o170000) == 0o100000;
+    }
+}
+
+/// Antigravity layout: a directory directly under `root_path` that holds
+/// .system_generated/logs/transcript.jsonl is one session, keyed
+/// ("antigravity", <directory name>). The same mtime prune applies. The
+/// directory listing goes through listSubdirectories, so it works on every
+/// platform walker (getdents64, FindFirstFileW, libc readdir).
+pub fn discoverAntigravityOneRoot(alloc: Allocator, root_path: []const u8, earliest: f64) !FileMap {
+    var map = FileMap.init(alloc);
+    const brain_dirs = try listSubdirectories(alloc, root_path);
+    for (brain_dirs) |brain_dir| {
+        const path = try std.fmt.allocPrint(alloc, "{s}{c}.system_generated{c}logs{c}transcript.jsonl", .{ brain_dir, PATH_SEP, PATH_SEP, PATH_SEP });
+        if (!isRegularFile(path) or !mtimeOk(alloc, path, earliest)) {
+            alloc.free(path);
+            continue;
+        }
+        try addFile(alloc, &map, "antigravity", std.fs.path.basename(brain_dir), path);
     }
     return map;
 }
@@ -1436,9 +1536,9 @@ fn discoverWindows(alloc: Allocator, root_path: []const u8, earliest: f64, skipp
 fn findFilesWin(alloc: Allocator, pat: []const u8) !std.ArrayList(platform.WIN32_FIND_DATAW) {
     var list: std.ArrayList(platform.WIN32_FIND_DATAW) = .empty;
     if (!is_windows) return list;
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pat);
+    const wide_pattern = try widePath(alloc, pat);
     var fd: platform.WIN32_FIND_DATAW = undefined;
-    const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return list;
+    const h = platform.FindFirstFileW(wide_pattern.ptr, &fd) orelse return list;
     if (h == platform.INVALID_HANDLE_VALUE) return list;
     defer _ = platform.FindClose(h);
     while (true) {
@@ -1522,6 +1622,7 @@ pub fn main() !void {
         if (std.mem.eql(u8, first, "beacons-history")) break :blk "beacons-history";
         if (std.mem.eql(u8, first, "search")) break :blk "search";
         if (std.mem.eql(u8, first, "events")) break :blk "events";
+        if (std.mem.eql(u8, first, "pace-hourly")) break :blk "pace-hourly";
         if (first.len > 0 and first[0] == '-') break :blk "cost";
         std.debug.print("walker: unknown subcommand: {s}\n", .{first});
         usagePointer();
@@ -1544,6 +1645,9 @@ pub fn main() !void {
     if (std.mem.eql(u8, subcommand, "events")) {
         return events.run(gpa, rest);
     }
+    if (std.mem.eql(u8, subcommand, "pace-hourly")) {
+        return pace_hourly.run(gpa, rest);
+    }
     return runCost(gpa, rest);
 }
 
@@ -1563,7 +1667,7 @@ fn runCost(gpa: Allocator, args: [][]const u8) !void {
     const primary = if (cli.root) |r| try alloc.dupe(u8, r) else try defaultRoot(alloc);
     const roots = try walker_roots.resolveRoots(alloc, primary, cli.root != null, cli.extra_roots, cli.archive_roots, cli.read_config);
 
-    var grp_map = try discover(alloc, roots, earliest);
+    var grp_map = try discoverGroups(alloc, roots, earliest, true);
 
     const ngroups = grp_map.count();
     var nfiles: usize = 0;
@@ -1579,11 +1683,14 @@ fn runCost(gpa: Allocator, args: [][]const u8) !void {
 
     const ncpu = std.Thread.getCpuCount() catch 4;
     const nw = @min(8, ncpu);
-    var thr: std.ArrayList(std.Thread) = .empty;
     const wctx = Wctx{ .q = &queue, .acc = &accum, .pc = pc, .ws = cli.win_start };
-    var k: usize = 0;
-    while (k < nw) : (k += 1) try thr.append(alloc, try std.Thread.spawn(.{}, doWork, .{wctx}));
-    for (thr.items) |th| th.join();
+    {
+        // The deferred join also runs when a later spawn fails, so no started
+        // worker outlives the queue, accumulator and arena it reads.
+        var threads = try std.ArrayList(std.Thread).initCapacity(alloc, nw);
+        defer for (threads.items) |thread| thread.join();
+        for (0..nw) |_| threads.appendAssumeCapacity(try std.Thread.spawn(.{}, doWork, .{wctx}));
+    }
 
     const elapsed_ms: u64 = @intCast(@divTrunc((perfNow() - t0) * 1000, frq));
 

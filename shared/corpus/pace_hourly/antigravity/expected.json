@@ -1,0 +1,22 @@
+{
+  "args": [
+    "--win-start",
+    "1778392800",
+    "--now",
+    "1778414400",
+    "--projects-root",
+    "{root}"
+  ],
+  "buckets": 7,
+  "exit": 0,
+  "hourly": [
+    0.0,
+    0.0352,
+    0.0,
+    0.0,
+    0.0,
+    0.0216,
+    0.0
+  ],
+  "source_tree": "21-antigravity"
+}

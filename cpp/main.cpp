@@ -9,6 +9,7 @@
 #include "cost_walk.hpp"
 #include "discovery.hpp"
 #include "events.hpp"
+#include "pace_hourly.hpp"
 #include "pricing.hpp"
 #include "search.hpp"
 #include "walker_roots.hpp"
@@ -61,6 +62,7 @@ SUBCOMMANDS:
     cost              Trailing + window USD over the transcript fleet (default)
     search <pattern>  Cross-root/-machine content search over transcripts
     events            One NDJSON line per assistant turn (ts, usd, model, session)
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
 
@@ -72,6 +74,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -93,7 +100,8 @@ static bool wants_help(const std::vector<std::string> &raw) {
   if (is_help_flag(first))
     return true;
   static const char *const subs[] = {"cost", "beacons-latest",
-                                     "beacons-history", "search", "events"};
+                                     "beacons-history", "search", "events",
+                                     "pace-hourly"};
   for (const char *sub : subs) {
     if (first == sub) {
       return raw.size() > 1 && is_help_flag(raw[1]);
@@ -161,7 +169,7 @@ static Args parse_args(const std::vector<std::string> &argv) {
   return args;
 }
 
-// Shared helpers from common.hpp + pricing.hpp. Pricing (rates_for/cost_for),
+// Shared helpers from common.hpp + pricing.hpp. Pricing (price_row/cost_for),
 // group_key, and file_mtime_to_unix are shared verbatim with events.cpp.
 using walker::cost_for;
 using walker::walk_group;
@@ -205,7 +213,7 @@ static int run_cost(const std::vector<std::string> &argv) {
       args.projects_root, args.extra_projects_roots, args.archive_roots,
       args.read_config);
 
-  GroupMap groups = discover_groups(roots, earliest);
+  GroupMap groups = discover_groups(roots, earliest, true);
 
   size_t total_files = 0;
   for (auto &[key, paths] : groups)
@@ -295,7 +303,8 @@ int main(int argc, char *argv[]) {
   if (!raw.empty()) {
     const std::string &first = raw.front();
     if (first == "cost" || first == "beacons-latest" ||
-        first == "beacons-history" || first == "search" || first == "events") {
+        first == "beacons-history" || first == "search" || first == "events" ||
+        first == "pace-hourly") {
       subcommand = first;
       rest.assign(raw.begin() + 1, raw.end());
     } else if (!first.empty() && first.front() == '-') {
@@ -315,8 +324,10 @@ int main(int argc, char *argv[]) {
     return walker::beacons::run_history(rest);
   if (subcommand == "search")
     return walker::search::run(rest);
+  if (subcommand == "pace-hourly")
+    return walker::pace_hourly::run(rest);
   // subcommand is one of {"cost", "beacons-latest", "beacons-history",
-  // "search", "events"} by construction above; "events" is the final
-  // branch — no trailing fallback needed.
+  // "search", "events", "pace-hourly"} by construction above; "events" is the
+  // final branch, so no trailing fallback is needed.
   return walker::events::run(rest);
 }

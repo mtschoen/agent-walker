@@ -401,10 +401,10 @@ fn stripTrailingSep(path: []const u8) []const u8 {
 fn isExistingDir(alloc: Allocator, path: []const u8) bool {
     if (is_windows) {
         const platform = main.platform;
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
-        defer alloc.free(wpath);
+        const wide_path = main.widePath(alloc, path) catch return false;
+        defer alloc.free(wide_path);
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
-        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;
+        if (platform.GetFileAttributesExW(wide_path.ptr, 0, &info) == 0) return false;
         return (info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) != 0;
     } else if (is_darwin) {
         const zpath = alloc.dupeSentinel(u8, path, 0) catch return false;

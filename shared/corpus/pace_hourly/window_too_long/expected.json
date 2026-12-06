@@ -1,0 +1,12 @@
+{
+  "args": [
+    "--win-start",
+    "0",
+    "--now",
+    "3600000000",
+    "--projects-root",
+    "{root}"
+  ],
+  "exit": 2,
+  "stderr_contains": "window"
+}

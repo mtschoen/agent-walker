@@ -13,8 +13,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from pricing_model import cost_for, normalize_antigravity
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# The price table lives with the model's unit tests (ci/test_pricing_model.py);
+# the price fixtures reuse its rows so the table has one home.
+from ci.test_pricing_model import COST_CASES  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 CORPUS = ROOT / "corpus"
@@ -24,64 +35,6 @@ EXPECTED_PATH = ROOT / "expected.json"
 NOW_UNIX = 1778414400.0
 PERIOD_SECONDS = 86400  # 1 day -> period_cutoff = NOW - 1 day
 WIN_START_UNIX = NOW_UNIX - 6 * 3600  # 6 hours ago
-
-# Pricing: must match SPEC.md.
-WEB_SEARCH_COST_USD = 0.01  # flat charge per server-side web search request
-
-# Sonnet 5 introductory pricing runs through 2026-08-31 inclusive; standard
-# pricing applies from 2026-09-01 onward. We select via a lexicographic
-# compare on the ISO-8601 date prefix (first 10 chars, "YYYY-MM-DD"), which
-# is monotonic for zero-padded dates and sidesteps timezone hair-splitting.
-SONNET5_STANDARD_FROM = "2026-09-01"
-SONNET5_INTRO_RATES = (2.0, 10.0)
-SONNET5_STANDARD_RATES = (3.0, 15.0)
-
-
-def rates_for(model_id: str, date_prefix: str = "") -> tuple[float, float]:
-    name = (model_id or "").lower()
-    # fable/mythos first: the Fable family bills at $10/$50 and must win
-    # before any substring that could collide.
-    if "fable" in name or "mythos" in name:
-        return (10.0, 50.0)
-    if "opus" in name:
-        return (5.0, 25.0)
-    if "haiku" in name:
-        return (1.0, 5.0)
-    # sonnet-5 BEFORE the generic sonnet fallback. "sonnet-5" does NOT match
-    # "claude-sonnet-4-5" (no "sonnet-5" substring there), so 4-5 keeps the
-    # generic sonnet rates below.
-    if "sonnet-5" in name:
-        if date_prefix and date_prefix[:10] >= SONNET5_STANDARD_FROM:
-            return SONNET5_STANDARD_RATES
-        return SONNET5_INTRO_RATES
-    # sonnet — and any unknown model — falls back to sonnet rates.
-    return (3.0, 15.0)
-
-
-def cost_for(usage: dict, model_id: str, date_prefix: str = "") -> float:
-    inp, out = rates_for(model_id, date_prefix)
-
-    def as_int(value) -> int:
-        # SPEC "Lenient per-field parsing": any JSON number is truncated
-        # toward zero and used iff it lands in [0, 2^64); everything else
-        # (strings, objects, out-of-range values) prices as zero.
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return 0
-        whole = int(value)  # truncates floats toward zero
-        return whole if 0 <= whole < 2**64 else 0
-
-    i = as_int(usage.get("input_tokens", 0))
-    r = as_int(usage.get("cache_read_input_tokens", 0))
-    w = as_int(usage.get("cache_creation_input_tokens", 0))
-    o = as_int(usage.get("output_tokens", 0))
-    server_tool_use = usage.get("server_tool_use")
-    web = as_int(
-        server_tool_use.get("web_search_requests", 0)
-        if isinstance(server_tool_use, dict)
-        else 0
-    )
-    token_cost = (i * inp + r * inp * 0.10 + w * inp * 1.25 + o * out) / 1_000_000
-    return token_cost + web * WEB_SEARCH_COST_USD
 
 
 def iso(unix: float) -> str:
@@ -123,11 +76,16 @@ def turn(
     }
 
 
+class Unterminated(str):
+    """A raw final line written without its trailing newline (a transcript
+    cut off mid-write). Only valid as the last entry of a file."""
+
+
 def write_jsonl(path: Path, entries: list[dict | str | bytes]) -> None:
     """Write one entry per line. Dicts are json-dumped; raw strings are
     written verbatim (malformed-line rungs); raw bytes are written as-is
-    (invalid-UTF-8 rungs). Binary mode keeps byte rungs and embedded CR
-    exact on every platform."""
+    (invalid-UTF-8 rungs); an Unterminated string gets no newline. Binary
+    mode keeps byte rungs and embedded CR exact on every platform."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         for entry in entries:
@@ -136,7 +94,8 @@ def write_jsonl(path: Path, entries: list[dict | str | bytes]) -> None:
             else:
                 text = entry if isinstance(entry, str) else json.dumps(entry)
                 f.write(text.encode("utf-8"))
-            f.write(b"\n")
+            if not isinstance(entry, Unterminated):
+                f.write(b"\n")
 
 
 # Replica compresses transcripts at zstd level 10 (packages/replica/replica/
@@ -178,10 +137,8 @@ FRESH = NOW_UNIX - 1800  # 30 min ago: in trailing AND in window
 RECENT = NOW_UNIX - 5 * 3600  # 5h ago: in trailing AND in window
 PRE_WIN = NOW_UNIX - 12 * 3600  # 12h ago: in trailing, NOT in window
 OLD = NOW_UNIX - 2 * 86400  # 2 days ago: out of trailing AND window
-# Future anchor past the Sonnet 5 intro->standard boundary (2026-09-01). It is
-# after NOW so it lands in BOTH buckets (no upper bound on ts), letting the
-# standard-rate branch be exercised and priced.
-SONNET5_STANDARD_TS = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+# Future anchor after NOW so it lands in BOTH buckets (no upper bound on ts).
+FUTURE_TS = datetime(2026, 9, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
 
 
 def fixture_01_single_parent():
@@ -881,55 +838,41 @@ def fixture_14_mythos():
     return slug, {f"{sid}.jsonl": turns}
 
 
-def fixture_15_sonnet5_intro():
-    """Sonnet 5 at an intro-window timestamp (before 2026-09-01) -> $2/$10.
-    FRESH is 2026-05 so it is intro-priced and lands in both buckets."""
-    slug = "15-sonnet5-intro"
-    sid = "sonnet5intro"
-    turns = [
-        turn(
-            "claude-sonnet-5",
-            FRESH,
-            msg_id="s5i1",
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read=10000,
-            cache_write=2000,
-        ),
-    ]
-    return slug, {f"{sid}.jsonl": turns}
-
-
-def fixture_16_sonnet5_standard():
-    """Sonnet 5 at/after the 2026-09-01 boundary -> standard $3/$15.
-    Dated 2026-09-15 (after NOW, so still counted in both buckets)."""
-    slug = "16-sonnet5-standard"
-    sid = "sonnet5std"
-    turns = [
-        turn(
-            "claude-sonnet-5",
-            SONNET5_STANDARD_TS,
-            msg_id="s5s1",
-            input_tokens=1000,
-            output_tokens=500,
-            cache_read=10000,
-            cache_write=2000,
-        ),
-    ]
+def fixture_15_sonnet5():
+    """Sonnet 5 and 5.5 keep their version rates on both sides of September."""
+    slug = "15-sonnet5"
+    sid = "sonnet5"
+    turns = []
+    for model, prefix in (("claude-sonnet-5", "s5"), ("claude-sonnet-5-5", "s55")):
+        for timestamp, suffix in ((FRESH, "pre"), (FUTURE_TS, "post")):
+            turns.append(
+                turn(
+                    model,
+                    timestamp,
+                    msg_id=f"{prefix}{suffix}",
+                    input_tokens=100_000,
+                    output_tokens=500,
+                    cache_read=10000,
+                    cache_write=2000,
+                )
+            )
     return slug, {f"{sid}.jsonl": turns}
 
 
 def fixture_17_sonnet45_noncollision():
     """Regression guard: claude-sonnet-4-5 must NOT match the "sonnet-5"
-    branch (no such substring) and prices at the generic sonnet $3/$15,
-    date-independent. Dated at SONNET5_STANDARD_TS to prove the date rule
-    does not touch it."""
+    branch (no such substring) and prices at the generic sonnet $3/$15.
+    claude-sonnet-50 guards the near miss: it contains the "sonnet-5" stem
+    but its tail ("0") is neither "-", "[" nor end of id (and is not
+    "[-.]5"), so the scan rejects the tail and also prices at the generic
+    sonnet $3/$15. One turn is dated after NOW (FUTURE_TS), so it lands in both buckets
+    like the FRESH turn: no row consults the timestamp."""
     slug = "17-sonnet45-noncollision"
     sid = "sonnet45"
     turns = [
         turn(
             "claude-sonnet-4-5",
-            SONNET5_STANDARD_TS,
+            FUTURE_TS,
             msg_id="s45a",
             input_tokens=1000,
             output_tokens=500,
@@ -945,8 +888,143 @@ def fixture_17_sonnet45_noncollision():
             cache_read=10000,
             cache_write=2000,
         ),
+        turn(
+            "claude-sonnet-50",
+            FRESH,
+            msg_id="s50a",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
     ]
     return slug, {f"{sid}.jsonl": turns}
+
+
+def raw_turn(model: str, ts_unix: float, msg_id: str, usage: dict) -> dict:
+    """An assistant turn carrying `usage` verbatim (nested cache_creation etc.)."""
+    return {
+        "type": "assistant",
+        "timestamp": iso(ts_unix),
+        "message": {"role": "assistant", "id": msg_id, "model": model, "usage": usage},
+    }
+
+
+def _checked_cases(selector) -> list[tuple[str, dict]]:
+    """Rows of the pricing table picked by `selector`, each cross-checked
+    against the table's expected dollars so a drifting model fails loudly."""
+    rows = []
+    for model, usage, expected in COST_CASES:
+        if selector(model, usage):
+            assert abs(cost_for(usage, model) - expected) < 1e-9, (model, usage)
+            rows.append((model, usage))
+    return rows
+
+
+def is_input_or_read_only(usage: dict) -> bool:
+    return set(usage) <= {"input_tokens", "cache_read_input_tokens"}
+
+
+def price_row_cases() -> list[tuple[str, dict]]:
+    """Every table row priced by input and/or cache-read tokens alone."""
+    return _checked_cases(lambda _model, usage: is_input_or_read_only(usage))
+
+
+def price_row_turns(id_prefix: str) -> list[dict]:
+    return [
+        raw_turn(model, FRESH, f"{id_prefix}{index:02d}", usage)
+        for index, (model, usage) in enumerate(price_row_cases(), start=1)
+    ]
+
+
+def fixture_18_price_rows():
+    """One turn per input-or-cache-read-only row of the pricing table."""
+    return "18-price-rows", {"price-rows.jsonl": price_row_turns("pr")}
+
+
+def fixture_19_cache_write_ttl():
+    """The cache-write rows: 1h, 5m, flat, and flat plus a 1h split."""
+    cases = _checked_cases(
+        lambda _model, usage: (
+            "cache_creation" in usage or "cache_creation_input_tokens" in usage
+        )
+    )
+    turns = [
+        raw_turn(model, FRESH, f"cw{index:02d}", usage)
+        for index, (model, usage) in enumerate(cases, start=1)
+    ]
+    return "19-cache-write-ttl", {"cache-write.jsonl": turns}
+
+
+def fixture_20_haiku55_tiers():
+    """The three Haiku 5.5 rows: at, over and cache-read-over the 100k tier."""
+    cases = _checked_cases(lambda model, _usage: "haiku-5-5" in model)
+    turns = [
+        raw_turn(model, FRESH, f"hk{index:02d}", usage)
+        for index, (model, usage) in enumerate(cases, start=1)
+    ]
+    return "20-haiku55-tiers", {"haiku55.jsonl": turns}
+
+
+def planner_response(step_index: int, ts_unix: float, **tokens: int) -> dict:
+    return {
+        "type": "PLANNER_RESPONSE",
+        "step_index": step_index,
+        "created_at": iso(ts_unix),
+        "model": "carbon",
+        **tokens,
+    }
+
+
+def fixture_21_antigravity():
+    """A root holding a normal session and an Antigravity brain transcript.
+    Step 2 repeats with different tokens, so dedup must keep the first."""
+    transcript = [
+        {"type": "USER_INPUT", "step_index": 0, "created_at": iso(FRESH)},
+        planner_response(
+            1,
+            FRESH,
+            input_tokens=1000,
+            cache_read_tokens=2000,
+            cache_creation_tokens=500,
+            output_tokens=100,
+        ),
+        planner_response(
+            2,
+            RECENT,
+            input_tokens=3000,
+            cache_read_tokens=4000,
+            cache_creation_tokens=0,
+            output_tokens=200,
+        ),
+        planner_response(
+            2,
+            RECENT,
+            input_tokens=9000,
+            cache_read_tokens=9000,
+            cache_creation_tokens=9000,
+            output_tokens=9000,
+        ),
+    ]
+    normal = [
+        turn(
+            "claude-sonnet-4-6",
+            FRESH,
+            msg_id="agy-normal",
+            input_tokens=500,
+            output_tokens=100,
+        )
+    ]
+    return "21-antigravity", {
+        "proj/normal.jsonl": normal,
+        "brain-a/.system_generated/logs/transcript.jsonl": transcript,
+    }
+
+
+# Fixtures whose directory is itself a layout root (Antigravity brain
+# directories sit beside the slug directories, not inside one). The aggregate
+# run walks corpus/ as a root, so these are checked per fixture only.
+ROOT_LAYOUT_FIXTURES = {"21-antigravity"}
 
 
 CORPUS_COST_ARCHIVE = ROOT / "corpus" / "cost_archive"
@@ -1080,6 +1158,306 @@ COST_ARCHIVE_SCENARIOS = [
 ]
 
 
+def fixture_22_long_model_ids():
+    """Model ids over 256 bytes price by the same rules as short ones: the
+    first has no family word and takes the default (sonnet) rate; the second
+    hides an upper-case Opus 5.5 marker behind a long prefix, so a port that
+    mishandles case folding of long ids misprices it."""
+    slug = "22-long-model-ids"
+    sid = "longmodel"
+    turns = [
+        turn(
+            "Unknown-Long-Model-" + "A" * 300,
+            FRESH,
+            msg_id="long1",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
+        turn(
+            "X" * 280 + "-OPUS-5-5",
+            FRESH + 1,
+            msg_id="long2",
+            input_tokens=1000,
+            output_tokens=500,
+            cache_read=10000,
+            cache_write=2000,
+        ),
+    ]
+    return slug, {f"{sid}.jsonl": turns}
+
+
+def fixture_23_serde_private_keys():
+    """SPEC "Lenient per-field parsing": an object is never a string or a
+    count, even when its only member is serde_json's private RawValue or
+    Number name, whose JSON-tree reader replaces such an object with the text
+    inside it. Role objects skip the turn, model objects price at the default
+    (sonnet) rate, id objects do not dedup, and count objects count 0; valid
+    and invalid inner text alike never fail the line."""
+    slug = "23-serde-private-keys"
+    sid = "privatekeys"
+    raw_key = "$serde_json::private::RawValue"
+    number_key = "$serde_json::private::Number"
+    magic = [
+        {raw_key: '"assistant"'},
+        {raw_key: "nope"},
+        {number_key: "7"},
+        {number_key: "nope"},
+    ]
+
+    def line(index: int, **message) -> dict:
+        body = {
+            "role": "assistant",
+            "id": f"pk-{index}",
+            "model": "claude-opus-4-7",
+            "usage": {"input_tokens": 1000000},
+        }
+        body.update(message)
+        return {"type": "assistant", "timestamp": iso(FRESH), "message": body}
+
+    entries: list[dict | str] = []
+    for value in magic:
+        entries.append(line(len(entries), role=value))
+    for value in [{raw_key: '"claude-opus-4-7"'}, *magic[1:]]:
+        entries.append(line(len(entries), model=value))
+    # A real turn claims "pk-dup"; turns whose id object holds that text
+    # still count, because an object id is absent.
+    entries.append(line(len(entries), id="pk-dup"))
+    for value in [{raw_key: '"pk-dup"'}, {number_key: "7"}]:
+        entries.append(line(len(entries), id=value))
+    for key in (raw_key, number_key):
+        entries.append(
+            line(
+                len(entries),
+                usage={"input_tokens": {key: "1000000"}, "output_tokens": 1000},
+            )
+        )
+    return slug, {f"{sid}.jsonl": entries}
+
+
+def fixture_24_walk_order_parent_first():
+    """SPEC "Dedup scope": the parent is walked before its subagents. Both
+    hold "wo-shared" with different usage; the parent's copy is before the
+    window start (trailing only) and claims the id, so the subagent's
+    in-window copy is a duplicate. Walking the subagent first would count
+    its copy in both buckets instead."""
+    slug = "24-walk-order-parent-first"
+    sid = "order"
+    parent = [
+        turn(
+            "claude-opus-4-7",
+            PRE_WIN,
+            msg_id="wo-shared",
+            input_tokens=1000,
+            output_tokens=500,
+        )
+    ]
+    subagent = [
+        turn(
+            "claude-opus-4-7",
+            FRESH,
+            msg_id="wo-shared",
+            input_tokens=7000,
+            output_tokens=3000,
+        )
+    ]
+    # Listed subagent first: the reference walk must order by name, not by
+    # the order this dict happens to hold.
+    return slug, {
+        f"{sid}/subagents/agent-acompact-x.jsonl": subagent,
+        f"{sid}.jsonl": parent,
+    }
+
+
+def fixture_25_walk_order_subagent_names():
+    """SPEC "Dedup scope": subagents are walked in ascending byte order of
+    file name. "agent-B" sorts before "agent-a" by bytes, the opposite of a
+    case-insensitive directory listing (NTFS, APFS), and each claims
+    "wo-sub" with different usage, so only agent-B's copy counts."""
+    slug = "25-walk-order-subagent-names"
+    sid = "names"
+    parent = [
+        turn(
+            "claude-sonnet-4-6",
+            FRESH,
+            msg_id="wo-parent",
+            input_tokens=100,
+            output_tokens=50,
+        )
+    ]
+
+    def copy(input_tokens: int) -> list[dict]:
+        return [
+            turn(
+                "claude-opus-4-7",
+                FRESH,
+                msg_id="wo-sub",
+                input_tokens=input_tokens,
+                output_tokens=1000,
+            )
+        ]
+
+    return slug, {
+        f"{sid}.jsonl": parent,
+        f"{sid}/subagents/agent-a.jsonl": copy(9000),
+        f"{sid}/subagents/agent-B.jsonl": copy(2000),
+    }
+
+
+def line_shape_turn(msg_id: str, input_tokens: int) -> dict:
+    return turn(
+        "claude-opus-4-7",
+        FRESH,
+        msg_id=msg_id,
+        input_tokens=input_tokens,
+        output_tokens=1000,
+    )
+
+
+def fixture_26_trailing_bytes():
+    """SPEC "Line-level" rule 1: a complete turn followed by anything but
+    whitespace is not a JSON line. Each malformed copy is skipped without
+    claiming its id, so the valid copy after it counts."""
+    slug = "26-trailing-bytes"
+    sid = "trailing"
+    return slug, {
+        f"{sid}.jsonl": [
+            json.dumps(line_shape_turn("tb-word", 9000)) + " xyz",
+            line_shape_turn("tb-word", 1000),
+            json.dumps(line_shape_turn("tb-brace", 9000)) + "}",
+            line_shape_turn("tb-brace", 2000),
+            json.dumps(line_shape_turn("tb-space", 3000)) + " \t ",
+        ]
+    }
+
+
+def fixture_27_two_values():
+    """SPEC "Line-level" rule 1: two JSON values on one line are skipped,
+    and neither claims its id."""
+    slug = "27-two-values"
+    sid = "twovalues"
+    return slug, {
+        f"{sid}.jsonl": [
+            json.dumps(line_shape_turn("tv-1", 9000)) + '{"x":1}',
+            line_shape_turn("tv-1", 1000),
+            json.dumps(line_shape_turn("tv-2", 9000))
+            + json.dumps(line_shape_turn("tv-3", 9000)),
+            line_shape_turn("tv-2", 2000),
+            line_shape_turn("tv-3", 3000),
+        ]
+    }
+
+
+def truncated(msg_id: str) -> Unterminated:
+    """A turn cut off before the root's closing brace. "message" is the last
+    key, so every field the turn needs precedes the cut."""
+    text = json.dumps(line_shape_turn(msg_id, 9000))
+    assert text.endswith("}}}")
+    return Unterminated(text[:-1])
+
+
+def fixture_28_truncated_final_line():
+    """SPEC "Line-level" rule 1: a final line cut off before its closing
+    brace (no trailing newline) is skipped even though every field it needs
+    precedes the cut. The parent's cut line has an id of its own, so it
+    fails on acceptance alone; agent-x's cut copy of "tr-cut" must not claim
+    the id, so agent-y's valid copy (walked after it) counts."""
+    slug = "28-truncated-final-line"
+    sid = "truncated"
+    return slug, {
+        f"{sid}.jsonl": [line_shape_turn("tr-good", 500), truncated("tr-alone")],
+        f"{sid}/subagents/agent-x.jsonl": [truncated("tr-cut")],
+        f"{sid}/subagents/agent-y.jsonl": [line_shape_turn("tr-cut", 1000)],
+    }
+
+
+INVALID_UTF8_MARKER = "INVALID-UTF8-MARKER"
+
+
+def invalid_utf8_line(entry: dict) -> bytes:
+    """`entry` with a top-level string field holding a lone 0xE9 byte (Latin-1
+    e-acute), which is not valid UTF-8."""
+    text = json.dumps({"cwd": INVALID_UTF8_MARKER, **entry})
+    return text.encode("utf-8").replace(INVALID_UTF8_MARKER.encode(), b"caf\xe9")
+
+
+def fixture_29_invalid_utf8_string():
+    """SPEC "Line-level" rule 1: a complete turn whose string holds an
+    invalid UTF-8 byte is skipped, and the valid copy after it counts."""
+    slug = "29-invalid-utf8-string"
+    sid = "badbytes"
+    return slug, {
+        f"{sid}.jsonl": [
+            invalid_utf8_line(line_shape_turn("iu-1", 9000)),
+            line_shape_turn("iu-1", 1000),
+        ]
+    }
+
+
+def fixture_30_case_sensitive_keys():
+    """SPEC "Line-level": keys match case-sensitively. Case variants of
+    message, usage, a token field, timestamp and type are unknown keys, so
+    those lines count $0, and a message holding both "model" and "Model"
+    prices by "model" (Opus 5.5, not the default row)."""
+    slug = "30-case-sensitive-keys"
+    sid = "casekeys"
+    usage = {"input_tokens": 1000000, "output_tokens": 1000}
+    message = {"role": "assistant", "model": "claude-opus-4-7", "usage": usage}
+    timestamp = iso(FRESH)
+    return slug, {
+        f"{sid}.jsonl": [
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "Message": {**message, "id": "ck-message"},
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "assistant",
+                    "id": "ck-usage",
+                    "model": "claude-opus-4-7",
+                    "Usage": usage,
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    **message,
+                    "id": "ck-input",
+                    "usage": {"INPUT_TOKENS": 1000000},
+                },
+            },
+            {
+                "type": "assistant",
+                "TIMESTAMP": timestamp,
+                "message": {**message, "id": "ck-timestamp"},
+            },
+            {
+                "Type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "created_at": timestamp,
+                "model": "carbon",
+                "input_tokens": 1000000,
+            },
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "assistant",
+                    "id": "ck-model",
+                    "model": "claude-opus-5-5",
+                    "Model": "x",
+                    "usage": usage,
+                },
+            },
+        ]
+    }
+
+
 FIXTURES = [
     fixture_01_single_parent,
     fixture_02_parent_acompact,
@@ -1095,30 +1473,63 @@ FIXTURES = [
     fixture_12_wrong_typed_usage,
     fixture_13_fable,
     fixture_14_mythos,
-    fixture_15_sonnet5_intro,
-    fixture_16_sonnet5_standard,
+    fixture_15_sonnet5,
     fixture_17_sonnet45_noncollision,
+    fixture_18_price_rows,
+    fixture_19_cache_write_ttl,
+    fixture_20_haiku55_tiers,
+    fixture_21_antigravity,
+    fixture_22_long_model_ids,
+    fixture_23_serde_private_keys,
+    fixture_24_walk_order_parent_first,
+    fixture_25_walk_order_subagent_names,
+    fixture_26_trailing_bytes,
+    fixture_27_two_values,
+    fixture_28_truncated_final_line,
+    fixture_29_invalid_utf8_string,
+    fixture_30_case_sensitive_keys,
 ]
+
+
+def walk_order_key(relative: str) -> tuple[int, bytes]:
+    """SPEC "Dedup scope": parent transcripts first, then subagents in
+    ascending byte order of their logical file name (without `.zst`).
+    sorted() is stable, so parents keep their listed order."""
+    if "/subagents/" not in relative:
+        return 0, b""
+    name = relative.rsplit("/", 1)[-1]
+    return 1, name.removesuffix(".zst").encode("utf-8")
+
+
+def reject_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def json_line(text: str):
+    """SPEC "Line-level" rule 1: exactly one JSON value with only JSON
+    whitespace around it. json.loads already rejects trailing data and
+    allows only space, tab, CR and LF around the value; NaN and Infinity
+    are Python extensions, rejected here."""
+    return json.loads(text, parse_constant=reject_constant)
 
 
 def walk_group(files: dict[str, list]) -> tuple[float, float]:
     """Reference walk: matches the spec exactly."""
     trailing = window = 0.0
     seen_ids: set[str] = set()
-    for entries in files.values():
-        for entry in entries:
+    for relative in sorted(files, key=walk_order_key):
+        for entry in files[relative]:
             if isinstance(entry, bytes):
                 continue  # invalid-UTF-8 rung: skipped by every impl
             if isinstance(entry, str):
-                stripped = entry.strip()
-                if not stripped:
-                    continue  # blank / whitespace-only line
                 try:
-                    entry = json.loads(stripped)
-                except Exception:
-                    continue  # malformed JSON
+                    entry = json_line(entry)
+                except ValueError:
+                    continue  # not exactly one JSON value (SPEC rule 1)
             if not isinstance(entry, dict):
                 continue  # non-object root (e.g., JSON array)
+            if entry.get("type") == "PLANNER_RESPONSE":
+                entry = normalize_antigravity(entry)
             msg = entry.get("message") or {}
             if not isinstance(msg, dict):
                 continue  # message is a bare string / wrong type
@@ -1147,7 +1558,7 @@ def walk_group(files: dict[str, list]) -> tuple[float, float]:
             model = msg.get("model")
             if not isinstance(model, str):
                 model = ""  # wrong-typed model behaves as absent -> sonnet
-            c = cost_for(usage, model, ts_str[:10])
+            c = cost_for(usage, model)
             if ts >= period_cutoff:
                 trailing += c
             if ts >= WIN_START_UNIX:
@@ -1200,6 +1611,10 @@ def main():
             "window_usd": round(w, 6),
             "files": sorted(files.keys()),
         }
+        if slug in ROOT_LAYOUT_FIXTURES:
+            expected["fixtures"][slug]["root_layout"] = True
+            file_count -= len(files)
+            continue
         agg_t += t
         agg_w += w
 
@@ -1207,10 +1622,10 @@ def main():
         "trailing_usd": round(agg_t, 6),
         "window_usd": round(agg_w, 6),
         "files_walked_min": file_count,  # may be lower if any are mtime-pruned
-        "groups": len(FIXTURES),
+        "groups": len(FIXTURES) - len(ROOT_LAYOUT_FIXTURES),
     }
 
-    with open(EXPECTED_PATH, "w", encoding="utf-8") as f:
+    with open(EXPECTED_PATH, "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, indent=2)
         f.write("\n")
 
@@ -1270,7 +1685,9 @@ def main():
             ):
                 slug_dir.mkdir(parents=True, exist_ok=True)
                 (slug_dir / "ignored.jsonl.gz").write_bytes(b"\x1f\x8b")
-                (slug_dir / "notes.txt").write_text("ignored\n", encoding="utf-8")
+                (slug_dir / "notes.txt").write_text(
+                    "ignored\n", encoding="utf-8", newline="\n"
+                )
         # 02 counts the live file only; every other scenario counts all files.
         if name == "02-live-shadows-archive":
             counted = {k: v for k, v in counted.items() if k.startswith("live/")}
@@ -1283,7 +1700,7 @@ def main():
         }
 
     (CORPUS_COST_ARCHIVE / "expected.json").write_text(
-        json.dumps(archive_expected, indent=2) + "\n", encoding="utf-8"
+        json.dumps(archive_expected, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     archive_sub_dir = ROOT / "corpus" / "archive_subcommands"
     if archive_sub_dir.exists():
@@ -1326,13 +1743,17 @@ def main():
         }
     )
 
-    (live_sub / "my-sess.jsonl").write_text(parent_payload + "\n", encoding="utf-8")
+    (live_sub / "my-sess.jsonl").write_text(
+        parent_payload + "\n", encoding="utf-8", newline="\n"
+    )
     (live_sub_sub / "agent-sub1.jsonl").write_text(
-        subagent_payload + "\n", encoding="utf-8"
+        subagent_payload + "\n", encoding="utf-8", newline="\n"
     )
     write_jsonl_zst(archive_sub_host / "my-sess.jsonl.zst", [parent_payload])
     write_jsonl_zst(archive_sub_subagents / "agent-sub1.jsonl.zst", [subagent_payload])
-    (archive_sub_host / "ignored.xyz").write_text("skip me\n", encoding="utf-8")
+    (archive_sub_host / "ignored.xyz").write_text(
+        "skip me\n", encoding="utf-8", newline="\n"
+    )
 
     print(f"Wrote cost archive scenarios under {CORPUS_COST_ARCHIVE}")
 

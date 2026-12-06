@@ -1,3 +1,4 @@
+// This file exceeds 500 lines because every unit test shares one TU that #includes the production sources.
 // Native unit tests for the C++ walker. Drives the error arms the
 // conformance harness cannot reach portably: unreadable files (chmod 000),
 // dangling-symlink mtimes, the worker-count seam, and the lenient numeric
@@ -13,9 +14,11 @@
 #include "../beacons.cpp"
 #include "../cost_walk.hpp"
 #include "../events.cpp"
+#include "../pace_hourly.cpp"
 #include "../search.cpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -407,11 +410,789 @@ void test_load_transcript_inflates_and_rejects() {
   fs::remove_all(root);
 }
 
+bool near(double actual, double expected) {
+  return std::fabs(actual - expected) < 1e-9;
+}
+
+walker::Usage usage_from_json(const char *json) {
+  static simdjson::ondemand::parser parser;
+  simdjson::padded_string text{std::string_view(json)};
+  simdjson::ondemand::document document;
+  simdjson::ondemand::object object;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS ||
+      document.get_object().get(object) != simdjson::SUCCESS) {
+    expect(false, "usage fixture parses");
+    return {};
+  }
+  walker::Usage usage;
+  expect(walker::parse_usage(object, usage), "usage fixture reads");
+  return usage;
+}
+
+// Task 2's table (COST_CASES in ci/test_pricing_model.py), row for row.
+void test_price_rows() {
+  constexpr uint64_t million = 1'000'000;
+  struct Case {
+    const char *model;
+    walker::Usage usage;
+    double expected;
+  };
+  auto input = [](uint64_t tokens) {
+    walker::Usage usage;
+    usage.input_tokens = tokens;
+    return usage;
+  };
+  auto cache_read = [](uint64_t tokens) {
+    walker::Usage usage;
+    usage.cache_read_tokens = tokens;
+    return usage;
+  };
+  walker::Usage fable_mix;
+  fable_mix.input_tokens = 1000;
+  fable_mix.cache_read_tokens = million;
+  fable_mix.output_tokens = 1000;
+  walker::Usage haiku_mix;
+  haiku_mix.input_tokens = 1;
+  haiku_mix.cache_read_tokens = 100'000;
+  walker::Usage write_1h;
+  write_1h.cache_write_1h_tokens = million;
+  walker::Usage write_5m;
+  write_5m.cache_write_5m_tokens = million;
+  walker::Usage write_total;
+  write_total.cache_write_tokens = million;
+  walker::Usage write_split_wins;
+  write_split_wins.cache_write_tokens = million;
+  write_split_wins.cache_write_1h_tokens = 400'000;
+  walker::Usage searches;
+  searches.web_search_requests = 3;
+
+  const Case cases[] = {
+      {"claude-fable-5-2", fable_mix, 0.248},
+      {"claude-mythos-5.1", cache_read(million), 0.25},
+      {"claude-fable-5", cache_read(million), 1.0},
+      {"claude-opus-5-5", input(million), 4.0},
+      {"claude-opus-5-5", cache_read(million), 0.2},
+      {"claude-opus-4-20250514", input(million), 15.0},
+      {"claude-opus-4-1", input(million), 15.0},
+      {"claude-opus-4-1-v1:0", input(million), 15.0},
+      {"claude-opus-4[1m]", input(million), 15.0},
+      {"claude-opus-4-5", input(million), 5.0},
+      {"claude-opus-4-8", input(million), 5.0},
+      {"claude-sonnet-5", input(million), 2.0},
+      {"claude-sonnet-5-5", cache_read(million), 0.1},
+      {"claude-sonnet-4-5", input(million), 3.0},
+      {"claude-haiku-5-5", input(100'000), 0.01},
+      {"claude-haiku-5-5", input(100'001), 0.0500005},
+      {"claude-haiku-5-5", haiku_mix, 0.0050005},
+      {"claude-3-5-haiku-20241022", input(million), 0.8},
+      {"claude-haiku-4-5", input(million), 1.0},
+      {"carbon-1", input(million), 8.0},
+      {"gemini-3.5-pro", input(million), 3.0},
+      {"gemini 3 pro", input(million), 3.0},
+      {"gemini-pro", input(million), 3.0},
+      {"neon", input(million), 3.0},
+      {"argon-2", input(million), 2.0},
+      {"gemini-3-flash", input(million), 0.5},
+      {"mystery-model", input(million), 3.0},
+      {"claude-sonnet-4-6", write_1h, 6.0},
+      {"claude-sonnet-4-6", write_5m, 3.75},
+      {"claude-sonnet-4-6", write_total, 3.75},
+      {"claude-sonnet-4-6", write_split_wins, 2.4},
+      {"claude-sonnet-4-6", searches, 0.03},
+  };
+  for (const Case &row : cases)
+    expect(near(walker::cost_for(row.usage, row.model), row.expected), row.model);
+}
+
+// Branches of the scanners and the row order that the table does not reach.
+void test_price_row_branches() {
+  auto input_rate = [](const char *model, uint64_t tokens = 0) {
+    return walker::price_row(model, tokens).input_rate;
+  };
+  expect(input_rate("CLAUDE-OPUS-5-5") == 4.0, "ids are lowercased");
+  expect(input_rate("claude-haiku-5.5", 100'001) == 0.50, "haiku 5.5 dotted high tier");
+  expect(input_rate("claude-haiku-5.5", 100'000) == 0.10, "haiku 5.5 dotted low tier");
+  expect(input_rate("haiku-5x haiku-5-5") == 0.10, "later versioned occurrence matches");
+  expect(input_rate("haiku-5-") == 1.0, "version stem at end of id");
+  expect(input_rate("haiku-5-6") == 1.0, "version stem with other minor");
+  expect(input_rate("haiku-5_5") == 1.0, "version stem with other separator");
+  expect(input_rate("mythos-5-2") == 8.0, "mythos 5.2");
+  expect(input_rate("fable-5.1") == 10.0, "fable 5.1 dotted");
+  expect(walker::price_row("fable-5.1", 0).cache_read_multiplier == 0.025, "fable 5.1 read multiplier");
+  expect(input_rate("opus-5.5") == 4.0, "opus 5.5 dotted");
+  expect(input_rate("sonnet-5.5") == 2.0, "sonnet 5.5 dotted");
+  expect(walker::price_row("sonnet-5.5", 0).cache_read_multiplier == 0.05, "sonnet 5.5 read multiplier");
+  expect(walker::price_row("sonnet-5-5", 0).cache_read_multiplier == 0.05, "sonnet 5-5 read multiplier");
+  expect(walker::price_row("sonnet-5[1m]", 0).input_rate == 2.0, "sonnet-5 then bracket");
+  expect(walker::price_row("sonnet-5-20260101", 0).input_rate == 2.0, "sonnet-5 then dash");
+  expect(walker::price_row("sonnet-5\n", 0).input_rate == 2.0, "sonnet-5 before final newline");
+  expect(walker::price_row("sonnet-50", 0).input_rate == 3.0, "sonnet-50 is not sonnet-5");
+  expect(walker::price_row("sonnet-50 sonnet-5", 0).input_rate == 2.0, "second sonnet-5 occurrence");
+  expect(input_rate("claude-3-5-haiku") == 0.8, "3-5-haiku");
+  expect(input_rate("orchestrator-1") == 3.0, "orchestrator");
+  expect(input_rate("hydrogen") == 0.5, "hydrogen");
+  expect(input_rate("claude-fable-4") == 10.0, "fable family");
+  expect(input_rate("claude-mythos") == 10.0, "mythos family");
+  expect(input_rate("claude-opus-4-1-5") == 5.0, "opus family");
+  expect(input_rate("claude-3-haiku") == 1.0, "haiku family");
+  expect(input_rate("gemini-3-flash") == 0.5, "gemini flash is not gemini pro");
+}
+
+void test_opus4_matcher() {
+  auto is_opus4 = [](const char *model) {
+    return walker::price_row(model, 0).input_rate == 15.0;
+  };
+  for (const char *accepted :
+       {"claude-opus-4", "claude-opus-4-1", "claude-opus-4-20250514",
+        "claude-opus-4-1-20250805", "claude-opus-4-1-v1:0",
+        "claude-opus-4@20250514", "claude-opus-4[1m]",
+        "anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4-v2",
+        "claude-opus-4-5 claude-opus-4", "claude-opus-4\n"})
+    expect(is_opus4(accepted), accepted);
+  for (const char *rejected :
+       {"claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-1-5",
+        "claude-opus-40", "claude-opus-4-", "claude-opus-4-2025",
+        "claude-opus-4-202505141", "claude-opus-4-v", "claude-opus-4-v1:",
+        "claude-opus-4-1x", "claude-opus-4-5 claude-opus-4-5"})
+    expect(!is_opus4(rejected), rejected);
+}
+
+void test_gemini_pro_matcher() {
+  // Row 10 and the sonnet default share a rate, so test the scanner itself.
+  auto is_pro = [](const char *model) {
+    return walker::price_detail::is_gemini_pro(model);
+  };
+  for (const char *accepted :
+       {"gemini-pro", "gemini pro", "gemini-3-pro", "gemini 3.5 pro",
+        "gemini-3.5-pro", "gemini3pro", "gemini--  3 -pro",
+        "gemini-x gemini-pro", "gemini-10.25pro"})
+    expect(is_pro(accepted), accepted);
+  for (const char *rejected :
+       {"gemini", "gemini-", "gemini-3", "gemini-3.", "gemini-3.pro",
+        "gemini-3.5.pro", "gemini-ultra", "gemini-3-flash"})
+    expect(!is_pro(rejected), rejected);
+}
+
+void test_prompt_tokens_and_saturation() {
+  walker::Usage usage;
+  usage.input_tokens = 1;
+  usage.cache_read_tokens = 2;
+  usage.output_tokens = 1000;
+  usage.cache_write_5m_tokens = 4;
+  usage.cache_write_1h_tokens = 8;
+  expect(walker::prompt_tokens(usage) == 15, "split writes count without a total");
+  usage.cache_write_tokens = 16;
+  expect(walker::prompt_tokens(usage) == 19, "total write wins over the split");
+  usage.input_tokens = UINT64_MAX;
+  expect(walker::prompt_tokens(usage) == UINT64_MAX, "prompt tokens saturate");
+  walker::Usage huge_split;
+  huge_split.cache_write_5m_tokens = UINT64_MAX;
+  huge_split.cache_write_1h_tokens = 1;
+  expect(walker::prompt_tokens(huge_split) == UINT64_MAX, "split write sum saturates");
+  expect(walker::price_row("haiku-5-5", walker::prompt_tokens(huge_split)).input_rate == 0.50,
+         "saturated prompt lands in the high tier");
+}
+
+void test_parse_usage() {
+  walker::Usage full = usage_from_json(
+      R"({"input_tokens":1,"output_tokens":2.9,"cache_read_input_tokens":3,)"
+      R"("cache_creation_input_tokens":4,"extra":"x",)"
+      R"("cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":6,"other":7},)"
+      R"("server_tool_use":{"web_search_requests":8,"other":9}})");
+  expect(full.input_tokens == 1 && full.output_tokens == 2 &&
+             full.cache_read_tokens == 3 && full.cache_write_tokens == 4 &&
+             full.cache_write_5m_tokens == 5 && full.cache_write_1h_tokens == 6 &&
+             full.web_search_requests == 8,
+         "parse_usage reads every field including nested objects");
+  walker::Usage lenient = usage_from_json(
+      R"({"input_tokens":"5","output_tokens":true,"cache_read_input_tokens":-1,)"
+      R"("cache_creation_input_tokens":1e30})");
+  expect(lenient.input_tokens == 0 && lenient.output_tokens == 0 &&
+             lenient.cache_read_tokens == 0 && lenient.cache_write_tokens == 0,
+         "parse_usage coerces non-numbers and out-of-range values to zero");
+  expect(near(walker::cost_for(usage_from_json(R"({"input_tokens":1000000.9})"),
+                               "claude-sonnet-4-6"), 3.0),
+         "fractional token counts truncate");
+  walker::Usage not_objects = usage_from_json(
+      R"({"cache_creation":{"ephemeral_5m_input_tokens":5},"server_tool_use":{"web_search_requests":2},)"
+      R"("cache_creation":3,"server_tool_use":"x"})");
+  expect(not_objects.cache_write_5m_tokens == 0 && not_objects.web_search_requests == 0,
+         "a later non-object nested value prices as zero");
+  walker::Usage undecodable_key = usage_from_json(
+      R"({"cache_creation":{"\ud800":1,"ephemeral_5m_input_tokens":5}})");
+  expect(undecodable_key.cache_write_5m_tokens == 5,
+         "an undecodable key inside cache_creation is skipped");
+}
+
+// Parses one line with read_turn; the returned strings are copied out because
+// the parser buffer is reused by the next call.
+struct TurnRead {
+  bool parsed = false;
+  walker::TurnFields fields;
+  std::string message_id;
+  std::string timestamp;
+  std::string model;
+};
+
+TurnRead turn_from_json(const char *json) {
+  static simdjson::ondemand::parser parser;
+  static std::string id_storage;
+  TurnRead read;
+  simdjson::padded_string text{std::string_view(json)};
+  simdjson::ondemand::document document;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS) {
+    expect(false, "turn fixture parses");
+    return read;
+  }
+  read.parsed = walker::read_turn(document, read.fields, id_storage);
+  read.message_id = std::string(read.fields.message_id);
+  read.timestamp = std::string(read.fields.timestamp);
+  read.model = std::string(read.fields.model);
+  return read;
+}
+
+std::string planner_line(const char *step_index_member) {
+  return std::string(R"({"type":"PLANNER_RESPONSE",)") + step_index_member +
+         R"("created_at":"2026-05-10T11:30:00.000Z","model":"carbon",)"
+         R"("input_tokens":1000,"cache_read_tokens":2000,)"
+         R"("cache_creation_tokens":500,"output_tokens":100})";
+}
+
+void test_read_turn_planner_response() {
+  TurnRead zero = turn_from_json(planner_line(R"("step_index":0,)").c_str());
+  expect(zero.parsed && zero.fields.is_assistant && zero.fields.is_antigravity,
+         "PLANNER_RESPONSE is an Antigravity assistant turn");
+  expect(zero.message_id == "agy-step:0", "step_index 0 gives agy-step:0");
+  expect(zero.timestamp == "2026-05-10T11:30:00.000Z" && zero.model == "carbon",
+         "created_at and model map to timestamp and model");
+  expect(zero.fields.usage.input_tokens == 1000 &&
+             zero.fields.usage.cache_read_tokens == 2000 &&
+             zero.fields.usage.cache_write_tokens == 500 &&
+             zero.fields.usage.output_tokens == 100 &&
+             zero.fields.usage.cache_write_5m_tokens == 0 &&
+             zero.fields.usage.cache_write_1h_tokens == 0 &&
+             zero.fields.usage.web_search_requests == 0,
+         "usage maps to flat cache write with no TTL split");
+  expect(turn_from_json(planner_line("").c_str()).message_id.empty(),
+         "absent step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":null,)").c_str())
+             .message_id.empty(),
+         "null step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":"7",)").c_str())
+                 .message_id == "agy-step:7",
+         "string step_index renders verbatim");
+  expect(turn_from_json(planner_line(R"("step_index":"",)").c_str())
+                 .message_id == "agy-step:",
+         "empty string step_index is still an id");
+  expect(turn_from_json(planner_line(R"("step_index":-3,)").c_str())
+                 .message_id == "agy-step:-3",
+         "negative integer step_index renders its text");
+  expect(turn_from_json(planner_line(R"("step_index":18446744073709551615,)")
+                            .c_str())
+                 .message_id == "agy-step:18446744073709551615",
+         "unsigned 64-bit step_index renders its text");
+  expect(turn_from_json(planner_line(R"("step_index":7.5,)").c_str())
+             .message_id.empty(),
+         "float step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":true,)").c_str())
+             .message_id.empty(),
+         "bool step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":{"a":1},)").c_str())
+             .message_id.empty(),
+         "object step_index gives no id");
+  expect(turn_from_json(planner_line(R"("step_index":1,"step_index":2,)")
+                            .c_str())
+                 .message_id == "agy-step:2",
+         "the last step_index wins");
+  expect(turn_from_json(planner_line(R"("step_index":1,"step_index":null,)")
+                            .c_str())
+             .message_id.empty(),
+         "a later null step_index clears the id");
+
+  TurnRead type_last = turn_from_json(
+      R"({"step_index":4,"created_at":"2026-05-10T11:30:00Z","input_tokens":9,)"
+      R"("type":"PLANNER_RESPONSE"})");
+  expect(type_last.fields.is_antigravity && type_last.message_id == "agy-step:4" &&
+             type_last.fields.usage.input_tokens == 9,
+         "type may follow the fields it selects");
+  TurnRead lenient = turn_from_json(
+      R"({"type":"PLANNER_RESPONSE","created_at":5,"model":7,)"
+      R"("input_tokens":"3","cache_read_tokens":-1,"cache_creation_tokens":2.9,)"
+      R"("output_tokens":true})");
+  expect(lenient.timestamp.empty() && lenient.model.empty() &&
+             lenient.fields.usage.input_tokens == 0 &&
+             lenient.fields.usage.cache_read_tokens == 0 &&
+             lenient.fields.usage.cache_write_tokens == 2 &&
+             lenient.fields.usage.output_tokens == 0,
+         "planner fields are coerced leniently");
+  TurnRead overrides_message = turn_from_json(
+      R"({"type":"PLANNER_RESPONSE","message":{"role":"user","id":"m"}})");
+  expect(overrides_message.fields.is_assistant && overrides_message.message_id.empty(),
+         "a PLANNER_RESPONSE line ignores any message object");
+  TurnRead other_type = turn_from_json(
+      R"({"type":"USER_INPUT","step_index":1,"created_at":"2026-05-10T11:30:00Z"})");
+  expect(other_type.parsed && !other_type.fields.is_assistant &&
+             !other_type.fields.is_antigravity,
+         "other Antigravity line types are not turns");
+  expect(!turn_from_json(R"({"type":5,"created_at":"x"})").fields.is_antigravity,
+         "a non-string type is not a planner response");
+  expect(turn_from_json(R"({"\ud800":1,"type":"PLANNER_RESPONSE"})")
+             .fields.is_antigravity,
+         "an undecodable top-level key is skipped");
+}
+
+void test_read_turn_claude_message() {
+  TurnRead assistant = turn_from_json(
+      R"({"timestamp":"2026-05-10T11:30:00Z","message":{"role":"assistant",)"
+      R"("id":"msg-1","model":"claude-opus-4-8","usage":{"input_tokens":5,)"
+      R"("cache_creation":{"ephemeral_1h_input_tokens":6}}}})");
+  expect(assistant.parsed && assistant.fields.is_assistant &&
+             !assistant.fields.is_antigravity && assistant.message_id == "msg-1" &&
+             assistant.model == "claude-opus-4-8" &&
+             assistant.timestamp == "2026-05-10T11:30:00Z" &&
+             assistant.fields.usage.input_tokens == 5 &&
+             assistant.fields.usage.cache_write_1h_tokens == 6,
+         "a Claude assistant line maps its message fields");
+  expect(!turn_from_json(R"({"message":{"role":"user"}})").fields.is_assistant,
+         "a user message is not an assistant turn");
+  expect(!turn_from_json(R"({"role":"assistant"})").fields.is_assistant,
+         "a line without a message object is not an assistant turn");
+  expect(!turn_from_json(R"({"message":"assistant"})").fields.is_assistant,
+         "a non-object message is not an assistant turn");
+  TurnRead odd = turn_from_json(
+      R"({"timestamp":5,"message":{"role":3,"id":"","model":9,"usage":4,)"
+      R"("\ud800":1,"role":"assistant"},"\ud800":2})");
+  expect(odd.fields.is_assistant && odd.message_id.empty() && odd.model.empty() &&
+             odd.timestamp.empty(),
+         "mistyped or undecodable message members are skipped");
+  expect(!turn_from_json("[1]").parsed, "a non-object line does not parse as a turn");
+}
+
+void test_discover_antigravity_brain() {
+  fs::path root = make_temp_dir("brain");
+  fs::remove_all(root);
+  write_file(root / "brain-a" / ".system_generated" / "logs" / "transcript.jsonl",
+             "{}\n");
+  write_file(root / "brain-b" / "notes.txt", "x");
+  write_file(root / "brain-c" / ".system_generated" / "logs" / "other.jsonl",
+             "{}\n");
+  fs::create_directories(root / "brain-d" / ".system_generated" / "logs" /
+                         "transcript.jsonl");
+  write_file(root / "stray.txt", "x");
+  write_file(root / "proj" / "sess.jsonl", "{}\n");
+
+  walker::GroupMap without = walker::discover_groups({{root, false}}, -1e308);
+  expect(without.count(walker::group_key("antigravity", "brain-a")) == 0 &&
+             without.count(walker::group_key("proj", "sess")) == 1,
+         "Antigravity groups are opt-in");
+  walker::GroupMap groups = walker::discover_groups({{root, false}}, -1e308, true);
+  auto found = groups.find(walker::group_key("antigravity", "brain-a"));
+  expect(groups.size() == 2 && found != groups.end() && found->second.size() == 1 &&
+             found->second[0] == root / "brain-a" / ".system_generated" /
+                                     "logs" / "transcript.jsonl",
+         "a brain directory yields its transcript under (antigravity, name)");
+  walker::GroupMap pruned =
+      walker::discover_groups({{root, false}}, 1e12, true);
+  expect(pruned.empty(), "the mtime prune applies to Antigravity transcripts");
+  walker::GroupMap twice =
+      walker::discover_groups({{root, false}, {root, false}}, -1e308, true);
+  expect(twice[walker::group_key("antigravity", "brain-a")].size() == 1,
+         "the first root to claim an Antigravity session wins");
+  fs::remove_all(root);
+}
+
+void test_pool_for_model() {
+  using walker::Pool;
+  expect(walker::pool_for_model("Claude-Opus-5-5") == Pool::ThirdParty,
+         "pool_for_model: mixed-case claude is 3p");
+  expect(walker::pool_for_model("Gemini-3-Pro") == Pool::Gemini,
+         "pool_for_model: mixed-case gemini is gemini");
+  expect(walker::pool_for_model("gpt-9") == Pool::None,
+         "pool_for_model: unknown model has no pool");
+  expect(walker::pool_for_model("") == Pool::None,
+         "pool_for_model: empty model has no pool");
+  expect(walker::pool_for_model("mythos") == Pool::ThirdParty,
+         "pool_for_model: a needle equal to the whole text matches");
+  expect(walker::pool_for_model("FLASH") == Pool::Gemini &&
+             walker::pool_for_model("x-neon-y") == Pool::Gemini,
+         "pool_for_model: later gemini needles match");
+  expect(walker::pool_for_model("gemini-claude") == Pool::ThirdParty,
+         "pool_for_model: the 3p list is tried first");
+  expect(walker::pool_for_model("clau") == Pool::None &&
+             walker::pool_for_model("clauXde") == Pool::None,
+         "pool_for_model: partial needles do not match");
+}
+
+namespace ph = walker::pace_hourly;
+
+void test_pace_hourly_parse_args() {
+  ph::Args ok = ph::parse_args(
+      {"--win-start", "12.5", "--now", "99", "--pool", "gemini",
+       "--projects-root", "p", "--extra-projects-root", "e", "--archive-root",
+       "a", "--no-config"});
+  expect(ok.error.empty() && ok.win_start_unix == 12.5 && *ok.now_unix == 99 &&
+             *ok.pool == walker::Pool::Gemini && *ok.projects_root == "p" &&
+             ok.extra_projects_roots.size() == 1 &&
+             ok.archive_roots.size() == 1 && !ok.read_config,
+         "pace-hourly parses every flag");
+  expect(*ph::parse_args({"--win-start", "0", "--pool", "3p"}).pool ==
+             walker::Pool::ThirdParty,
+         "pace-hourly --pool 3p");
+  expect(ph::parse_args({"--version"}).show_version, "pace-hourly --version");
+  expect(ph::parse_args({}).error.find("--win-start") != std::string::npos,
+         "pace-hourly requires --win-start");
+  expect(ph::parse_args({"--win-start"}).error.find("needs a value") !=
+             std::string::npos,
+         "pace-hourly flag without a value");
+  expect(ph::parse_args({"--win-start", "x"}).error.find("--win-start") !=
+             std::string::npos,
+         "pace-hourly invalid --win-start");
+  expect(ph::parse_args({"--win-start", "0", "--now", "x"}).error.find("--now") !=
+             std::string::npos,
+         "pace-hourly invalid --now");
+  expect(ph::parse_args({"--win-start", "12abc"}).error.find("--win-start") !=
+             std::string::npos,
+         "pace-hourly rejects trailing junk in --win-start");
+  expect(ph::parse_args({"--win-start", "0", "--now", "12abc"}).error.find(
+             "--now") != std::string::npos,
+         "pace-hourly rejects trailing junk in --now");
+  expect(!ph::parse_args({"--win-start", " 12"}).error.empty() &&
+             !ph::parse_args({"--win-start", ""}).error.empty() &&
+             !ph::parse_args({"--win-start", "0x10"}).error.empty(),
+         "pace-hourly rejects blank, padded and hex numbers");
+  expect(ph::parse_args({"--win-start", "+5", "--now", "1e3"}).error.empty() &&
+             ph::parse_args({"--win-start", "-5"}).win_start_unix == -5.0,
+         "pace-hourly accepts plus, exponent and negative numbers");
+  expect(ph::parse_args({"--win-start", "0", "--pool", "b"}).error.find("--pool") !=
+             std::string::npos,
+         "pace-hourly unknown --pool");
+  expect(ph::parse_args({"--win-start", "0", "--period", "5"}).error.find(
+             "unknown flag") != std::string::npos,
+         "pace-hourly rejects --period");
+}
+
+void test_pace_hourly_buckets_and_output() {
+  expect(*ph::bucket_count(0, 7199) == 2 && *ph::bucket_count(0, 7200) == 3,
+         "bucket_count floors whole hours and adds one");
+  expect(*ph::bucket_count(100, 50) == 1, "bucket_count is at least one");
+  expect(*ph::bucket_count(0, 3600.0 * 999999) == 1000000 &&
+             !ph::bucket_count(0, 3600.0 * 1000000).has_value(),
+         "bucket_count is capped at 1000000");
+  expect(ph::parse_args({"--win-start", "nan"}).error.find("--win-start") !=
+                 std::string::npos &&
+             ph::parse_args({"--win-start", "0", "--now", "inf"}).error.find(
+                 "--now") != std::string::npos,
+         "pace-hourly rejects non-finite --win-start and --now");
+  std::vector<double> hourly(3, 0.0);
+  ph::merge_sparse(hourly, {{0, 1.5}, {2, 0.25}});
+  ph::merge_sparse(hourly, {{2, 0.25}});
+  expect(near(hourly[0], 1.5) && near(hourly[1], 0.0) && near(hourly[2], 0.5),
+         "merge_sparse adds each group into the dense array");
+  expect(ph::format_output({0.0}, 1780000000.123456, 0, 0, 0).find(
+             "\"win_start\":1780000000.123456,") != std::string::npos,
+         "pace-hourly prints win_start so it round-trips");
+  expect(ph::format_output({0.0, 1.25}, 1780000000, 3, 2, 7) ==
+             "{\"hourly\":[0.000000,1.250000],\"win_start\":1780000000,"
+             "\"buckets\":2,\"files_walked\":3,\"groups\":2,"
+             "\"elapsed_ms\":7}\n",
+         "pace-hourly output keys and order");
+}
+
+std::string pace_line(const char *timestamp, const char *id, const char *model,
+                      int input_tokens) {
+  std::string line = std::string("{\"timestamp\":\"") + timestamp +
+                     "\",\"message\":{\"role\":\"assistant\"";
+  if (*id)
+    line += std::string(",\"id\":\"") + id + "\"";
+  if (*model)
+    line += std::string(",\"model\":\"") + model + "\"";
+  return line + ",\"usage\":{\"input_tokens\":" +
+         std::to_string(input_tokens) + "}}}\n";
+}
+
+std::string planner_response(const char *timestamp, const char *model,
+                             int input_tokens) {
+  std::string line = std::string("{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"") +
+                     timestamp + "\",\"input_tokens\":" +
+                     std::to_string(input_tokens);
+  if (*model)
+    line += std::string(",\"model\":\"") + model + "\"";
+  return line + "}\n";
+}
+
+// opus 5.5 input is 4 USD per million tokens (sonnet default 3 USD).
+void test_pace_hourly_walk() {
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path root = make_temp_dir("pace-walk");
+  fs::remove_all(root);
+  fs::path first = root / "proj" / "a.jsonl";
+  fs::path second = root / "proj" / "b.jsonl";
+  write_file(first,
+             pace_line("2026-05-10T00:10:00Z", "m1", "claude-opus-5-5", 1000000) +
+             "not json\n\n" +
+             pace_line("2026-05-10T01:10:00Z", "", "", 1000000) +
+             pace_line("2026-05-09T23:00:00Z", "early", "claude-opus-5-5", 5) +
+             pace_line("2026-05-10T00:20:00Z", "m1", "claude-opus-5-5", 9) +
+             pace_line("", "no-time", "claude-opus-5-5", 5) +
+             pace_line("2026-05-10T09:00:00Z", "late", "claude-opus-5-5", 5) +
+             "{\"message\":{\"role\":\"user\"}}\n[1]\n");
+  write_file(second,
+             pace_line("2026-05-10T00:30:00Z", "m1", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:40:00Z", "", "", 1000000));
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 3;
+
+  ph::SparseBuckets all = ph::walk_group({first, second, root / "gone.jsonl"},
+                                          settings);
+  expect(all.size() == 2 && all[0].first == 0 && all[1].first == 1 &&
+             near(all[1].second, 4.0),
+         "pace-hourly walk: dedup across the group, drops, sparse buckets");
+  // Bucket 0: m1 (4 USD) plus the carry-less empty-model turn in file b
+  // (sonnet default, 3 USD).
+  expect(near(all[0].second, 7.0),
+         "pace-hourly walk: a model never carries across files");
+  expect(all[1].first == 1,
+         "pace-hourly walk: an empty model takes the file's carried model");
+
+  // A truncated copy must not poison the id: the first copy has no timestamp.
+  fs::path poisoned = root / "poison" / "c.jsonl";
+  write_file(poisoned,
+             pace_line("", "dup", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:05:00Z", "dup", "claude-opus-5-5", 1000000));
+  ph::SparseBuckets poison_result = ph::walk_group({poisoned}, settings);
+  expect(poison_result.size() == 1 && near(poison_result[0].second, 4.0),
+         "pace-hourly walk: an invalid copy does not suppress a valid one");
+
+  // A turn past the last bucket is dropped; its model still carries forward.
+  fs::path overflow = root / "overflow" / "d.jsonl";
+  write_file(overflow,
+             pace_line("2026-05-10T05:00:00Z", "", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:05:00Z", "", "", 1000000));
+  ph::SparseBuckets overflow_result = ph::walk_group({overflow}, settings);
+  expect(overflow_result.size() == 1 && near(overflow_result[0].second, 4.0),
+         "pace-hourly walk: out-of-range turns still feed the model carry");
+
+  // Pool filter: only Antigravity turns whose carried model is in the pool.
+  fs::path pooled = root / "antigravity" / "e.jsonl";
+  write_file(pooled,
+             planner_response("2026-05-10T00:05:00Z", "gemini-3-pro", 1000000) +
+             planner_response("2026-05-10T00:06:00Z", "", 1000000) +
+             planner_response("2026-05-10T01:05:00Z", "claude-opus-5-5", 1000000) +
+             pace_line("2026-05-10T02:05:00Z", "", "gemini-3-pro", 1000000));
+  settings.pool = walker::Pool::Gemini;
+  ph::SparseBuckets gemini = ph::walk_group({pooled}, settings);
+  expect(gemini.size() == 1 && gemini[0].first == 0,
+         "pace-hourly walk: --pool gemini counts only Antigravity gemini turns");
+  settings.pool = walker::Pool::ThirdParty;
+  ph::SparseBuckets third_party = ph::walk_group({pooled}, settings);
+  expect(third_party.size() == 1 && third_party[0].first == 1 &&
+             near(third_party[0].second, 4.0),
+         "pace-hourly walk: --pool 3p counts only Antigravity 3p turns");
+  settings.pool.reset();
+  expect(ph::walk_group({pooled}, settings).size() == 3,
+         "pace-hourly walk: without --pool every accepted turn counts");
+
+  // CRLF line endings, an unparseable timestamp, and an out-of-window copy
+  // followed by an in-window copy of the same id.
+  fs::path crlf = root / "crlf" / "f.jsonl";
+  std::string crlf_line = pace_line("2026-05-10T00:05:00Z", "", "claude-opus-5-5", 1000000);
+  crlf_line.insert(crlf_line.size() - 1, "\r");
+  write_file(crlf,
+             crlf_line + pace_line("not-a-time", "bad", "claude-opus-5-5", 9) +
+             pace_line("2026-05-09T23:00:00Z", "twin", "claude-opus-5-5", 9) +
+             pace_line("2026-05-10T00:06:00Z", "twin", "claude-opus-5-5", 1000000));
+  ph::SparseBuckets crlf_result = ph::walk_group({crlf}, settings);
+  expect(crlf_result.size() == 1 && near(crlf_result[0].second, 8.0),
+         "pace-hourly walk: CRLF lines count, bad timestamps drop, an in-window "
+         "copy follows an out-of-window one");
+
+  // The full command over the same tree, with exit codes and stdout.
+  const std::string win = std::to_string(static_cast<long long>(win_start));
+  const std::string now = std::to_string(static_cast<long long>(win_start) + 7200);
+  expect(ph::run({"--win-start", win, "--now", now, "--projects-root",
+                  root.string(), "--no-config"}) == 0,
+         "pace-hourly run succeeds over a transcript tree");
+  expect(ph::run({"--version"}) == 0, "pace-hourly run prints the version");
+  expect(ph::run({"--no-config"}) == 2, "pace-hourly run rejects a usage error");
+  expect(ph::run({"--win-start", "0", "--now", "1e15", "--no-config"}) == 2,
+         "pace-hourly run rejects a window over the bucket bound");
+  fs::remove_all(root);
+}
+
+// True when a raw line would count as a turn: simdjson accepts it and
+// read_turn reads it as an assistant turn.
+bool line_counts(const std::string &line) {
+  static simdjson::ondemand::parser parser;
+  static std::string id_storage;
+  simdjson::padded_string text{std::string_view(line)};
+  simdjson::ondemand::document document;
+  if (parser.iterate(text).get(document) != simdjson::SUCCESS)
+    return false;
+  walker::TurnFields fields;
+  return walker::read_turn(document, fields, id_storage) && fields.is_assistant;
+}
+
+// SPEC: a line is one complete JSON value followed only by whitespace.
+// simdjson reports truncation lazily, so every proper prefix of a valid line
+// is tried: none may count, wherever the cut falls.
+void test_read_turn_rejects_incomplete_lines() {
+  const std::string claude =
+      R"({"timestamp":"2026-05-10T11:30:00Z","message":{"role":"assistant",)"
+      R"("id":"m","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,)"
+      R"("cache_creation":{"ephemeral_5m_input_tokens":1},)"
+      R"("server_tool_use":{"web_search_requests":1}},"content":[1,{"a":2}]},)"
+      R"("extra":{"b":[3]}})";
+  const std::string planner = planner_line(R"("step_index":3,)");
+  for (const std::string *line : {&claude, &planner}) {
+    expect(line_counts(*line), "a complete line counts");
+    expect(line_counts(*line + " \t "), "trailing whitespace is allowed");
+    size_t counted_prefixes = 0;
+    for (size_t cut = 1; cut < line->size(); ++cut)
+      counted_prefixes += line_counts(line->substr(0, cut)) ? 1 : 0;
+    expect(counted_prefixes == 0, "no proper prefix of a line counts");
+    expect(!line_counts(*line + R"({"x":1})"),
+           "a second JSON value on the line is skipped");
+    expect(!line_counts(*line + " 5") && !line_counts(*line + "}") &&
+               !line_counts(*line + "[1]"),
+           "trailing tokens after the value are skipped");
+  }
+  expect(!line_counts(claude.substr(0, claude.size() - 1)),
+         "a Claude line missing its final brace is skipped");
+}
+
+// A truncated copy is skipped before dedup, so it does not claim its id and
+// the later complete copy counts, in every mode that reads turns.
+void test_incomplete_line_does_not_claim_its_id() {
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path root = make_temp_dir("incomplete");
+  fs::remove_all(root);
+  std::string truncated =
+      pace_line("2026-05-10T00:10:00Z", "x", "claude-sonnet-4-6", 1000000);
+  truncated.erase(truncated.size() - 2, 1); // drop the final brace
+  fs::path transcript = root / "proj" / "s.jsonl";
+  write_file(transcript,
+             truncated + R"({"a":1}{"b":2})" "\n" +
+                 pace_line("2026-05-10T00:20:00Z", "x", "claude-sonnet-4-6",
+                           2000000));
+
+  walker::GroupResult cost = walker::walk_group({transcript}, win_start, win_start);
+  expect(near(cost.window, 6.0) && near(cost.trailing, 6.0),
+         "cost: a truncated copy does not claim its id");
+  auto records =
+      walker::events::walk_group_events({transcript}, "proj", "s", win_start);
+  expect(records.size() == 1 && near(records[0].usd, 6.0),
+         "events: a truncated copy does not claim its id");
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 1;
+  ph::SparseBuckets buckets = ph::walk_group({transcript}, settings);
+  expect(buckets.size() == 1 && near(buckets[0].second, 6.0),
+         "pace-hourly: a truncated copy does not claim its id");
+  fs::remove_all(root);
+}
+
+// The grammar checker is the only accept/reject decision for --win-start and
+// --now, so it is tested directly against the SPEC grammar.
+void test_decimal_number_grammar() {
+  for (const char *text : {"0", "5", "5.", ".5", "5.25", "+5", "-5", "1e3",
+                           "1E+3", "1e-3", "-.5e10", "+5.e2", "007"})
+    expect(ph::is_decimal_number(text), text);
+  size_t accepted = 0;
+  for (const char *text :
+       {"", ".", "+", "-", "+-5", "-+5", "--5", "e5", ".e5", "1e", "1e+",
+        "1e-", " 1", "1 ", "0x10", "0x1p3", "1_0", "nan", "inf", "-inf",
+        "infinity", "1.2.3", "1e5.0", "1e5e5", "1,5", "5d", "Ù¡"})
+    accepted += ph::is_decimal_number(text) ? 1 : 0;
+  expect(accepted == 0, "the grammar rejects every non-decimal form");
+}
+
+void test_pace_hourly_underflow_and_overflow() {
+  ph::Args underflow =
+      ph::parse_args({"--win-start", "1e-400", "--now", "-2.4e-324"});
+  expect(underflow.error.empty() && underflow.win_start_unix == 0.0 &&
+             *underflow.now_unix == 0.0,
+         "an underflowing --win-start or --now is accepted as zero");
+  ph::Args subnormal = ph::parse_args({"--win-start", "1e-310"});
+  expect(subnormal.error.empty() && subnormal.win_start_unix == 1e-310,
+         "a subnormal --win-start keeps its value");
+  expect(ph::parse_args({"--win-start", "1e400"}).error.find("--win-start") !=
+                 std::string::npos &&
+             ph::parse_args({"--win-start", "0", "--now", "-1e400"})
+                     .error.find("--now") != std::string::npos,
+         "an overflowing --win-start or --now exits 2");
+  expect(ph::parse_args({"--win-start", "1.7976931348623157e308"}).error.empty(),
+         "the largest finite double is accepted");
+}
+
+// SPEC walk order: the parent transcript first, then subagents in ascending
+// byte order of their logical file name (.jsonl.zst orders as .jsonl).
+void test_group_walk_order() {
+  fs::path root = make_temp_dir("walk-order");
+  fs::remove_all(root);
+  const double win_start = *walker::parse_iso8601("2026-05-10T00:00:00Z");
+  fs::path parent = root / "proj" / "s1.jsonl";
+  fs::path subagents = root / "proj" / "s1" / "subagents";
+  write_file(parent, pace_line("2026-05-10T00:00:10Z", "x", "claude-sonnet-4-6",
+                               1000000));
+  write_file(subagents / "agent-q.jsonl",
+             pace_line("2026-05-10T01:01:40Z", "x", "claude-sonnet-4-6", 2000000));
+  write_file(subagents / "agent-a.jsonl", "{}\n");
+  write_file(subagents / "agent-a-b.jsonl", "{}\n");
+  write_file(subagents / "agent-b.jsonl.zst", "");
+  write_file(subagents / "agent-B.jsonl", "{}\n");
+
+  walker::GroupMap groups = walker::discover_groups({{root, false}}, -1e308);
+  const std::vector<fs::path> expected = {
+      parent, subagents / "agent-B.jsonl", subagents / "agent-a-b.jsonl",
+      subagents / "agent-a.jsonl", subagents / "agent-b.jsonl.zst",
+      subagents / "agent-q.jsonl"};
+  expect(groups.size() == 1 &&
+             groups[walker::group_key("proj", "s1")] == expected,
+         "a group walks its parent first, then subagents by logical name");
+
+  // The repro: the parent copy of id x counts (bucket 0); the subagent copy,
+  // an hour later with twice the tokens, is the duplicate.
+  ph::WalkSettings settings;
+  settings.win_start_unix = win_start;
+  settings.buckets = 3;
+  ph::SparseBuckets buckets =
+      ph::walk_group(groups[walker::group_key("proj", "s1")], settings);
+  expect(buckets.size() == 1 && buckets[0].first == 0 &&
+             near(buckets[0].second, 3.0),
+         "pace-hourly: the parent copy of a duplicated id wins");
+  const std::vector<fs::path> &paths = groups[walker::group_key("proj", "s1")];
+  expect(near(walker::walk_group(paths, win_start, win_start).window, 3.0),
+         "cost: the parent copy of a duplicated id wins");
+  auto records = walker::events::walk_group_events(paths, "proj", "s1", win_start);
+  expect(records.size() == 1 && near(records[0].usd, 3.0),
+         "events: the parent copy of a duplicated id wins");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
   test_effective_workers();
   test_lenient_count();
+  test_price_rows();
+  test_price_row_branches();
+  test_opus4_matcher();
+  test_gemini_pro_matcher();
+  test_prompt_tokens_and_saturation();
+  test_parse_usage();
+  test_read_turn_planner_response();
+  test_read_turn_claude_message();
+  test_discover_antigravity_brain();
+  test_pool_for_model();
+  test_pace_hourly_parse_args();
+  test_pace_hourly_buckets_and_output();
+  test_pace_hourly_walk();
+  test_read_turn_rejects_incomplete_lines();
+  test_incomplete_line_does_not_claim_its_id();
+  test_decimal_number_grammar();
+  test_pace_hourly_underflow_and_overflow();
+  test_group_walk_order();
   test_parse_iso8601_separators();
   test_read_environment_variable();
   test_nudge_to_whitespace_bounds();

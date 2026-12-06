@@ -2,13 +2,16 @@
 // Reuses cost-mode's parse/dedup/filter/pricing verbatim; only aggregation
 // differs (per-turn output instead of accumulated totals).
 // See ../SPEC.md §events for the full contract.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 300 lines.
 
 use rayon::prelude::*;
 use serde::Serialize;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use crate::transcript::{cost_for, discover_groups, Entry};
+use crate::pricing::cost_for;
+use crate::transcript::discover_groups;
+use crate::turn::read_turn;
 use crate::{current_unix, parse_iso8601, walker_roots};
 
 // ── Output record ─────────────────────────────────────────────────────────────
@@ -151,26 +154,15 @@ fn walk_group_events(
             if trimmed.is_empty() {
                 continue;
             }
-            let entry: Entry = match serde_json::from_str(trimmed) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let msg = match entry.message {
-                Some(m) => m,
-                None => continue,
-            };
-            // Filter 1: assistant role only.
-            if msg.role.as_deref() != Some("assistant") {
+            let Some(turn) = read_turn(trimmed) else {
                 continue;
-            }
-            // Filter 2: dedup by message.id within this group.
-            if let Some(ref mid) = msg.id {
-                if !seen_ids.insert(mid.clone()) {
+            };
+            if let Some(identifier) = turn.message_id {
+                if !seen_ids.insert(identifier) {
                     continue;
                 }
             }
-            // Filter 3: timestamp must parse.
-            let ts_str = match entry.timestamp {
+            let ts_str = match turn.timestamp {
                 Some(s) if !s.is_empty() => s,
                 _ => continue,
             };
@@ -183,9 +175,8 @@ fn walk_group_events(
                 continue;
             }
 
-            let usage = msg.usage.unwrap_or_default();
-            let model = msg.model.unwrap_or_default().to_ascii_lowercase();
-            let usd = cost_for(&usage, &model, &ts_str);
+            let model = turn.model.unwrap_or_default().to_ascii_lowercase();
+            let usd = cost_for(&turn.usage, &model);
 
             records.push(EventRecord {
                 ts,
@@ -231,7 +222,7 @@ pub(crate) fn run(raw: &[String]) -> i32 {
     }
 
     // discover_groups applies the mtime prune using the same cutoff.
-    let groups = discover_groups(&roots, cutoff);
+    let groups = discover_groups(&roots, cutoff, true);
 
     // Convert to an owned vec of (key, paths) so rayon can par_iter over it.
     let group_list: Vec<((String, String), Vec<PathBuf>)> = groups.into_iter().collect();
@@ -488,6 +479,34 @@ mod tests {
             lines[0].starts_with(r#"{"ts":1.0,"usd":0.5,"model":"sonnet""#),
             "unexpected line 0: {}",
             lines[0]
+        );
+    }
+
+    #[test]
+    fn planner_events_keep_id_first_dedup_and_price_without_model_carry() {
+        let directory = tempdir_path("planner");
+        let path = directory.join("transcript.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":7}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":\"7\",\"created_at\":\"1970-01-01T00:00:01Z\",\"input_tokens\":1000000}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":8,\"created_at\":\"1970-01-01T00:00:02Z\",\"model\":\"CARBON\",\"input_tokens\":1000000}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":\"8\",\"created_at\":\"1970-01-01T00:00:03Z\",\"input_tokens\":1000000}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":true,\"created_at\":\"1970-01-01T00:00:04Z\",\"input_tokens\":1000000}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":true,\"created_at\":\"1970-01-01T00:00:05Z\",\"input_tokens\":1000000}\n",
+            ),
+        )
+        .unwrap();
+        let records = walk_group_events(&[path], "antigravity", "brain", 0.0);
+        fs::remove_dir_all(directory).unwrap();
+        let records: Vec<_> = records
+            .iter()
+            .map(|record| (record.ts, record.model.as_str(), record.usd))
+            .collect();
+        assert_eq!(
+            records,
+            [(2.0, "carbon", 8.0), (4.0, "", 3.0), (5.0, "", 3.0)]
         );
     }
 

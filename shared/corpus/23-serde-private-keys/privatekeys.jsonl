@@ -1,0 +1,13 @@
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": {"$serde_json::private::RawValue": "\"assistant\""}, "id": "pk-0", "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": {"$serde_json::private::RawValue": "nope"}, "id": "pk-1", "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": {"$serde_json::private::Number": "7"}, "id": "pk-2", "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": {"$serde_json::private::Number": "nope"}, "id": "pk-3", "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-4", "model": {"$serde_json::private::RawValue": "\"claude-opus-4-7\""}, "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-5", "model": {"$serde_json::private::RawValue": "nope"}, "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-6", "model": {"$serde_json::private::Number": "7"}, "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-7", "model": {"$serde_json::private::Number": "nope"}, "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-dup", "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": {"$serde_json::private::RawValue": "\"pk-dup\""}, "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": {"$serde_json::private::Number": "7"}, "model": "claude-opus-4-7", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-11", "model": "claude-opus-4-7", "usage": {"input_tokens": {"$serde_json::private::RawValue": "1000000"}, "output_tokens": 1000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pk-12", "model": "claude-opus-4-7", "usage": {"input_tokens": {"$serde_json::private::Number": "1000000"}, "output_tokens": 1000}}}

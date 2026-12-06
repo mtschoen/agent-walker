@@ -9,7 +9,10 @@ historical session search. The native walker is implemented side-by-side in
 Walks `~/.claude/projects/**/*.jsonl` (parent transcripts + their
 `subagents/agent-*.jsonl` siblings), filters to a time range, dedupes
 assistant turns by `message.id`, and prices each turn against the canonical
-Anthropic per-MTok rate table. Emits two dollar totals on stdout.
+per-MTok rate table (Anthropic models plus the Gemini rows used by Antigravity
+turns, whose transcripts live at `<root>/<id>/.system_generated/logs/transcript.jsonl`).
+Emits two dollar totals on stdout. The `pace-hourly` subcommand emits the same
+spend as hourly buckets since a window start, for the weekly pace needle.
 
 The `agent-walker-search` CLI is broader: it searches Claude Code JSONLs, Codex
 rollouts, Qwen Code chat JSONLs, and OpenCode's SQLite session store by default, labels every hit by
@@ -43,6 +46,13 @@ Search also includes `$CODEX_HOME/sessions` when `CODEX_HOME` is non-empty (othe
 roots in that config, so the same subscription used from multiple machines can
 be aggregated by the host that has filesystem access to all of them. See
 "Multi-host setup" below and the `## Roots` section in [`SPEC.md`](SPEC.md).
+
+Antigravity writes its transcripts to
+`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`, and
+no default root reaches them. To count Antigravity turns, add the brain
+directory as an extra projects root, either per call with
+`--extra-projects-root ~/.gemini/antigravity/brain` or as a
+`walker-roots.json` entry; without it `pace-hourly --pool gemini` reports zeros.
 
 Native search accepts `--transcript-format claude-code|codex|qwen-code` to select a provider
 before discovery, counts, and limits. Codex search supports current
@@ -116,7 +126,7 @@ time, distribution friction.
 shared/
   corpus/        JSONL fixtures with expected outputs (the ground truth)
   conformance.py runs each binary, asserts ±$0.01 agreement
-  bench.py       times each binary on the live ~/.claude/projects fleet
+  bench.py       times each binary on a fixed synthetic corpus (or --live)
 rust/            cargo, simd-json or sonic-rs
 go/              go modules, encoding/json or sonic-go
 cpp/             cmake, simdjson

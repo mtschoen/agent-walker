@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 # --version string is authoritative in cpp/common.hpp (walker::VERSION);
 # keep this in sync for packaging metadata.
-project(walker VERSION 0.4.1 LANGUAGES CXX)
+project(walker VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(zstd)
 
-add_executable(walker main.cpp beacons.cpp events.cpp search.cpp)
+add_executable(walker main.cpp beacons.cpp events.cpp pace_hourly.cpp search.cpp)
 target_link_libraries(walker PRIVATE simdjson::simdjson libzstd_static)
 
 if(MSVC)

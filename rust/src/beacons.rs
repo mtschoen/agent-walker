@@ -528,7 +528,7 @@ pub fn run_history(args: &[String]) {
 
     // Same discovery as cost/events, with the mtime prune disabled: history
     // pairing must see every transcript regardless of age.
-    let groups = crate::transcript::discover_groups(&roots, f64::NEG_INFINITY);
+    let groups = crate::transcript::discover_groups(&roots, f64::NEG_INFINITY, false);
     let session_count = groups.len();
     let re = beacon_re();
 
@@ -886,7 +886,7 @@ mod tests {
             path: root.clone(),
             from_archive: false,
         }];
-        let groups = crate::transcript::discover_groups(&resolved, f64::NEG_INFINITY);
+        let groups = crate::transcript::discover_groups(&resolved, f64::NEG_INFINITY, false);
         let k1 = ("slug".to_string(), "sid-1".to_string());
         let k2 = ("slug".to_string(), "sid-2".to_string());
         assert!(groups.contains_key(&k1));

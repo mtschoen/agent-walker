@@ -5,6 +5,8 @@
 
 use rayon::prelude::*;
 use regex::Regex;
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{read_dir, DirEntry};
@@ -253,6 +255,69 @@ fn parse_time_arg(s: &str, now: f64) -> Result<f64, String> {
     parse_iso8601(trimmed).ok_or_else(|| format!("not RFC3339 or relative: {trimmed}"))
 }
 
+/// serde_json's `arbitrary_precision` and `raw_value` features, enabled
+/// crate-wide for the turn reader, make `Value` read an object whose first key
+/// starts with this marker as a number or as embedded JSON text. Lines that
+/// contain it take `parse_plain`, which reads every object as a plain object.
+const SERDE_PRIVATE_MARKER: &[u8] = b"$serde_json::private::";
+
+struct PlainObject(Vec<(String, Box<RawValue>)>);
+
+impl<'de> Deserialize<'de> for PlainObject {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> Visitor<'de> for Members {
+            type Value = PlainObject;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PlainObject, A::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry()? {
+                    members.push(member);
+                }
+                Ok(PlainObject(members))
+            }
+        }
+        deserializer.deserialize_map(Members)
+    }
+}
+
+/// The deepest container nesting `serde_json::from_str::<Value>` accepts
+/// (127 levels: its recursion limit of 128 rejects the 128th). RawValue
+/// capture does not enforce that limit, so `parse_plain` counts levels
+/// itself: it accepts and rejects exactly the lines the normal parser does,
+/// and its recursion stays bounded.
+const MAXIMUM_PLAIN_DEPTH: usize = 127;
+
+/// `serde_json::from_str::<Value>` without the private-key readings: object
+/// keys are plain strings, so only scalars reach `Value`'s own parser.
+fn parse_plain(text: &str) -> serde_json::Result<Value> {
+    parse_plain_within(text, MAXIMUM_PLAIN_DEPTH)
+}
+
+fn parse_plain_within(text: &str, remaining_depth: usize) -> serde_json::Result<Value> {
+    let opener = text.trim_start().as_bytes().first().copied();
+    if matches!(opener, Some(b'{' | b'[')) && remaining_depth == 0 {
+        return Err(serde::de::Error::custom("recursion limit exceeded"));
+    }
+    match opener {
+        Some(b'{') => {
+            let mut object = serde_json::Map::new();
+            for (key, value) in serde_json::from_str::<PlainObject>(text)?.0 {
+                object.insert(key, parse_plain_within(value.get(), remaining_depth - 1)?);
+            }
+            Ok(Value::Object(object))
+        }
+        Some(b'[') => serde_json::from_str::<Vec<Box<RawValue>>>(text)?
+            .iter()
+            .map(|item| parse_plain_within(item.get(), remaining_depth - 1))
+            .collect::<serde_json::Result<_>>()
+            .map(Value::Array),
+        _ => serde_json::from_str(text),
+    }
+}
+
 #[derive(Debug)]
 struct ScanMessage {
     line_number: u32,
@@ -288,6 +353,8 @@ fn scan_file(
             return out;
         }
     }
+    // One scan per file keeps the marker check off the per-line path.
+    let marked = memchr::memmem::find(&data, SERDE_PRIVATE_MARKER).is_some();
     for (idx, raw) in data.split(|&b| b == b'\n').enumerate() {
         // Mirrors the previous BufReader::lines() semantics: invalid-UTF-8
         // lines are skipped, surrounding lines keep their numbering.
@@ -298,7 +365,14 @@ fn scan_file(
         if line.is_empty() {
             continue;
         }
-        let entry: Value = match serde_json::from_str(line) {
+        let parsed = if marked && memchr::memmem::find(raw, SERDE_PRIVATE_MARKER).is_some() {
+            parse_plain(line)
+        } else {
+            // A marker key spelled with escapes misses the byte check; a line
+            // it broke is retried plain. Only failing lines pay for the retry.
+            serde_json::from_str(line).or_else(|_| parse_plain(line))
+        };
+        let entry: Value = match parsed {
             Ok(e) => e,
             Err(_) => continue,
         };
@@ -560,7 +634,8 @@ fn discover_files(
             }
         }
         if root.from_archive && skipped_suffixes > 0 {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "walker: {}: skipped {} files with an unrecognized suffix",
                 root.path.display(),
                 skipped_suffixes
@@ -1373,6 +1448,120 @@ mod tests {
         let missing = PathBuf::from("/nonexistent/path/to/file.jsonl");
         let msgs = scan_file(&missing, TranscriptFormat::ClaudeCode, false, false, None);
         assert!(msgs.is_empty());
+    }
+
+    /// A user line whose `x` member nests `depth` containers, the innermost
+    /// holding `inner`, so the whole line nests `depth + 1` levels.
+    fn nested_line(content: &str, depth: usize, inner: &str) -> String {
+        format!(
+            r#"{{"message":{{"role":"user","content":"{content}"}},"x":{}{inner}{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn plain_parse_accepts_exactly_the_depths_value_accepts() {
+        let marker = r#"{"$serde_json::private::Number":"7"}"#;
+        for depth in MAXIMUM_PLAIN_DEPTH - 3..MAXIMUM_PLAIN_DEPTH + 2 {
+            for inner in ["", "1", "{}", r#"{"a":1}"#, marker] {
+                let line = nested_line("c", depth, inner);
+                assert_eq!(
+                    parse_plain(&line).is_ok(),
+                    serde_json::from_str::<Value>(&line).is_ok(),
+                    "depth {depth} inner {inner:?}"
+                );
+            }
+        }
+        // The boundary sits where the test expects it, not past both parsers.
+        assert!(parse_plain(&nested_line("c", MAXIMUM_PLAIN_DEPTH - 1, "")).is_ok());
+        assert!(parse_plain(&nested_line("c", MAXIMUM_PLAIN_DEPTH, "")).is_err());
+    }
+
+    #[test]
+    fn scan_file_skips_lines_nested_past_the_limit_without_crashing() {
+        // Unmarked and marked lines nested past serde_json's limit are
+        // skipped (the unmarked one through the plain retry); the deepest
+        // accepted marked line and an ordinary line are still read.
+        let dir = tempdir_path("scan-deep");
+        let path = dir.join("session.jsonl");
+        let marker = r#"{"$serde_json::private::Number":"x"}"#;
+        let lines = [
+            nested_line("needle unmarked deep", 5_000, ""),
+            nested_line("needle marked deep", MAXIMUM_PLAIN_DEPTH, marker),
+            nested_line("needle marked limit", MAXIMUM_PLAIN_DEPTH - 2, marker),
+            r#"{"message":{"role":"user","content":"needle shallow"}}"#.to_string(),
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let texts: Vec<_> = scan_file(&path, TranscriptFormat::ClaudeCode, false, false, None)
+            .into_iter()
+            .map(|message| (message.line_number, message.text_default))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            texts,
+            [
+                (3, "needle marked limit".to_string()),
+                (4, "needle shallow".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn serde_private_member_names_read_as_plain_objects() {
+        // With arbitrary_precision and raw_value, Value turns these objects
+        // into a number, embedded JSON, or a parse error. Search reads them
+        // as ordinary objects, as it did before those features: every
+        // line is kept, and the object content of line 4 is no text rather
+        // than the embedded string.
+        let dir = tempdir_path("scan-serde-private");
+        let path = dir.join("session.jsonl");
+        let user = |content: &str, meta: &str| {
+            format!(r#"{{"message":{{"role":"user","content":{content}}},"meta":{meta}}}"#)
+        };
+        let lines = [
+            user(r#""needle plain""#, r#"{"note":"ordinary"}"#),
+            user(
+                r#""needle number""#,
+                r#"{"$serde_json::private::Number":"nope"}"#,
+            ),
+            user(
+                r#""needle raw""#,
+                r#"[{"$serde_json::private::RawValue":"nope"}]"#,
+            ),
+            user(r#"{"$serde_json::private::RawValue":"\"spoofed\""}"#, "1"),
+            user(
+                r#""needle extra""#,
+                r#"{"$serde_json::private::Number":"7","b":2}"#,
+            ),
+            user(
+                r#""needle escaped""#,
+                r#"{"\u0024serde_json::private::Number":"x"}"#,
+            ),
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let texts: Vec<_> = scan_file(&path, TranscriptFormat::ClaudeCode, false, false, None)
+            .into_iter()
+            .map(|message| (message.line_number, message.text_default))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        let expected = [
+            (1, "needle plain"),
+            (2, "needle number"),
+            (3, "needle raw"),
+            (4, ""),
+            (5, "needle extra"),
+            (6, "needle escaped"),
+        ];
+        let expected: Vec<_> = expected.map(|(line, text)| (line, text.to_string())).into();
+        assert_eq!(texts, expected);
+        // Nested arrays and objects stay plain; a duplicate key keeps the
+        // last value in the first position, as Value does.
+        let nested = r#"{"a":0,"b":[1,{"$serde_json::private::Number":"7"}],"a":2}"#;
+        assert_eq!(
+            parse_plain(nested).unwrap().to_string(),
+            r#"{"a":2,"b":[1,{"$serde_json::private::Number":"7"}]}"#
+        );
     }
 
     #[test]

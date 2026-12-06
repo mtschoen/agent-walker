@@ -1,28 +1,37 @@
 // Native pace-walker -- Rust implementation.
 // See ../SPEC.md for the contract every implementation must honor.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 380 lines.
 
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDateTime};
 use rayon::prelude::*;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::transcript::{cost_for, discover_groups, Entry};
+use crate::pricing::cost_for;
+use crate::transcript::discover_groups;
+use crate::turn::read_turn;
 
 mod archive;
 mod beacons;
 mod content;
 mod events;
+mod pace_hourly;
+mod pricing;
 mod search;
 mod transcript;
+mod turn;
+mod usage;
 mod walker_roots;
 
-const SUBCOMMANDS: [&str; 5] = [
+const SUBCOMMANDS: [&str; 6] = [
     "cost",
     "beacons-latest",
     "beacons-history",
     "search",
     "events",
+    "pace-hourly",
 ];
 
 const HELP: &str = r#"agent-walker - fast cost & progress walker over Claude Code transcripts
@@ -36,6 +45,7 @@ SUBCOMMANDS:
     cost              Trailing + window USD over the transcript fleet (default)
     search <pattern>  Cross-root/-machine content search over transcripts
     events            One NDJSON line per assistant turn (ts, usd, model, session)
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
 
@@ -47,6 +57,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -164,6 +179,12 @@ pub(crate) fn parse_iso8601(ts: &str) -> Option<f64> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
         .map(|dt| dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 / 1e9)
+        .or_else(|| {
+            let utc = NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()?
+                .and_utc();
+            Some(utc.timestamp() as f64 + utc.timestamp_subsec_nanos() as f64 / 1e9)
+        })
 }
 
 struct GroupResult {
@@ -198,23 +219,15 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if trimmed.is_empty() {
                 continue;
             }
-            let entry: Entry = match serde_json::from_str(trimmed) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let msg = match entry.message {
-                Some(m) => m,
-                None => continue,
-            };
-            if msg.role.as_deref() != Some("assistant") {
+            let Some(turn) = read_turn(trimmed) else {
                 continue;
-            }
-            if let Some(ref mid) = msg.id {
-                if !seen_ids.insert(mid.clone()) {
+            };
+            if let Some(identifier) = turn.message_id {
+                if !seen_ids.insert(identifier) {
                     continue;
                 }
             }
-            let ts_str = match entry.timestamp {
+            let ts_str = match turn.timestamp {
                 Some(s) if !s.is_empty() => s,
                 _ => continue,
             };
@@ -225,9 +238,8 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if ts < earliest {
                 continue;
             }
-            let usage = msg.usage.unwrap_or_default();
-            let model = msg.model.unwrap_or_default();
-            let c = cost_for(&usage, &model, &ts_str);
+            let model = turn.model.unwrap_or_default();
+            let c = cost_for(&turn.usage, &model);
             if ts >= period_cutoff {
                 trailing += c;
             }
@@ -259,9 +271,10 @@ enum Subcommand {
     BeaconsHistory,
     Search,
     Events,
+    PaceHourly,
 }
 
-fn main() {
+fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if wants_help(&raw) {
         print!("{HELP}");
@@ -274,6 +287,7 @@ fn main() {
         Some("beacons-history") => (Subcommand::BeaconsHistory, &raw[1..]),
         Some("search") => (Subcommand::Search, &raw[1..]),
         Some("events") => (Subcommand::Events, &raw[1..]),
+        Some("pace-hourly") => (Subcommand::PaceHourly, &raw[1..]),
         Some(s) if !s.starts_with('-') => {
             eprintln!("walker: unknown subcommand: {}", s);
             usage_pointer();
@@ -291,7 +305,17 @@ fn main() {
         Subcommand::BeaconsHistory => beacons::run_history(rest),
         Subcommand::Search => search::run(rest),
         Subcommand::Events => std::process::exit(events::run(rest)),
+        Subcommand::PaceHourly => return ExitCode::from(pace_hourly::run(rest) as u8),
     }
+    ExitCode::SUCCESS
+}
+
+fn walk_pool() -> rayon::ThreadPool {
+    let workers = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .expect("rayon pool")
 }
 
 fn run_cost(args: &[String]) {
@@ -315,25 +339,13 @@ fn run_cost(args: &[String]) {
         parsed.read_config,
     );
 
-    let groups = discover_groups(&roots, earliest);
+    let groups = discover_groups(&roots, earliest, true);
     let total_files: usize = groups.values().map(|v| v.len()).sum();
     let total_groups = groups.len();
 
     let group_paths: Vec<Vec<PathBuf>> = groups.into_values().collect();
 
-    // Cap pool so the small-corpus case doesn't pay startup tax for nothing.
-    let workers = std::cmp::min(
-        8,
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4),
-    );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .expect("rayon pool");
-
-    let (trailing, window) = pool
+    let (trailing, window) = walk_pool()
         .install(|| {
             group_paths
                 .par_iter()
@@ -498,6 +510,7 @@ mod tests {
         assert!(parse_iso8601("2025-01-01T00:00:00Z").unwrap() > 0.0);
         assert!(parse_iso8601("2025-01-01T00:00:00+05:30").unwrap() > 0.0);
         assert!(parse_iso8601("2025-01-01T00:00:00.123Z").unwrap() > 0.0);
+        assert_eq!(parse_iso8601("1970-01-01T00:00:01.25"), Some(1.25));
         assert!(parse_iso8601("garbage").is_none());
     }
 
@@ -580,6 +593,24 @@ mod tests {
         assert!(r.trailing > 0.0);
         assert!(r.window > 0.0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_group_short_tuple_message_claims_its_id() {
+        // A short tuple message is a zero-usage turn that claims its id, so
+        // the later real message with the same id is a duplicate.
+        let directory = tempdir_path("walk-group-short-tuple");
+        let path = directory.join("session.jsonl");
+        let body = concat!(
+            r#"{"timestamp":"2025-01-01T00:00:01Z","message":["assistant","m1"]}"#,
+            "\n",
+            r#"{"timestamp":"2025-01-01T00:00:02Z","message":{"role":"assistant","id":"m1","model":"sonnet","usage":{"input_tokens":1000000}}}"#,
+            "\n"
+        );
+        fs::write(&path, body).unwrap();
+        let result = walk_group(&[path], 0.0, 0.0);
+        assert_eq!(result.trailing, 0.0);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]

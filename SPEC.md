@@ -19,8 +19,8 @@ walker --period <seconds> --win-start <unix-epoch> [--projects-root <path>]
 | `--now`          | no       | f64     | current wall clock      |
 
 `--win-start` and `--now` accept Unix epochs with optional fractional
-seconds. `--now` exists so conformance tests can pin "now" to a fixed
-moment; production callers omit it.
+seconds. `--now` exists so conformance tests can pin "now" to a
+fixed moment; production callers omit it.
 
 ### Output
 
@@ -70,9 +70,11 @@ Help is shown (full overview to stdout, exit 0) when **any** of:
 3. The first argument is a known subcommand and the *next* argument is
    `-h` or `--help` (e.g. `walker search --help`).
 
-The overview lists every subcommand with a one-line description and the
-**cost**-mode flag table (the common case). Per-subcommand flag tables are
-out of scope for now: `walker search --help` shows the same overview.
+The overview lists every subcommand with a one-line description, the
+**cost**-mode flag table (the common case) and a short `PACE-HOURLY OPTIONS`
+block, since that mode takes `--pool` and no `--period`. Other
+per-subcommand flag tables are out of scope for now: `walker search --help`
+shows the same overview.
 Exact wording is per-impl and NOT conformance-pinned; the parity guard
 asserts only structure: exit 0, and stdout containing `USAGE`, every
 subcommand name, and `--period`. The reference text:
@@ -91,6 +93,7 @@ SUBCOMMANDS:
     events            One NDJSON line per assistant turn (ts, usd, model, session)
     beacons-latest    Most recent <progress-beacon> for a session
     beacons-history   Calibration bias_factor over begin/end beacon pairs
+    pace-hourly       Hourly USD buckets since --win-start (weekly pace needle)
 
 COST OPTIONS (default mode):
     --period <seconds>            Required. Trailing-window length.
@@ -100,6 +103,11 @@ COST OPTIONS (default mode):
     --archive-root <path>         Compressed archive root; repeatable.
     --no-config                   Skip ~/.claude/walker-roots.json extras.
     --now <unix>                  Pin "now" (default: wall clock; for tests).
+
+PACE-HOURLY OPTIONS:
+    --win-start <unix>            Required. Window start; bucket 0 begins here.
+    --pool <gemini|3p>            Count only Antigravity turns in that quota pool.
+    (plus the root flags and --now above; no --period)
 
 GLOBAL:
     -h, --help     Show this help.
@@ -111,7 +119,7 @@ Full contract: SPEC.md in the source tree.
 ## Roots
 
 Every root carries a transcript format tag: `claude-code`, `codex`, `qwen-code`, or
-`claude-archive`. Cost, events, and beacon modes accept `claude-code` and
+`claude-archive`. Cost, events, pace-hourly, and beacon modes accept `claude-code` and
 `claude-archive` roots. Search accepts all four and selects discovery and
 parsing from the tag.
 
@@ -209,8 +217,9 @@ The combined list is:
   silently with a stderr diagnostic. (This is the SMB-mount-unreachable
   case — walker must keep going.)
 - Order: primary first, CLI extras in order, config extras in order.
-  Order is informational; results are aggregated and must not depend on
-  it within float epsilon.
+  Root order decides only which file discovery keeps when two roots offer
+  the same session key (`## Discovery`). It never changes the walk order
+  inside a group, which follows file names alone (`## Dedup scope`).
 
 Per-group dedup (`seen_ids` on `message.id`) is unchanged. Per-file
 mtime filter is unchanged. All applied uniformly across roots.
@@ -235,6 +244,13 @@ probes exact filenames instead of enumerating and emits no such line at all.
 Group by `(parent_dir_name, session_id)` where `session_id` is the parent
 file's stem or the subagent's grandparent dir name.
 
+**Antigravity layout.** In addition to the layout above, under any root (live
+or expanded from an archive) a directory `<root>/<id>/` that contains
+`.system_generated/logs/transcript.jsonl` contributes that file as the group
+`("antigravity", <id>)`, with session key `("antigravity", <id>)`. The same
+mtime prune applies. Antigravity discovery applies to `cost`, `events` and
+`pace-hourly`; `search` ignores Antigravity transcripts.
+
 Every discovered file carries a session key:
 
 - parent: `(slug, session_id)`
@@ -246,6 +262,11 @@ roots precede archive roots, so a session present in both is read once from
 its live `.jsonl` and no archive is inflated only to be discarded by the
 existing `message.id` dedup. Two archive roots offering the same session
 resolve the same way: first root wins.
+
+Keys are claimed per file, so one group can hold files kept from different
+roots, for example a live parent and an archived subagent. Those files are
+still walked in the in-group order of `## Dedup scope`: parent first, then
+subagents by file name, whatever root each came from.
 
 The mtime prune below runs BEFORE the session-key claim: a file the prune
 skips does not claim its key.
@@ -277,7 +298,13 @@ file must never fail a statusline tick.
 
 Within each surviving file, accept a line iff:
 
-1. It parses as JSON (skip silently otherwise).
+1. The line is exactly one complete JSON value, followed by nothing but
+   JSON whitespace (space, tab, CR, LF), and is valid UTF-8 throughout,
+   including inside strings. Anything else is skipped silently: a truncated
+   line (such as a final line cut off before its closing brace), trailing
+   bytes after the value (`{...} xyz`, `{...}}`), two values on one line
+   (`{...}{...}`), and a line with an invalid UTF-8 byte. A skipped line
+   claims no message id.
 2. `entry.message.role == "assistant"` (skip otherwise).
 3. If `entry.message.id` is set and already seen **in this group's
    dedup set**, skip.
@@ -285,65 +312,121 @@ Within each surviving file, accept a line iff:
    interpreted as UTC). Skip otherwise.
 5. `entry.timestamp >= min(period_cutoff, win_start)`.
 
+Keys match exactly and case-sensitively at every depth. `Message`, `Usage`,
+`INPUT_TOKENS`, `TIMESTAMP` and `Type` are unknown keys and are ignored like
+any other, so an object holding both `"model"` and `"Model"` prices by
+`model` alone.
+
+**Antigravity lines.** A JSON line whose `type` is `"PLANNER_RESPONSE"` is
+treated as an assistant turn, in place of rule 2, with these fields:
+
+| Turn field          | Source                                                  |
+| ------------------- | ------------------------------------------------------- |
+| timestamp           | `created_at` (same ISO 8601 parse)                      |
+| message id          | `agy-step:<step_index>` when `step_index` is an integer or string (see below), none otherwise |
+| model               | `model`                                                 |
+| `input_tokens`      | `input_tokens`                                          |
+| cache read          | `cache_read_tokens`                                     |
+| cache write         | `cache_creation_tokens` (no TTL split: flat write form) |
+| `output_tokens`     | `output_tokens`                                         |
+| web searches        | none (0)                                                |
+
+`step_index` renders as text only for a JSON integer that fits a signed or
+unsigned 64-bit value (printed in decimal) or a JSON string (its decoded text,
+possibly empty). Floats (`7.0`, `7e0`), booleans, null, arrays, objects and
+integers outside the 64-bit range give no id, so the turn skips dedup.
+
+Lenient per-field parsing applies as for Claude lines. The remaining rules
+(dedup, timestamp, window) apply unchanged. A planner line with no `model`
+and, in `pace-hourly`, nothing to carry forward prices at the default row
+(row 16) and maps to no `--pool`. This shape applies to `cost`, `events` and
+`pace-hourly`; `search` ignores Antigravity transcripts.
+
+**Where Antigravity transcripts live.** Antigravity writes each conversation
+to `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
+No default root reaches that directory: a caller that wants Antigravity turns
+adds `~/.gemini/antigravity/brain` as an extra projects root, with
+`--extra-projects-root` or a `walker-roots.json` entry. Without it,
+`pace-hourly --pool gemini` reports all zeros.
+
 ## Pricing
 
-Per-MTok input/output rates by family (substring match on lowercased
-model id). The match is ordered — the **first** family whose needle is a
-substring of the lowercased model id wins:
+Reference: `statusline_lib/cost.py` (`_price_row`, `_write_cost`,
+`_cost_for_turn`) in agent-statusline. Where this text and that code disagree,
+the code wins and this text gets fixed.
 
-| Order | Family                     | Needle(s)          | Input | Output |
-| ----- | -------------------------- | ------------------ | ----- | ------ |
-| 1     | fable / mythos             | `fable`, `mythos`  | 10.0  | 50.0   |
-| 2     | opus                       | `opus`             | 5.0   | 25.0   |
-| 3     | haiku                      | `haiku`            | 1.0   | 5.0    |
-| 4     | sonnet-5 (date-aware)      | `sonnet-5`         | 2.0/3.0 | 10.0/15.0 |
-| 5     | sonnet / unknown (default) | —                  | 3.0   | 15.0   |
+A row is `(input per MTok, output per MTok, cache-read multiplier)`. Match on
+the lowercased model id; first match wins, in this order:
 
-- `cache_read = input_rate × 0.10`
-- `cache_write = input_rate × 1.25`
-- **Match order is load-bearing:** `fable`/`mythos` are checked first, and
-  `sonnet-5` is checked *before* the generic sonnet default. The `sonnet-5`
-  needle does **not** match `claude-sonnet-4-5` (the substring `sonnet-5` is
-  absent there — `sonnet-4-5` contains `sonnet-4` and a trailing `-5`, not
-  `sonnet-5`), so Sonnet 4.5 correctly prices at the generic sonnet default.
-- **Sonnet 5 is date-aware.** Introductory pricing **$2.00 / $10.00** applies
-  to turns timestamped through **2026-08-31** inclusive; standard pricing
-  **$3.00 / $15.00** applies from **2026-09-01** onward. The selection is a
-  lexicographic comparison of the ISO-8601 timestamp's 10-char date prefix
-  (`YYYY-MM-DD`) against `"2026-09-01"`: `prefix >= "2026-09-01"` → standard,
-  else intro. This is monotonic for zero-padded dates and avoids timezone
-  normalization (a turn's own recorded local date decides its rate). All four
-  impls and the Python reference thread the entry's `timestamp` into the rate
-  lookup for this; no other family consults the timestamp.
-- Unknown family falls back to **sonnet** default rates (matches Python).
-- Opus 1M-tier doubling is **not** applied here — the harness does not apply it
+| # | Matches | Input | Output | Cache read |
+| - | ------- | ----- | ------ | ---------- |
+| 0 | Haiku 5.5 (`haiku-5-5` or `haiku-5.5`) with prompt tokens over 100,000 | 0.50 | 2.50 | 0.10 |
+| 1 | `fable-5-2`, `fable-5.2`, `mythos-5-2`, `mythos-5.2` | 8.0 | 40.0 | 0.025 |
+| 2 | `fable-5-1`, `fable-5.1`, `mythos-5-1`, `mythos-5.1` | 10.0 | 50.0 | 0.025 |
+| 3 | `opus-5-5`, `opus-5.5` | 4.0 | 20.0 | 0.05 |
+| 4 | Opus 4 and Opus 4.1 exactly (see below) | 15.0 | 75.0 | 0.10 |
+| 5 | `sonnet-5-5`, `sonnet-5.5` | 2.0 | 10.0 | 0.05 |
+| 6 | `sonnet-5` followed by `-`, `[` or end of string | 2.0 | 10.0 | 0.10 |
+| 7 | Haiku 5.5 at or under 100,000 prompt tokens | 0.10 | 0.50 | 0.10 |
+| 8 | `haiku-3-5` or `3-5-haiku` | 0.8 | 4.0 | 0.10 |
+| 9 | `carbon` | 8.0 | 40.0 | 0.10 |
+| 10 | `neon`, `orchestrator`, or `gemini` + optional version + `pro` (see below) | 3.0 | 15.0 | 0.10 |
+| 11 | `argon` | 2.0 | 10.0 | 0.10 |
+| 12 | `hydrogen` or `flash` | 0.50 | 2.50 | 0.10 |
+| 13 | family `fable` or `mythos` | 10.0 | 50.0 | 0.10 |
+| 14 | family `opus` | 5.0 | 25.0 | 0.10 |
+| 15 | family `haiku` | 1.0 | 5.0 | 0.10 |
+| 16 | anything else (sonnet default) | 3.0 | 15.0 | 0.10 |
+
+- Row 4 is the regex
+  `opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`: `opus-4`, optional
+  `-1`, optional date suffix, optional Bedrock version suffix, then `[` or end
+  of string. `opus-4-5`, `opus-4-6` and later must not match it.
+- Row 10's third form is the regex
+  `gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro`.
+- Implementations without a regex engine on this path (C++, Zig) hand-write
+  these matchers; the fixtures hold them to the regexes.
+- Model ids are lowercased and scanned as ASCII (ASCII whitespace and digits
+  only), so every language matches the C++ reference on unusual ids.
+- Sonnet 5 is 2.0/10.0 on every date; no other row consults the timestamp.
+- Prompt tokens, for the Haiku 5.5 tier only:
+  `input_tokens + cache_read_input_tokens + write`, where `write` is
+  `cache_creation_input_tokens` if non-zero, else the sum of
+  `cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`.
+- Opus 1M-tier doubling is **not** applied here; the harness does not apply it
   in practice (measured 0% error vs authoritative `costUSD` on big-context Opus,
   incl. 26M-cache-read sessions), so token rates alone match.
 - **Web search:** each server-side web search request is charged a flat
   **$0.01** (billed at $10 / 1,000), added on top of token cost and NOT
   divided by 1M. The count comes from
-  `usage.server_tool_use.web_search_requests` (nested object; absent → 0).
+  `usage.server_tool_use.web_search_requests` (nested object; absent -> 0).
   Verified to the cent against the authoritative per-model `costUSD` in
-  `~/.claude.json`. Applies to cost, events, and beacon modes alike — they
-  all share this one pricing formula.
+  `~/.claude.json`.
+
+This model applies to every mode that prices: `cost`, `events` and
+`pace-hourly`. The beacon modes price nothing.
 
 Cost for one assistant turn (all token counts default to 0 if missing):
 
 ```
-cost = (
-    input_tokens * input_rate
-  + cache_read_tokens * input_rate * 0.10
-  + cache_write_tokens * input_rate * 1.25
-  + output_tokens * output_rate
-) / 1_000_000
-  + web_search_requests * 0.01
+write_cost = (five * 1.25 + hour * 2.0) * input_rate / 1e6      if five or hour is non-zero
+           = cache_creation_input_tokens * 1.25 * input_rate / 1e6   otherwise
+cost = (input_tokens * input_rate
+        + cache_read_input_tokens * input_rate * read_mult
+        + output_tokens * output_rate) / 1e6
+       + write_cost
+       + web_search_requests * 0.01
 ```
+
+`five` and `hour` are `usage.cache_creation.ephemeral_5m_input_tokens` and
+`usage.cache_creation.ephemeral_1h_input_tokens`.
 
 Token field names in the JSONL `usage` object:
 `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
-`cache_creation_input_tokens`. The web-search count is nested one level
-deeper: `usage.server_tool_use.web_search_requests` (uint, default 0 when
-the object or field is absent).
+`cache_creation_input_tokens`, and the nested object `cache_creation` with
+`ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. The web-search
+count is nested one level deeper: `usage.server_tool_use.web_search_requests`
+(uint, default 0 when the object or field is absent).
 
 ### Lenient per-field parsing
 
@@ -359,18 +442,19 @@ whole line on any type mismatch, cpp/zig already parsed per-field):
   non-string `timestamp` still skips the line via the existing
   missing-timestamp filter, and a non-string `id` simply does not
   participate in dedup).
-- A non-object `usage` or `server_tool_use` is treated as an absent
-  subtree (all counts 0).
+- A non-object `usage`, `server_tool_use` or `cache_creation` is treated as
+  an absent subtree (all counts 0).
 - A token-count field accepts any JSON **number**: the value used is
   `trunc(n)` (toward zero) when `0 <= trunc(n) <= u64::MAX`, otherwise
   the field is treated as absent (0). So `1.5` counts 1, `2e2` counts
   200, `-5`, `1e300`, and 24-digit integers count 0. Out-of-range values
   MUST NOT panic, saturate, or abort the walker. Non-number tokens
   (strings, objects, …) are treated as absent.
-- Unknown keys inside `usage` and `server_tool_use` are skipped.
+- Unknown keys inside `usage`, `server_tool_use` and `cache_creation` are
+  skipped.
 
-These rules apply wherever the pricing formula is applied (cost, events
-— they share one parser per impl).
+These rules apply wherever the pricing formula is applied (cost, events,
+pace-hourly; they share one parser per impl).
 
 ## Bucketing
 
@@ -392,8 +476,16 @@ Per **session group**. The dedup `seen_ids` set is local to one
 is NOT performed — the only collision pattern observed in real corpora
 is parent ↔ its-own-acompact-subagent, which session-grouping handles.
 
-Within a group, files are walked in any order; a single shared
-`seen_ids` set is consulted before counting.
+Within a group, the parent transcript `<session_id>.jsonl` is walked
+first, then the `subagents/agent-*.jsonl` files in ascending byte order of
+file name. An archive file orders by its logical name, the name without
+`.zst`. The order depends on these names alone, never on which root a file
+came from, on root order, or on directory enumeration order. A single
+shared `seen_ids` set is consulted before counting, so when copies of one
+message id differ in usage or timestamp, the copy walked first that claims
+the id decides the result. Real transcripts do hold such copies, and copies
+with different timestamps can land in different buckets, so this order is
+part of the contract.
 
 ## Concurrency
 
@@ -555,6 +647,95 @@ Exit 0 even when the output stream is empty.
 **Ordering.** Implementations MAY emit lines in any order. Conformance
 compares event sets as a multiset, sorted by `(ts, session_id, model)`
 for tie-breaking stability.
+
+### `pace-hourly --win-start <unix> [--now <unix>] [--pool gemini|3p] [--projects-root <path>] [--extra-projects-root <path>...] [--archive-root <path>...] [--no-config]`
+
+The `cost` walk with a third aggregation: hourly buckets of cost since
+`--win-start`. Feeds the statusline's weekly pace needle.
+
+Flag summary:
+
+| Flag                    | Required | Type    | Default              |
+| ----------------------- | -------- | ------- | -------------------- |
+| `--win-start`           | yes      | f64     | -                    |
+| `--now`                 | no       | f64     | current wall clock   |
+| `--pool`                | no       | string  | (none)               |
+| `--projects-root`       | no       | path    | `~/.claude/projects` |
+| `--extra-projects-root` | no       | path[]  | (empty)              |
+| `--archive-root`        | no       | path[]  | (empty)              |
+| `--no-config`           | no       | bool    | false                |
+
+There is no `--period`. A missing `--win-start` is a usage error (exit 2 with
+a usage line). A `--pool` value other than `gemini` or `3p` exits 2. Root
+flags and config resolution behave exactly as in `cost` mode.
+
+**Output.** One JSON line on stdout, exit 0:
+
+```json
+{"hourly":[0.0,1.25],"win_start":1780000000,"buckets":2,"files_walked":116,"groups":26,"elapsed_ms":212}
+```
+
+| Field          | Required | Type    | Notes                                          |
+| -------------- | -------- | ------- | ---------------------------------------------- |
+| `hourly`       | yes      | f64[]   | Exactly `buckets` numbers; index 0 is the first hour of the window |
+| `win_start`    | yes      | number  | The `--win-start` value                        |
+| `buckets`      | yes      | u32     | `max(1, floor((now - win_start) / 3600) + 1)`  |
+| `files_walked` | no       | u32     | Diagnostic                                     |
+| `groups`       | no       | u32     | Diagnostic                                     |
+| `elapsed_ms`   | no       | u64     | Diagnostic                                     |
+
+`--win-start` and `--now` parse strictly: the whole value must be a decimal
+number, so trailing text such as `12abc` exits 2 with a usage line. The
+grammar is an optional sign (`+` or `-`), digits with an optional fraction
+(`5.`, `.5` and `5.25` all count) and an optional exponent (`e` or `E`, an
+optional sign, digits). Hex (`0x10`, `0x1p3`), digit separators (`1_0`),
+surrounding whitespace and the empty string exit 2 in every implementation.
+A value that underflows to zero, such as `1e-400`, is accepted as `0`.
+A non-finite `--win-start` or `--now` (nan, inf), or a window of more than
+1,000,000 buckets, exits 2 with a usage line.
+
+No groups found: `hourly` is all zeros at the right length. No usable root
+produces the same output as the other modes produce for an empty root (zeros,
+exit 0). Number formatting of `hourly` values is free; conformance compares
+each bucket to within 0.01.
+
+**Walk.** Discovery, grouping by `(slug, session_id)` with subagents, the
+in-group walk order and per-group dedup are as in `cost`, including the
+Antigravity layout.
+
+- File-level prune: skip files with `mtime < win_start`.
+- Line-level: the accept rules above with cutoff `ts >= win_start`.
+- **Bucket rule.** Each accepted turn adds its cost to bucket
+  `floor((ts - win_start) / 3600)` when that index is inside `[0, buckets)`.
+  A turn timestamped after `now` is dropped only when its index is at or past
+  `buckets`; a turn up to the end of the last bucket (for example `now + 1`)
+  still counts there. There is no separate `ts > now` check.
+- **Id-marking order.** A message id is added to the group's seen set only
+  after the line passes the line checks (parseable timestamp, not before
+  `--win-start`). A truncated copy, or a copy before `--win-start`, must not
+  suppress a later valid copy.
+  `cost` and `events` keep the order in Line-level (id check before the
+  timestamp), so `pace-hourly` has its own filter order in each language.
+- **Model carry-forward.** Within one file, a turn with an empty or missing
+  model is priced with the most recent non-empty model among the turns already
+  accepted from that file. Lines dropped by dedup, by an unparseable timestamp
+  or by a timestamp before `--win-start` never feed the carry. With no such model the model is the empty string, which
+  prices as the sonnet default. `cost` and `events` keep their per-turn model
+  rule.
+- **`--pool`.** With `--pool gemini` or `--pool 3p`, a turn counts only if it
+  is an Antigravity turn and its carried-forward model maps to that pool. The
+  mapping is by case-insensitive substring, first list that matches:
+  - `3p`: `claude`, `opus`, `sonnet`, `haiku`, `fable`, `mythos`
+  - `gemini`: `gemini`, `orchestrator`, `carbon`, `neon`, `argon`,
+    `hydrogen`, `flash`
+
+  Anything else maps to no pool and never counts under `--pool`. Without
+  `--pool`, every accepted turn counts, Antigravity or not.
+- **Bucket and pool checks come last.** A turn at or after `--win-start`
+  whose bucket index is past the last bucket, or that `--pool` filters out, still claims its
+  message id and still feeds the model carry-forward; those two checks
+  decide only whether its cost is added to a bucket.
+
 ### `search <pattern> [flags]`
 
 Content search over transcripts for the recall problem ("you said X a few
@@ -582,10 +763,10 @@ pattern is an error.
 | `--archive-root <path>` | none | Compressed archive root; repeatable. Adds a `claude-archive` root. |
 | `--transcript-format <claude-code\|codex\|qwen-code>` | all | Restrict roots before discovery, matching, counts, and limits. |
 
-**Discovery.** For `claude-code` roots, search walks parent transcripts
-(`<root>/<slug>/<sid>.jsonl`) AND subagent transcripts
-(`<root>/<slug>/<session>/subagents/agent-*.jsonl`) in every resolved
-root, mirroring `## Discovery`. A subagent hit reports `session_id` =
+**Discovery.** Search ignores Antigravity transcripts. For `claude-code`
+roots, search walks parent transcripts (`<root>/<slug>/<sid>.jsonl`) AND
+subagent transcripts (`<root>/<slug>/<session>/subagents/agent-*.jsonl`) in
+every resolved root, mirroring `## Discovery`. A subagent hit reports `session_id` =
 the enclosing session directory name (its parent session), so subagent
 hits group with their parent in `sessions_matched`. `--cwd <slug>`
 restricts both forms; the `--since` mtime fast-path prune applies per
@@ -628,7 +809,9 @@ wrong-typed fields, and non-`response_item` envelopes are ignored. In particular
 `item_completed` message mirrors are not indexed, so they cannot duplicate the
 canonical assistant response. The record's top-level `timestamp` supplies search
 ordering and time filtering. Claude Code extraction remains unchanged.
-Empty string blocks contribute separators; only messages whose joined text is empty (including zero accepted string blocks) are skipped, so two empty blocks remain a turn containing `"\n"`.
+Empty string blocks contribute separators; only messages whose joined text is
+empty (including zero accepted string blocks) are skipped, so two empty blocks
+remain a turn containing `"\n"`.
 
 Search preserves distinct `event_msg` and `response_item` records even when
 their role and text match. These envelopes do not provide a shared message
@@ -803,6 +986,14 @@ structurally compares the JSONL hit/summary records, ignoring `elapsed_ms` and
 `files_walked` (they vary per run). The harness
 invokes each binary against the corpus and asserts agreement to
 ±$0.01 for cost and ±0.001 for `bias_factor`.
+
+Pace-hourly fixtures live under `shared/corpus/pace_hourly/<scenario>/` with a
+sibling `expected.json`; the harness compares each `hourly` bucket to within
+0.01 and ignores `elapsed_ms`, `files_walked` and `groups`. Scenarios cover the
+bucket boundaries, the bucket limit, dedup, the in-group walk order, the
+id-marking order, line shapes, model carry-forward, Antigravity directories
+and step ids, the `--pool` filter, multi-root and empty roots.
+Price fixtures cover every row of the Pricing table.
 
 Archive fixtures live under `shared/corpus/cost_archive/<scenario>/` and
 `shared/corpus/search_archive/<scenario>/`. Each scenario holds a `live/`

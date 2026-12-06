@@ -9,6 +9,7 @@
 #include "discovery.hpp"
 #include "json_writer.hpp"
 #include "pricing.hpp"
+#include "turn.hpp"
 #include "walker_roots.hpp"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ struct EventRecord {
   std::string slug;
 };
 
-// Pricing (rates_for / cost_for) lives in pricing.hpp and the JSON string
+// Pricing (price_row / cost_for) lives in pricing.hpp and the JSON string
 // writer in json_writer.hpp — the same shared definitions cost mode and the
 // search subcommand use. Both resolve unqualified here via the enclosing
 // walker namespace.
@@ -142,6 +143,7 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
                   const std::string &session_id, double cutoff) {
   std::vector<EventRecord> records;
   std::unordered_set<std::string> seen_ids;
+  std::string id_storage;
 
   sj::ondemand::parser parser;
 
@@ -182,139 +184,35 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
       if (parser.iterate(view).get(doc) != sj::SUCCESS)
         continue;
 
-      sj::ondemand::object root;
-      if (doc.get_object().get(root) != sj::SUCCESS)
+      walker::TurnFields turn;
+      if (!walker::read_turn(doc, turn, id_storage) || !turn.is_assistant)
         continue;
 
-      std::string_view timestamp_view;
-      bool has_timestamp = false;
-      bool is_assistant = false;
-      std::string_view message_id_view;
-      bool has_message_id = false;
-      std::string model;
-      uint64_t input_tokens = 0, output_tokens = 0, cache_read_tokens = 0,
-               cache_write_tokens = 0, web_search_requests = 0;
-      bool message_seen = false;
-
-      for (auto root_field : root) {
-        std::string_view key;
-        if (root_field.unescaped_key().get(key) != sj::SUCCESS)
-          continue;
-
-        if (key == "timestamp") {
-          if (root_field.value().get_string().get(timestamp_view) ==
-              sj::SUCCESS) {
-            has_timestamp = !timestamp_view.empty();
-          }
-        } else if (key == "message") {
-          sj::ondemand::object msg_obj;
-          if (root_field.value().get_object().get(msg_obj) != sj::SUCCESS)
-            continue;
-          message_seen = true;
-
-          for (auto msg_field : msg_obj) {
-            std::string_view msg_key;
-            if (msg_field.unescaped_key().get(msg_key) != sj::SUCCESS)
-              continue;
-
-            if (msg_key == "role") {
-              std::string_view role_view;
-              if (msg_field.value().get_string().get(role_view) ==
-                  sj::SUCCESS) {
-                is_assistant = (role_view == "assistant");
-              }
-            } else if (msg_key == "id") {
-              std::string_view id_view;
-              if (msg_field.value().get_string().get(id_view) == sj::SUCCESS) {
-                if (!id_view.empty()) {
-                  message_id_view = id_view;
-                  has_message_id = true;
-                }
-              }
-            } else if (msg_key == "model") {
-              std::string_view model_view;
-              if (msg_field.value().get_string().get(model_view) ==
-                  sj::SUCCESS) {
-                model.assign(model_view.data(), model_view.size());
-                // Lowercase the model string (matches rust:
-                // to_ascii_lowercase())
-                for (char &c : model) {
-                  c = static_cast<char>(
-                      std::tolower(static_cast<unsigned char>(c)));
-                }
-              }
-            } else if (msg_key == "usage") {
-              sj::ondemand::object usage_obj;
-              if (msg_field.value().get_object().get(usage_obj) != sj::SUCCESS)
-                continue;
-
-              for (auto usage_field : usage_obj) {
-                std::string_view usage_key;
-                if (usage_field.unescaped_key().get(usage_key) != sj::SUCCESS)
-                  continue;
-
-                // server_tool_use is a nested object, not a scalar.
-                // Descend for web_search_requests before the scalar
-                // get_uint64 below (which would skip a non-uint value).
-                if (usage_key == "server_tool_use") {
-                  sj::ondemand::object stu_obj;
-                  if (usage_field.value().get_object().get(stu_obj) !=
-                      sj::SUCCESS)
-                    continue;
-                  for (auto stu_field : stu_obj) {
-                    std::string_view stu_key;
-                    if (stu_field.unescaped_key().get(stu_key) != sj::SUCCESS)
-                      continue;
-                    if (stu_key == "web_search_requests")
-                      web_search_requests =
-                          walker::lenient_count(stu_field.value());
-                  }
-                  continue;
-                }
-
-                uint64_t value = walker::lenient_count(usage_field.value());
-
-                if (usage_key == "input_tokens")
-                  input_tokens = value;
-                else if (usage_key == "output_tokens")
-                  output_tokens = value;
-                else if (usage_key == "cache_read_input_tokens")
-                  cache_read_tokens = value;
-                else if (usage_key == "cache_creation_input_tokens")
-                  cache_write_tokens = value;
-              }
-            }
-          }
-        }
-      }
-
-      // Filter 1: must have message with assistant role
-      if (!message_seen || !is_assistant)
-        continue;
-
-      // Filter 2: dedup by message.id within this group
-      if (has_message_id) {
-        std::string mid(message_id_view);
+      // Dedup by message.id within this group
+      if (!turn.message_id.empty()) {
+        std::string mid(turn.message_id);
         if (!seen_ids.insert(std::move(mid)).second)
           continue;
       }
 
-      // Filter 3: timestamp must parse
-      if (!has_timestamp)
+      // Timestamp must parse
+      if (turn.timestamp.empty())
         continue;
-      auto ts_opt = walker::parse_iso8601(timestamp_view);
+      auto ts_opt = walker::parse_iso8601(turn.timestamp);
       if (!ts_opt)
         continue;
       double ts = *ts_opt;
 
-      // Filter 4: window predicate — ts >= cutoff (= min(now-period,
-      // win_start))
+      // Window predicate: ts >= cutoff (= min(now-period, win_start))
       if (ts < cutoff)
         continue;
 
-      double usd = cost_for(input_tokens, output_tokens, cache_read_tokens,
-                            cache_write_tokens, web_search_requests, model,
-                            timestamp_view);
+      // Lowercase the model string (matches rust: to_ascii_lowercase())
+      std::string model(turn.model);
+      for (char &c : model) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      }
+      double usd = walker::cost_for(turn.usage, model);
 
       records.push_back(EventRecord{ts, usd, model, session_id, slug});
     }
@@ -367,7 +265,7 @@ int run(const std::vector<std::string> &argv) {
     return 0;
   }
 
-  GroupMap groups = discover_groups(roots, cutoff);
+  GroupMap groups = discover_groups(roots, cutoff, true);
   timer.mark("discover");
 
   // Decompose group map into a vector of (slug, session_id, paths) tuples

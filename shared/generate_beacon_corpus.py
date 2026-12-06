@@ -71,7 +71,7 @@ def beacon_json(
 
 def write_jsonl(path: Path, lines: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
+    with path.open("w", encoding="utf-8", newline="\n") as f:
         for line in lines:
             f.write(json.dumps(line))
             f.write("\n")
@@ -1426,10 +1426,12 @@ def main() -> None:
     (CORPUS_BEACONS / "expected_latest.json").write_text(
         json.dumps({"_meta": meta, "fixtures": expected_latest}, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     (CORPUS_BEACONS / "expected_history.json").write_text(
         json.dumps({"_meta": meta, "fixtures": expected_history}, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     file_count = sum(1 for _ in CORPUS_BEACONS.rglob("*.jsonl"))

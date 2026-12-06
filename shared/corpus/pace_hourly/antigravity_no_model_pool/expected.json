@@ -1,0 +1,21 @@
+{
+  "args": [
+    "--win-start",
+    "1779989200",
+    "--now",
+    "1780000000",
+    "--projects-root",
+    "{root}",
+    "--pool",
+    "gemini"
+  ],
+  "buckets": 4,
+  "exit": 0,
+  "hourly": [
+    0.0,
+    1.74,
+    1.74,
+    0.0
+  ],
+  "source_tree": "pace_hourly/antigravity_no_model/root"
+}

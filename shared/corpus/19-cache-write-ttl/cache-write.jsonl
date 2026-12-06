@@ -1,0 +1,4 @@
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "cw01", "model": "claude-sonnet-4-6", "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 1000000}}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "cw02", "model": "claude-sonnet-4-6", "usage": {"cache_creation": {"ephemeral_5m_input_tokens": 1000000}}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "cw03", "model": "claude-sonnet-4-6", "usage": {"cache_creation_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "cw04", "model": "claude-sonnet-4-6", "usage": {"cache_creation_input_tokens": 1000000, "cache_creation": {"ephemeral_1h_input_tokens": 400000}}}}

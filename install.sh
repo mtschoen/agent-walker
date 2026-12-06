@@ -85,11 +85,24 @@ cp "$walker_bin" "$target"
 cp "$walker_bin" "$alias_target"
 echo "installed $walker_bin -> $target (alias: $alias_target)"
 
+# Both smoke tests run against an empty temporary root with --no-config, so
+# they never walk the real transcripts (a whole fleet can take a minute).
+smoke_root="$(mktemp -d)"
+trap 'rmdir "$smoke_root" 2>/dev/null || true' EXIT
+
 # Smoke test: bare-flag invocation routes to cost mode.
-if "$target" --period 86400 --win-start 0 >/dev/null; then
+if "$target" --period 86400 --win-start 0 --projects-root "$smoke_root" --no-config >/dev/null; then
     echo "smoke test ok"
 else
     echo "smoke test FAILED" >&2
+    exit 1
+fi
+
+# Smoke test: pace-hourly exits 0 over an empty window.
+if "$target" pace-hourly --win-start 0 --now 10 --projects-root "$smoke_root" --no-config >/dev/null; then
+    echo "pace-hourly smoke test ok"
+else
+    echo "pace-hourly smoke test FAILED" >&2
     exit 1
 fi
 

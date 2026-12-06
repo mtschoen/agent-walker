@@ -1,0 +1,15 @@
+{
+  "args": [
+    "--win-start",
+    "1780000000",
+    "--now",
+    "1779999900",
+    "--projects-root",
+    "{root}"
+  ],
+  "buckets": 1,
+  "exit": 0,
+  "hourly": [
+    0.0
+  ]
+}

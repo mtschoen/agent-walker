@@ -48,6 +48,7 @@ COST_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "cost_archive"
 SEARCH_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "search_archive"
 ARCHIVE_SUBCOMMANDS_CORPUS = ROOT / "shared" / "corpus" / "archive_subcommands"
 EVENTS_CORPUS = ROOT / "shared" / "corpus" / "events"
+PACE_HOURLY_CORPUS = ROOT / "shared" / "corpus" / "pace_hourly"
 EVENTS_EXPECTED = EVENTS_CORPUS / "expected_events.json"
 EXPECTED_LATEST = BEACON_CORPUS / "expected_latest.json"
 EXPECTED_HISTORY = BEACON_CORPUS / "expected_history.json"
@@ -55,6 +56,8 @@ TOLERANCE = 0.01  # $
 BIAS_TOLERANCE = 0.001
 EVENTS_USD_TOLERANCE = 1e-4
 EVENTS_TS_TOLERANCE = 1e-6
+# A printed f64 epoch near 1.8e9 keeps about seven fractional digits.
+PACE_WIN_START_TOLERANCE = 1e-6
 SEARCH_TEST_TIMEOUT = float(os.environ.get("WALKER_TEST_TIMEOUT", "60"))
 
 # Hit fields that vary per run (absolute tempdir paths) — strip before compare.
@@ -187,7 +190,11 @@ def check_fixture(
         # Recreate <tmp>/<fixture_name>/... from <CORPUS>/<fixture_name>/...
         # Walker's discovery expects <root>/<slug>/<session>.jsonl, with the
         # fixture directory acting as the slug.
-        shutil.copytree(CORPUS / fixture_name, Path(tmp) / fixture_name)
+        # A root-layout fixture (Antigravity brain dirs) is itself the root.
+        destination = (
+            Path(tmp) if target.get("root_layout") else Path(tmp) / fixture_name
+        )
+        shutil.copytree(CORPUS / fixture_name, destination, dirs_exist_ok=True)
         try:
             got = run_walker(lang, binary, meta, Path(tmp))
         except Exception as e:
@@ -1893,6 +1900,129 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
     return all_ok
 
 
+def _pace_hourly_expected_buckets(expected: dict) -> list[float]:
+    """Dense hourly list from either expected form (dense or sparse)."""
+    if "hourly" in expected:
+        return expected["hourly"]
+    dense = [0.0] * expected["buckets"]
+    for index, value in expected["nonzero"].items():
+        dense[int(index)] = value
+    return dense
+
+
+def _stage_pace_hourly_roots(scenario: Path, expected: dict, staging: Path) -> dict:
+    """Copy the scenario trees into `staging` and re-pin the aged mtimes.
+
+    Git checkout resets every mtime to checkout time, so the files the prune
+    must skip are aged here at run time, 30 days before `--win-start`.
+    """
+    source = scenario / "root"
+    if "source_tree" in expected:
+        source = CORPUS / expected["source_tree"]
+    roots = {
+        "{root}": staging / "root",
+        "{root2}": staging / "root2",
+        "{archive}": staging / "archive",
+    }
+    origins = {"{root}": source, "{root2}": scenario / "root2"}
+    for token, destination in roots.items():
+        origin = origins.get(token, scenario / "archive")
+        if origin.is_dir():
+            shutil.copytree(origin, destination)
+        else:
+            destination.mkdir()
+    args = expected["args"]
+    win_start = _pace_hourly_win_start(args) if "--win-start" in args else 0.0
+    aged = win_start - 30 * 86400
+    for relative in expected.get("aged_files", []):
+        os.utime(roots["{root}"] / relative, (aged, aged))
+    return roots
+
+
+def _pace_hourly_win_start(args: list[str]) -> float:
+    """The `--win-start` value as Python parses it (`1e-400` is 0.0)."""
+    return float(args[args.index("--win-start") + 1])
+
+
+def _pace_hourly_stdout_problem(stdout: str, expected: dict) -> str | None:
+    """SPEC "Output": exactly one JSON line, matching the expectation."""
+    lines = stdout.strip().splitlines()
+    if len(lines) != 1:
+        return f"expected one stdout line, got {len(lines)}: {lines[:3]!r}"
+    try:
+        got = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        return f"unparseable stdout: {exc}"
+    if not isinstance(got, dict):
+        return f"stdout is not a JSON object: {lines[0][:120]!r}"
+    return _pace_hourly_mismatch(got, expected)
+
+
+def _pace_hourly_mismatch(got: dict, expected: dict) -> str | None:
+    """First difference between a pace-hourly result and the expectation."""
+    want = _pace_hourly_expected_buckets(expected)
+    hourly = got.get("hourly")
+    win_start = got.get("win_start")
+    want_win_start = _pace_hourly_win_start(expected["args"])
+    if (
+        not isinstance(win_start, (int, float))
+        or isinstance(win_start, bool)
+        or abs(win_start - want_win_start) > PACE_WIN_START_TOLERANCE
+    ):
+        return f"win_start {win_start!r} != {want_win_start}"
+    if got.get("buckets") != expected["buckets"]:
+        return f"buckets {got.get('buckets')} != {expected['buckets']}"
+    if not isinstance(hourly, list) or len(hourly) != len(want):
+        return f"len(hourly) {len(hourly) if isinstance(hourly, list) else hourly!r} != {len(want)}"
+    for index, (got_value, want_value) in enumerate(zip(hourly, want)):
+        if not isinstance(got_value, (int, float)) or isinstance(got_value, bool):
+            return f"hourly[{index}] {got_value!r} is not a number"
+        if abs(got_value - want_value) > TOLERANCE:
+            return f"hourly[{index}] {got_value} != {want_value}"
+    return None
+
+
+def check_pace_hourly(lang: str, binary: Path) -> bool:
+    """Run `pace-hourly` against every scenario in corpus/pace_hourly."""
+    if not PACE_HOURLY_CORPUS.is_dir():
+        print(
+            f"  [{lang:>4s}] pace-hourly corpus missing -- run generate_pace_corpus.py"
+        )
+        return False
+    all_ok = True
+    for scenario in sorted(
+        path for path in PACE_HOURLY_CORPUS.iterdir() if path.is_dir()
+    ):
+        expected = json.loads((scenario / "expected.json").read_text(encoding="utf-8"))
+        label = f"pace-hourly/{scenario.name}"
+        with tempfile.TemporaryDirectory(prefix="walker-pace-") as tmp:
+            roots = _stage_pace_hourly_roots(scenario, expected, Path(tmp))
+            args = [
+                str(roots[arg]) if arg in roots else arg for arg in expected["args"]
+            ]
+            result = run_captured(
+                [str(binary), "pace-hourly", *args, "--no-config"],
+                text=True,
+                encoding="utf-8",
+                timeout=SEARCH_TEST_TIMEOUT,
+            )
+        problem = None
+        if result.returncode != expected["exit"]:
+            problem = f"exit {result.returncode} != {expected['exit']}"
+        elif expected["exit"] == 2 and (
+            expected.get("stderr_contains", "") not in result.stderr
+            or not result.stderr.strip()
+        ):
+            problem = f"exit 2 stderr lacks {expected.get('stderr_contains', '')!r}"
+        elif expected["exit"] == 0:
+            problem = _pace_hourly_stdout_problem(result.stdout, expected)
+        print(f"  [{lang:>4s}] {label:38s} {'FAIL' if problem else ' OK '}")
+        if problem:
+            print(f"        {problem}")
+            all_ok = False
+    return all_ok
+
+
 def check_help(lang: str, binary: Path) -> bool:
     """Parity guard for the friendly help / default output.
 
@@ -1906,6 +2036,7 @@ def check_help(lang: str, binary: Path) -> bool:
         "cost",
         "search",
         "events",
+        "pace-hourly",
         "beacons-latest",
         "beacons-history",
         "--period",
@@ -2396,13 +2527,142 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             2,
             "--now",
         ),
+        # pace-hourly takes --win-start (required) and --pool, never --period.
+        (
+            "pace-hourly: missing --win-start",
+            ["pace-hourly", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: unparseable --win-start",
+            ["pace-hourly", "--win-start", "x", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: --win-start missing value",
+            ["pace-hourly", "--win-start"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: --now missing value",
+            ["pace-hourly", "--win-start", "0", "--now"],
+            2,
+            "--now",
+        ),
+        (
+            "pace-hourly: unknown --pool",
+            ["pace-hourly", "--win-start", "0", "--pool", "banana", "--no-config"],
+            2,
+            "--pool",
+        ),
+        # Time flags parse strictly: trailing junk is an error (SPEC pace-hourly).
+        (
+            "pace-hourly: trailing junk in --win-start",
+            ["pace-hourly", "--win-start", "12abc", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: trailing junk in --now",
+            ["pace-hourly", "--win-start", "0", "--now", "12abc", "--no-config"],
+            2,
+            "--now",
+        ),
+        # The grammar is decimal only: hex floats, underscores and padding are out.
+        (
+            "pace-hourly: hex --win-start",
+            ["pace-hourly", "--win-start", "0x10", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: hex float --win-start",
+            ["pace-hourly", "--win-start", "0x1p3", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: underscore in --now",
+            ["pace-hourly", "--win-start", "0", "--now", "1_0", "--no-config"],
+            2,
+            "--now",
+        ),
+        (
+            "pace-hourly: padded --win-start",
+            ["pace-hourly", "--win-start", " 10", "--no-config"],
+            2,
+            "--win-start",
+        ),
+        (
+            "pace-hourly: signed fraction exponent --win-start",
+            [
+                "pace-hourly",
+                "--win-start",
+                "+.5e1",
+                "--now",
+                "10",
+                "--no-config",
+                "--projects-root",
+                "no-such-root-for-grammar-check",
+            ],
+            0,
+            None,
+        ),
+        (
+            "pace-hourly: --now underflows to 0",
+            [
+                "pace-hourly",
+                "--win-start",
+                "0",
+                "--now",
+                "1e-400",
+                "--no-config",
+                "--projects-root",
+                "no-such-root-for-grammar-check",
+            ],
+            0,
+            None,
+        ),
+        (
+            "pace-hourly: unknown flag",
+            ["pace-hourly", "--win-start", "0", "--bogus", "--no-config"],
+            2,
+            "--bogus",
+        ),
+        ("--version (pace-hourly)", ["pace-hourly", "--version"], 0, None),
         ("--version (cost)", ["--version"], 0, None),
         ("--version (events)", ["events", "--version"], 0, None),
     ]
 
+    # Exit-0 rows that print a result, and the result they must print. An
+    # empty root gives zero buckets; the window comes from the parsed flags.
+    stdout_expectations = {
+        "pace-hourly: signed fraction exponent --win-start": {
+            "args": ["--win-start", "+.5e1"],
+            "buckets": 1,
+            "hourly": [0.0],
+        },
+        "pace-hourly: --now underflows to 0": {
+            "args": ["--win-start", "0"],
+            "buckets": 1,
+            "hourly": [0.0],
+        },
+    }
     for label, args, expected_exit, must_contain in cases:
         result = run(args)
         ok = result.returncode == expected_exit
+        stdout_problem = None
+        if ok and label in stdout_expectations:
+            stdout_problem = _pace_hourly_stdout_problem(
+                result.stdout, stdout_expectations[label]
+            )
+        elif ok and label.startswith("cost: ") and expected_exit == 0:
+            stdout_problem = _cost_zero_stdout_problem(result.stdout)
+        if stdout_problem:
+            ok = False
         if ok and expected_exit == 2:
             # All exit-2 paths MUST emit a diagnostic to stderr.
             if result.stderr.strip() == "":
@@ -2426,9 +2686,26 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
                 print(f"        stderr: {stderr_preview!r}")
             if stdout_preview:
                 print(f"        stdout: {stdout_preview!r}")
+            if stdout_problem:
+                print(f"        {stdout_problem}")
             all_ok = False
 
     return all_ok
+
+
+def _cost_zero_stdout_problem(stdout: str) -> str | None:
+    """Cost mode over an empty root: one JSON line with both totals at 0."""
+    lines = stdout.strip().splitlines()
+    if len(lines) != 1:
+        return f"expected one stdout line, got {len(lines)}"
+    try:
+        got = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        return f"unparseable stdout: {exc}"
+    if not isinstance(got, dict):
+        return f"stdout is not a JSON object: {lines[0][:120]!r}"
+    ok, _, _ = within_tolerance(got, {"trailing_usd": 0.0, "window_usd": 0.0})
+    return None if ok else f"expected zero totals, got {lines[0][:120]!r}"
 
 
 def check_omit_now_smoke(lang: str, binary: Path) -> bool:
@@ -4275,6 +4552,8 @@ def main():
         if not check_search_transcript_format(lang, binary):
             overall_ok = False
         if not check_events(lang, binary):
+            overall_ok = False
+        if not check_pace_hourly(lang, binary):
             overall_ok = False
         if not check_help(lang, binary):
             overall_ok = False
