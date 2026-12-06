@@ -1,8 +1,10 @@
 name: CI
 
 # Build changed implementations on Linux + Windows and run conformance
-# against the corpus. Shared, CI, or unrecognized paths select all four
-# so only implementation-directory changes narrow the existing checks.
+# against the corpus. Shared, CI, SPEC.md, or unrecognized paths select all
+# four. Documentation (docs/ and Markdown files outside shared/, ci/ and .gitea/)
+# and .aislop/ select nothing, so those changes run only the quality gate
+# and the helper tests in detect-changes.
 # workflow_dispatch also selects all four implementations.
 
 on:
@@ -100,16 +102,11 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ]; then
             python ci/select_languages.py --all < /dev/null > "$selection_file"
           else
-            BASE_SHA="$PULL_REQUEST_BASE_SHA"
-            HEAD_SHA="$PULL_REQUEST_HEAD_SHA"
-            if [ -z "$BASE_SHA" ] ||
-               [[ "$BASE_SHA" =~ ^0+$ ]] ||
-               ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
-               ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            if ! merge_base=$(git merge-base "$PULL_REQUEST_BASE_SHA" "$PULL_REQUEST_HEAD_SHA"); then
               echo "::warning::change range unavailable; selecting all implementations"
               python ci/select_languages.py --all < /dev/null > "$selection_file"
             else
-              git diff --name-only "$BASE_SHA" "$HEAD_SHA" |
+              git diff --name-only --no-renames -z "$merge_base" "$PULL_REQUEST_HEAD_SHA" |
                 python ci/select_languages.py > "$selection_file"
             fi
           fi

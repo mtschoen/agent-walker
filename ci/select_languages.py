@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Iterable, Sequence
 
@@ -12,6 +13,8 @@ LANGUAGES = ("rust", "cpp", "go", "zig")
 CROSS_LANGUAGE_PREFIXES = ("shared/", ".gitea/", "ci/")
 CROSS_LANGUAGE_FILES = {"SPEC.md"}
 IGNORED_PREFIXES = (".aislop/",)
+DOCUMENTATION_PREFIXES = ("docs/",)
+DOCUMENTATION_SUFFIX = ".md"
 
 
 def select_languages(
@@ -25,11 +28,15 @@ def select_languages(
 
     selected: set[str] = set()
     for raw_path in changed_paths:
-        path = raw_path.strip().removeprefix("./")
+        path = raw_path.removeprefix("./")
         if not path or path.startswith(IGNORED_PREFIXES):
             continue
         if path in CROSS_LANGUAGE_FILES or path.startswith(CROSS_LANGUAGE_PREFIXES):
             return LANGUAGES
+        if path.startswith(DOCUMENTATION_PREFIXES) or path.endswith(
+            DOCUMENTATION_SUFFIX
+        ):
+            continue
         for language in LANGUAGES:
             if path.startswith(f"{language}/"):
                 selected.add(language)
@@ -59,7 +66,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         help="select all implementations for a manual workflow run",
     )
     options = parser.parse_args(arguments)
-    selected = select_languages(sys.stdin, force_all=options.force_all)
+    changed_paths = (os.fsdecode(path) for path in sys.stdin.buffer.read().split(b"\0"))
+    selected = select_languages(changed_paths, force_all=options.force_all)
     sys.stdout.write(format_outputs(selected))
     return 0
 
