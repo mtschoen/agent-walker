@@ -3,8 +3,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -93,15 +95,24 @@ func TestWalkGroupEventsSkipLadder(t *testing.T) {
 		// Bad ts
 		`{"timestamp":"garbage","message":{"role":"assistant","id":"m3","model":"sonnet"}}` + "\n" +
 		// Before cutoff
-		`{"timestamp":"1970-01-01T00:00:00Z","message":{"role":"assistant","id":"m4","model":"sonnet"}}` + "\n"
+		`{"timestamp":"1970-01-01T00:00:00Z","message":{"role":"assistant","id":"m4","model":"sonnet"}}` + "\n" +
+		// No message id: emitted with an empty id, never deduplicated
+		`{"timestamp":"2025-01-01T00:00:03Z","message":{"role":"assistant","model":"sonnet"}}` + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	recs := walkGroupEvents([]string{path}, "slug-x", "sid-y", 100)
-	if len(recs) != 1 {
-		t.Fatalf("expected 1 record, got %d (%v)", len(recs), recs)
+	if len(recs) != 2 {
+		t.Fatalf("expected 2 records, got %d (%v)", len(recs), recs)
 	}
 	if recs[0].Slug != "slug-x" || recs[0].SessionID != "sid-y" {
 		t.Errorf("metadata mismatch: %+v", recs[0])
+	}
+	if recs[0].ID != "m1" || recs[1].ID != "" {
+		t.Errorf("ids = %q, %q; want m1 and an empty id", recs[0].ID, recs[1].ID)
+	}
+	line, err := json.Marshal(recs[0])
+	if err != nil || !strings.HasSuffix(string(line), `"slug":"slug-x","id":"m1"}`) {
+		t.Errorf("id must be the last field: %s (%v)", line, err)
 	}
 }

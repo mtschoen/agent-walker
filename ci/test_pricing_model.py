@@ -1,4 +1,9 @@
+import io
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from shared.pricing_model import (
     cost_for,
@@ -169,6 +174,47 @@ class NormalizeAntigravityTests(unittest.TestCase):
                 self.assertEqual(
                     normalize_antigravity(entry)["message"]["id"], expected
                 )
+
+
+class GenerateEventsCorpusPreflightTests(unittest.TestCase):
+    def test_missing_zstandard_exits_cleanly_before_mutating_corpus(self) -> None:
+        from shared import generate_events_corpus
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            events_corpus = root / "events"
+            live_fixture = events_corpus / "01-existing" / "slug" / "sess.jsonl"
+            live_fixture.parent.mkdir(parents=True)
+            live_fixture.write_text('{"keep": true}\n', encoding="utf-8")
+            expected_path = events_corpus / "expected_events.json"
+            expected_path.write_text('{"sentinel": 1}\n', encoding="utf-8")
+            archive_corpus = root / "events_archive"
+            archive_fixture = (
+                archive_corpus / "17-turn-ids" / "host1" / "sess.jsonl.zst"
+            )
+            archive_fixture.parent.mkdir(parents=True)
+            archive_fixture.write_bytes(b"zst-sentinel")
+
+            stderr = io.StringIO()
+            with (
+                patch.object(generate_events_corpus, "EVENTS_CORPUS", events_corpus),
+                patch.object(generate_events_corpus, "EXPECTED_PATH", expected_path),
+                patch.object(generate_events_corpus, "ARCHIVE_CORPUS", archive_corpus),
+                patch.dict(sys.modules, {"zstandard": None}),
+                patch.object(sys, "stderr", stderr),
+                self.assertRaises(SystemExit) as exit_context,
+            ):
+                generate_events_corpus.main()
+
+            self.assertEqual(exit_context.exception.code, 1)
+            self.assertIn("zstandard", stderr.getvalue())
+            self.assertEqual(
+                live_fixture.read_text(encoding="utf-8"), '{"keep": true}\n'
+            )
+            self.assertEqual(
+                expected_path.read_text(encoding="utf-8"), '{"sentinel": 1}\n'
+            )
+            self.assertEqual(archive_fixture.read_bytes(), b"zst-sentinel")
 
 
 if __name__ == "__main__":

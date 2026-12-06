@@ -1081,7 +1081,8 @@ void test_incomplete_line_does_not_claim_its_id() {
          "cost: a truncated copy does not claim its id");
   auto records =
       walker::events::walk_group_events({transcript}, "proj", "s", win_start);
-  expect(records.size() == 1 && near(records[0].usd, 6.0),
+  expect(records.size() == 1 && near(records[0].usd, 6.0) &&
+             records[0].id == "x",
          "events: a truncated copy does not claim its id");
   ph::WalkSettings settings;
   settings.win_start_unix = win_start;
@@ -1165,7 +1166,8 @@ void test_group_walk_order() {
   expect(near(walker::walk_group(paths, win_start, win_start).window, 3.0),
          "cost: the parent copy of a duplicated id wins");
   auto records = walker::events::walk_group_events(paths, "proj", "s1", win_start);
-  expect(records.size() == 1 && near(records[0].usd, 3.0),
+  expect(records.size() == 1 && near(records[0].usd, 3.0) &&
+             records[0].id == "x",
          "events: the parent copy of a duplicated id wins");
   fs::remove_all(root);
 }

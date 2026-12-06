@@ -628,7 +628,7 @@ split is cost mode's aggregation, not events'.
 fixed (matters for line-equality conformance):
 
 ```json
-{"ts": 1716480000.123, "usd": 0.004217, "model": "claude-sonnet-4-6", "session_id": "abc123", "slug": "C--Users-mtsch--claude-projects--myproject"}
+{"ts": 1716480000.123, "usd": 0.004217, "model": "claude-sonnet-4-6", "session_id": "abc123", "slug": "C--Users-mtsch--claude-projects--myproject", "id": "msg_01AbCdEf"}
 ```
 
 Fields:
@@ -640,6 +640,21 @@ Fields:
 | `model`      | string | Lowercased model id from the transcript; empty string if absent |
 | `session_id` | string | Session identifier — same grouping key as cost mode          |
 | `slug`       | string | Parent directory name of the `.jsonl` file                   |
+| `id`         | string | Stable turn id: the turn's dedup message id, or `""` (see below) |
+
+**Turn id.** `id` is the same message id that dedup uses (see Line-level):
+`entry.message.id` for a Claude line, `agy-step:<step_index>` for an
+Antigravity `PLANNER_RESPONSE` line. It is always the last field. A turn
+with no dedup identity (an absent, empty or non-string `message.id`, or an
+Antigravity `step_index` that gives no id) is emitted with `"id": ""`; such
+turns are never deduplicated and an empty id says nothing about turn
+identity. The id depends only on the turn's content: the same turn has the
+same id on every run and in every implementation, whether it is read from a
+live transcript or from a `.jsonl.zst` archive of it, and it does not depend
+on price, file path or walk order. Distinct turns in one `(slug, session_id)`
+session group share an id only when dedup treats them as one turn (see Dedup
+scope), so `(slug, session_id, id)` identifies a turn whenever `id` is
+non-empty.
 
 No summary or final line is emitted. The consumer reads until EOF.
 Exit 0 even when the output stream is empty.

@@ -50,6 +50,7 @@ ARCHIVE_SUBCOMMANDS_CORPUS = ROOT / "shared" / "corpus" / "archive_subcommands"
 EVENTS_CORPUS = ROOT / "shared" / "corpus" / "events"
 PACE_HOURLY_CORPUS = ROOT / "shared" / "corpus" / "pace_hourly"
 EVENTS_EXPECTED = EVENTS_CORPUS / "expected_events.json"
+EVENTS_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "events_archive"
 EXPECTED_LATEST = BEACON_CORPUS / "expected_latest.json"
 EXPECTED_HISTORY = BEACON_CORPUS / "expected_history.json"
 TOLERANCE = 0.01  # $
@@ -1021,6 +1022,7 @@ def _events_sort_key(record: dict) -> tuple:
         record.get("ts", 0.0),
         record.get("session_id", ""),
         record.get("model", ""),
+        record.get("id", ""),
     )
 
 
@@ -1115,6 +1117,8 @@ def check_events(lang: str, binary: Path) -> bool:
                 got.get("model") == target.get("model")
                 and got.get("session_id") == target.get("session_id")
                 and got.get("slug") == target.get("slug")
+                and got.get("id") == target.get("id")
+                and list(got) == list(target)
             )
             if not (ts_ok and usd_ok and fields_ok):
                 records_ok = False
@@ -3194,6 +3198,65 @@ def check_beacons_extra_root(lang: str, binary: Path) -> bool:
     return all_ok
 
 
+def check_events_archive_ids(lang: str, binary: Path) -> bool:
+    """events over `.jsonl.zst` archives reports the same turn ids as the live
+    read: the archived copy of fixture 17-turn-ids (parent plus a subagent copy
+    of one turn) must produce the live fixture's expected records."""
+    archive_fixture = EVENTS_ARCHIVE_CORPUS / "17-turn-ids"
+    if not EVENTS_EXPECTED.is_file() or lang not in IMPLS_WITH_EVENTS:
+        return True
+    expected_data = json.loads(EVENTS_EXPECTED.read_text(encoding="utf-8"))
+    target_records = expected_data["fixtures"].get("17-turn-ids")
+    label = "events: archive turn ids"
+    if target_records is None or not archive_fixture.is_dir():
+        print(f"  [{lang:>4s}] {label:38s} FAIL  fixture missing")
+        return False
+    with tempfile.TemporaryDirectory(prefix="walker-ev-archive-") as tmp:
+        primary = Path(tmp) / "primary"
+        primary.mkdir()
+        cmd = [
+            str(binary),
+            "events",
+            "--period",
+            repr(expected_data["pin_period"]),
+            "--win-start",
+            repr(expected_data["pin_win_start"]),
+            "--projects-root",
+            str(primary),
+            "--archive-root",
+            str(archive_fixture),
+            "--now",
+            repr(expected_data["pin_now"]),
+            "--no-config",
+        ]
+        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+    ok = result.returncode == 0
+    got_records: list[dict] = []
+    if ok:
+        try:
+            got_records = [
+                json.loads(line) for line in result.stdout.splitlines() if line.strip()
+            ]
+        except json.JSONDecodeError:
+            ok = False
+    if ok:
+        got_sorted = sorted(got_records, key=_events_sort_key)
+        target_sorted = sorted(target_records, key=_events_sort_key)
+        ok = len(got_sorted) == len(target_sorted) and all(
+            abs(g.get("ts", 0.0) - t.get("ts", 0.0)) <= EVENTS_TS_TOLERANCE
+            and abs(g.get("usd", 0.0) - t.get("usd", 0.0)) <= EVENTS_USD_TOLERANCE
+            and g.get("model") == t.get("model")
+            and g.get("session_id") == t.get("session_id")
+            and g.get("slug") == t.get("slug")
+            and g.get("id") == t.get("id")
+            for g, t in zip(got_sorted, target_sorted)
+        )
+    print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
+    if not ok:
+        print(f"        exit={result.returncode} stdout={result.stdout!r}")
+    return ok
+
+
 def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
     """events with --extra-projects-root, run under WALKER_PROFILE=1.
 
@@ -3248,6 +3311,7 @@ def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
             and g.get("model") == t.get("model")
             and g.get("session_id") == t.get("session_id")
             and g.get("slug") == t.get("slug")
+            and g.get("id") == t.get("id")
             for g, t in zip(got_sorted, target_sorted)
         )
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
@@ -4568,6 +4632,8 @@ def main():
         if not check_beacons_extra_root(lang, binary):
             overall_ok = False
         if not check_events_extra_root_profile(lang, binary):
+            overall_ok = False
+        if not check_events_archive_ids(lang, binary):
             overall_ok = False
         if not check_search_cpuprofile(lang, binary):
             overall_ok = False

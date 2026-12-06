@@ -88,6 +88,7 @@ const EventRecord = struct {
     model: []const u8, // owned (lowercased), valid for arena lifetime
     session_id: []const u8, // borrowed from the discover key
     slug: []const u8, // borrowed from the discover key
+    id: []const u8, // owned copy of the turn id, valid for arena lifetime
 };
 
 fn recordLessThan(_: void, a: EventRecord, b: EventRecord) bool {
@@ -166,12 +167,16 @@ fn processLine(
     const model_lower = alloc.alloc(u8, turn.model.len) catch return;
     _ = std.ascii.lowerString(model_lower, turn.model);
 
+    // The turn id outlives the file buffer the line came from, so copy it.
+    const turn_id = alloc.dupe(u8, turn.message_id) catch return;
+
     out.append(alloc, .{
         .ts = timestamp_seconds,
         .usd = usd,
         .model = model_lower,
         .session_id = session_id,
         .slug = slug,
+        .id = turn_id,
     }) catch return;
 }
 
@@ -226,8 +231,8 @@ const EventsQueue = struct {
 
 // Per-worker state: a private arena (so threads never share an allocator) and
 // the records it collected. The arena outlives the merge+emit below (its
-// deinit is deferred in run after emit), so EventRecord.model — allocated here
-// — stays valid; session_id/slug are borrowed from the run-level discover keys.
+// deinit is deferred in run after emit), so EventRecord.model and .id — allocated
+// here — stay valid; session_id/slug are borrowed from the run-level discover keys.
 const WorkerSlot = struct {
     arena: std.heap.ArenaAllocator,
     records: std.ArrayList(EventRecord) = .empty,
@@ -312,7 +317,7 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
     std.mem.sort(EventRecord, records.items, {}, recordLessThan);
 
     // Emit NDJSON — one line per record, field order fixed per SPEC:
-    // ts, usd, model, session_id, slug. Numbers format into a reused stack
+    // ts, usd, model, session_id, slug, id. Numbers format into a reused stack
     // buffer (no per-field heap alloc) and the whole payload is written once.
     var buf: std.ArrayList(u8) = .empty;
     try buf.ensureTotalCapacity(alloc, records.items.len * 128);
@@ -328,6 +333,8 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
         try appendJsonString(&buf, alloc, rec.session_id);
         try buf.appendSlice(alloc, ",\"slug\":");
         try appendJsonString(&buf, alloc, rec.slug);
+        try buf.appendSlice(alloc, ",\"id\":");
+        try appendJsonString(&buf, alloc, rec.id);
         try buf.appendSlice(alloc, "}\n");
     }
     main.writeStdout(buf.items);
@@ -349,4 +356,18 @@ test "an events line with trailing content is skipped and does not claim its id"
     processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
     try std.testing.expectEqual(@as(usize, 1), records.items.len);
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), records.items[0].usd, 1e-9);
+    try std.testing.expectEqualStrings("m", records.items[0].id);
+}
+
+test "an events line with no message id carries an empty id and is not deduplicated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\"}}";
+    var seen = std.StringHashMap(void).init(alloc);
+    var records: std.ArrayList(EventRecord) = .empty;
+    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
+    try std.testing.expectEqual(@as(usize, 2), records.items.len);
+    try std.testing.expectEqualStrings("", records.items[0].id);
 }

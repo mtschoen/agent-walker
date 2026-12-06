@@ -30,7 +30,7 @@ inline size_t effective_workers(unsigned hardware_threads) {
 // points (main.cpp cost mode + events.cpp). Mirrors the go/zig convention of
 // one constant rather than a hardcoded copy per file; keep CMakeLists'
 // project() version aligned for packaging metadata.
-inline constexpr const char* VERSION = "cpp/0.5.0";
+inline constexpr const char* VERSION = "cpp/0.6.0";
 
 // Read an environment variable into an owning string. On MSVC, uses
 // _dupenv_s (its recommended replacement for the deprecated getenv);

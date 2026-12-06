@@ -10,7 +10,8 @@
         "usd": 0.0045,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-002",
-        "slug": "project-beta"
+        "slug": "project-beta",
+        "id": "msg-002"
       }
     ],
     "03-dedup": [
@@ -19,7 +20,8 @@
         "usd": 0.0045,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-003",
-        "slug": "project-gamma"
+        "slug": "project-gamma",
+        "id": "msg-dup"
       }
     ],
     "04-multi-session": [
@@ -28,14 +30,16 @@
         "usd": 0.0175,
         "model": "claude-opus-4-7",
         "session_id": "sess-004a",
-        "slug": "project-delta"
+        "slug": "project-delta",
+        "id": "msg-004a"
       },
       {
         "ts": 1747899940.0,
         "usd": 0.0042,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-004b",
-        "slug": "project-delta"
+        "slug": "project-delta",
+        "id": "msg-004b"
       }
     ],
     "05-cache-mix": [
@@ -44,7 +48,8 @@
         "usd": 0.00975,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-005",
-        "slug": "project-epsilon"
+        "slug": "project-epsilon",
+        "id": "msg-005"
       }
     ],
     "06-malformed-mixed": [
@@ -53,7 +58,8 @@
         "usd": 0.00075,
         "model": "claude-haiku-4-5",
         "session_id": "sess-006",
-        "slug": "project-zeta"
+        "slug": "project-zeta",
+        "id": "msg-006"
       }
     ],
     "07-web-search": [
@@ -62,7 +68,8 @@
         "usd": 0.0575,
         "model": "claude-opus-4-7",
         "session_id": "sess-007",
-        "slug": "project-eta"
+        "slug": "project-eta",
+        "id": "msg-007"
       }
     ],
     "08-dirty-ladder": [
@@ -71,7 +78,8 @@
         "usd": 0.0045,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-008",
-        "slug": "project-theta"
+        "slug": "project-theta",
+        "id": "msg-008-good"
       }
     ],
     "09-subagent": [
@@ -80,14 +88,16 @@
         "usd": 0.01,
         "model": "claude-opus-4-7",
         "session_id": "sess-009",
-        "slug": "project-iota"
+        "slug": "project-iota",
+        "id": "msg-009-parent"
       },
       {
         "ts": 1747899940.0,
         "usd": 0.00055,
         "model": "claude-haiku-4-5",
         "session_id": "sess-009",
-        "slug": "project-iota"
+        "slug": "project-iota",
+        "id": "msg-009-sub"
       }
     ],
     "10-escape-chars": [
@@ -96,7 +106,8 @@
         "usd": 0.0045,
         "model": "claude-sonnet-quote\"backslash\\newline\ntab\tbs\bff\fcr\rctl\u0001",
         "session_id": "sess-010-escape-chars",
-        "slug": "project-kappa"
+        "slug": "project-kappa",
+        "id": "msg-010"
       }
     ],
     "11-iso-variants": [
@@ -105,14 +116,16 @@
         "usd": 0.0175,
         "model": "claude-opus-4-7",
         "session_id": "sess-011",
-        "slug": "project-lambda"
+        "slug": "project-lambda",
+        "id": "msg-011-offset"
       },
       {
         "ts": 1747899940.123456,
         "usd": 0.003,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-011",
-        "slug": "project-lambda"
+        "slug": "project-lambda",
+        "id": "msg-011-frac"
       }
     ],
     "12-many-sessions": [
@@ -121,56 +134,64 @@
         "usd": 0.00225,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-0",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-0"
       },
       {
         "ts": 1747899939.0,
         "usd": 0.002253,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-1",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-1"
       },
       {
         "ts": 1747899938.0,
         "usd": 0.002256,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-2",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-2"
       },
       {
         "ts": 1747899937.0,
         "usd": 0.002259,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-3",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-3"
       },
       {
         "ts": 1747899936.0,
         "usd": 0.002262,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-4",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-4"
       },
       {
         "ts": 1747899935.0,
         "usd": 0.002265,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-5",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-5"
       },
       {
         "ts": 1747899934.0,
         "usd": 0.002268,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-6",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-6"
       },
       {
         "ts": 1747899933.0,
         "usd": 0.002271,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-012-7",
-        "slug": "project-mu"
+        "slug": "project-mu",
+        "id": "msg-012-7"
       }
     ],
     "13-byte-edges": [
@@ -179,7 +200,8 @@
         "usd": 0.006,
         "model": "claude-opus-4-7",
         "session_id": "sess-013",
-        "slug": "project-nu"
+        "slug": "project-nu",
+        "id": "msg-013-good"
       }
     ],
     "14-wrong-typed-usage": [
@@ -188,70 +210,80 @@
         "usd": 0.0,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-1"
       },
       {
         "ts": 1747899941.0,
         "usd": 0.00075,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-2"
       },
       {
         "ts": 1747899942.0,
         "usd": 0.003003,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-3"
       },
       {
         "ts": 1747899943.0,
         "usd": 0.00075,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-4"
       },
       {
         "ts": 1747899944.0,
         "usd": 0.00045,
         "model": "",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-5"
       },
       {
         "ts": 1747899945.0,
         "usd": 0.00075,
         "model": "claude-opus-4-7",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": ""
       },
       {
         "ts": 1747899946.0,
         "usd": 7.5e-05,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-7"
       },
       {
         "ts": 1747899947.0,
         "usd": 7.5e-05,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-8"
       },
       {
         "ts": 1747899948.0,
         "usd": 0.02,
         "model": "claude-sonnet-4-6",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": "ev-wt-9"
       },
       {
         "ts": 1747899949.0,
         "usd": 0.00035,
         "model": "claude-haiku-4-5",
         "session_id": "sess-014",
-        "slug": "project-omicron"
+        "slug": "project-omicron",
+        "id": ""
       }
     ],
     "15-price-rows": [
@@ -260,182 +292,208 @@
         "usd": 0.25,
         "model": "claude-mythos-5.1",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-01"
       },
       {
         "ts": 1747899942.0,
         "usd": 1.0,
         "model": "claude-fable-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-02"
       },
       {
         "ts": 1747899943.0,
         "usd": 4.0,
         "model": "claude-opus-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-03"
       },
       {
         "ts": 1747899944.0,
         "usd": 0.2,
         "model": "claude-opus-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-04"
       },
       {
         "ts": 1747899945.0,
         "usd": 15.0,
         "model": "claude-opus-4-20250514",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-05"
       },
       {
         "ts": 1747899946.0,
         "usd": 15.0,
         "model": "claude-opus-4-1",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-06"
       },
       {
         "ts": 1747899947.0,
         "usd": 15.0,
         "model": "claude-opus-4-1-v1:0",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-07"
       },
       {
         "ts": 1747899948.0,
         "usd": 15.0,
         "model": "claude-opus-4[1m]",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-08"
       },
       {
         "ts": 1747899949.0,
         "usd": 5.0,
         "model": "claude-opus-4-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-09"
       },
       {
         "ts": 1747899950.0,
         "usd": 5.0,
         "model": "claude-opus-4-8",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-10"
       },
       {
         "ts": 1747899951.0,
         "usd": 2.0,
         "model": "claude-sonnet-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-11"
       },
       {
         "ts": 1747899952.0,
         "usd": 0.1,
         "model": "claude-sonnet-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-12"
       },
       {
         "ts": 1747899953.0,
         "usd": 3.0,
         "model": "claude-sonnet-4-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-13"
       },
       {
         "ts": 1747899954.0,
         "usd": 0.01,
         "model": "claude-haiku-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-14"
       },
       {
         "ts": 1747899955.0,
         "usd": 0.050001,
         "model": "claude-haiku-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-15"
       },
       {
         "ts": 1747899956.0,
         "usd": 0.005,
         "model": "claude-haiku-5-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-16"
       },
       {
         "ts": 1747899957.0,
         "usd": 0.8,
         "model": "claude-3-5-haiku-20241022",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-17"
       },
       {
         "ts": 1747899958.0,
         "usd": 1.0,
         "model": "claude-haiku-4-5",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-18"
       },
       {
         "ts": 1747899959.0,
         "usd": 8.0,
         "model": "carbon-1",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-19"
       },
       {
         "ts": 1747899960.0,
         "usd": 3.0,
         "model": "gemini-3.5-pro",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-20"
       },
       {
         "ts": 1747899961.0,
         "usd": 3.0,
         "model": "gemini 3 pro",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-21"
       },
       {
         "ts": 1747899962.0,
         "usd": 3.0,
         "model": "gemini-pro",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-22"
       },
       {
         "ts": 1747899963.0,
         "usd": 3.0,
         "model": "neon",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-23"
       },
       {
         "ts": 1747899964.0,
         "usd": 2.0,
         "model": "argon-2",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-24"
       },
       {
         "ts": 1747899965.0,
         "usd": 0.5,
         "model": "gemini-3-flash",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-25"
       },
       {
         "ts": 1747899966.0,
         "usd": 3.0,
         "model": "mystery-model",
         "session_id": "sess-015",
-        "slug": "project-pi"
+        "slug": "project-pi",
+        "id": "msg-015-26"
       }
     ],
     "16-antigravity": [
@@ -444,21 +502,66 @@
         "usd": 0.006,
         "model": "gemini-3-pro",
         "session_id": "brain-events",
-        "slug": "antigravity"
+        "slug": "antigravity",
+        "id": "agy-step:1"
       },
       {
         "ts": 1747899942.0,
         "usd": 0.0272,
         "model": "carbon",
         "session_id": "brain-events",
-        "slug": "antigravity"
+        "slug": "antigravity",
+        "id": "agy-step:2"
       },
       {
         "ts": 1747899944.0,
         "usd": 0.004125,
         "model": "",
         "session_id": "brain-events",
-        "slug": "antigravity"
+        "slug": "antigravity",
+        "id": "agy-step:3"
+      },
+      {
+        "ts": 1747899945.0,
+        "usd": 0.0008,
+        "model": "carbon",
+        "session_id": "brain-events",
+        "slug": "antigravity",
+        "id": ""
+      },
+      {
+        "ts": 1747899946.0,
+        "usd": 0.0008,
+        "model": "carbon",
+        "session_id": "brain-events",
+        "slug": "antigravity",
+        "id": ""
+      }
+    ],
+    "17-turn-ids": [
+      {
+        "ts": 1747899940.0,
+        "usd": 0.0045,
+        "model": "claude-sonnet-4-6",
+        "session_id": "sess-017",
+        "slug": "project-xi",
+        "id": "msg-017-first"
+      },
+      {
+        "ts": 1747899940.0,
+        "usd": 0.0105,
+        "model": "claude-sonnet-4-6",
+        "session_id": "sess-017",
+        "slug": "project-xi",
+        "id": "msg-017-second"
+      },
+      {
+        "ts": 1747899940.0,
+        "usd": 0.00225,
+        "model": "claude-sonnet-4-6",
+        "session_id": "sess-017",
+        "slug": "project-xi",
+        "id": ""
       }
     ]
   }

@@ -19,7 +19,7 @@ const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 const archive = @import("archive.zig");
 
-pub const VERSION = "zig/0.2.0";
+pub const VERSION = "zig/0.3.0";
 pub const is_windows = builtin.os.tag == .windows;
 pub const is_darwin = builtin.os.tag == .macos;
 

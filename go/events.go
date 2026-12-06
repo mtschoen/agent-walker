@@ -120,13 +120,14 @@ func parseEventsArguments(rawArgs []string) (eventsArguments, error) {
 }
 
 // eventRecord is one emitted line per accepted assistant turn. Field order
-// (ts, usd, model, session_id, slug) matches SPEC §events for line-equality.
+// (ts, usd, model, session_id, slug, id) matches SPEC §events for line-equality.
 type eventRecord struct {
 	TS        float64 `json:"ts"`
 	USD       float64 `json:"usd"`
 	Model     string  `json:"model"`
 	SessionID string  `json:"session_id"`
 	Slug      string  `json:"slug"`
+	ID        string  `json:"id"`
 }
 
 // walkGroupEvents walks one (slug, session) group and collects an eventRecord
@@ -162,6 +163,7 @@ func walkGroupEvents(paths []string, slug, sessionID string, cutoff float64) []e
 				Model:     model,
 				SessionID: sessionID,
 				Slug:      slug,
+				ID:        turn.messageID,
 			})
 		})
 	}

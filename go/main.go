@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "go/0.2.0"
+const version = "go/0.3.0"
 
 const helpText = `agent-walker - fast cost & progress walker over Claude Code transcripts
 

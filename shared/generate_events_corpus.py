@@ -1,7 +1,9 @@
 """Synthesize the events conformance corpus and compute expected outputs in one pass.
 
-Run from anywhere; writes to `shared/corpus/events/` and
-`shared/corpus/events/expected_events.json` relative to this file. Re-run any
+Run from anywhere; writes to `shared/corpus/events/`,
+`shared/corpus/events/expected_events.json` and
+`shared/corpus/events_archive/` relative to this file. Requires the Python
+`zstandard` package to compress `.jsonl.zst` archive fixtures. Re-run any
 time the fixtures or pricing change.
 
 Each fixture is a JSONL file (or directory of files) under
@@ -12,12 +14,18 @@ Languages must reproduce these values to within $0.01 per turn.
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
-from generate_corpus import price_row_cases
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from generate_corpus import price_row_cases, write_jsonl_zst
 from pricing_model import (
     WEB_SEARCH_COST_USD,
     cost_for,
@@ -25,9 +33,10 @@ from pricing_model import (
     price_row,
 )
 
-ROOT = Path(__file__).resolve().parent
 EVENTS_CORPUS = ROOT / "corpus" / "events"
 EXPECTED_PATH = EVENTS_CORPUS / "expected_events.json"
+# Archive-root copies of events fixtures (`.jsonl.zst`), read with --archive-root.
+ARCHIVE_CORPUS = ROOT / "corpus" / "events_archive"
 
 # Pinned constants for conformance (mirror the plan's PIN_* names).
 PIN_NOW = 1_747_900_000.0
@@ -95,7 +104,7 @@ def write_fixture(
 def expected_record(turn_dict: dict, slug: str, session_id: str) -> dict:
     """Build the events-output record the walker should emit for this turn.
 
-    Field order is fixed per SPEC.md: ts, usd, model, session_id, slug.
+    Field order is fixed per SPEC.md: ts, usd, model, session_id, slug, id.
     The slug is the parent directory name of the .jsonl file, which in our
     fixture layout is the <slug> component passed here (i.e. the directory
     immediately above <session_id>.jsonl).
@@ -106,13 +115,16 @@ def expected_record(turn_dict: dict, slug: str, session_id: str) -> dict:
         turn_dict["timestamp"].replace("Z", "+00:00")
     ).timestamp()
     usd = cost_for(usage, msg.get("model") or "")
-    # Field order fixed: ts, usd, model, session_id, slug
+    # Field order fixed: ts, usd, model, session_id, slug, id. A turn with no
+    # dedup identity (absent, empty or non-string message.id) emits "".
+    turn_id = msg.get("id")
     return {
         "ts": ts,
         "usd": round(usd, 6),
         "model": (msg.get("model") or "").lower(),
         "session_id": session_id,
         "slug": slug,
+        "id": turn_id if isinstance(turn_id, str) else "",
     }
 
 
@@ -496,13 +508,14 @@ def fixture_14_wrong_typed_usage():
     slug = "project-omicron"
     session_id = "sess-014"
 
-    def rec(ts: float, usd: float, model: str) -> dict:
+    def rec(ts: float, usd: float, model: str, turn_id: str = "") -> dict:
         return {
             "ts": ts,
             "usd": round(usd, 6),
             "model": model,
             "session_id": session_id,
             "slug": slug,
+            "id": turn_id,
         }
 
     t = _IN_WINDOW
@@ -630,16 +643,16 @@ def fixture_14_wrong_typed_usage():
     opus_in, opus_out, _ = price_row("claude-opus-4-7")
     haiku_in, haiku_out, _ = price_row("claude-haiku-4-5")
     return name, [
-        rec(t, 0.0, "claude-sonnet-4-6"),
-        rec(t + 1, 50 * son_out / 1e6, "claude-sonnet-4-6"),
-        rec(t + 2, (1 * son_in + 200 * son_out) / 1e6, "claude-sonnet-4-6"),
-        rec(t + 3, 50 * son_out / 1e6, "claude-sonnet-4-6"),
+        rec(t, 0.0, "claude-sonnet-4-6", "ev-wt-1"),
+        rec(t + 1, 50 * son_out / 1e6, "claude-sonnet-4-6", "ev-wt-2"),
+        rec(t + 2, (1 * son_in + 200 * son_out) / 1e6, "claude-sonnet-4-6", "ev-wt-3"),
+        rec(t + 3, 50 * son_out / 1e6, "claude-sonnet-4-6", "ev-wt-4"),
         # Wrong-typed model -> empty string -> sonnet rates.
-        rec(t + 4, (100 * son_in + 10 * son_out) / 1e6, ""),
+        rec(t + 4, (100 * son_in + 10 * son_out) / 1e6, "", "ev-wt-5"),
         rec(t + 5, (100 * opus_in + 10 * opus_out) / 1e6, "claude-opus-4-7"),
-        rec(t + 6, 5 * son_out / 1e6, "claude-sonnet-4-6"),
-        rec(t + 7, 5 * son_out / 1e6, "claude-sonnet-4-6"),
-        rec(t + 8, 2 * WEB_SEARCH_COST_USD, "claude-sonnet-4-6"),
+        rec(t + 6, 5 * son_out / 1e6, "claude-sonnet-4-6", "ev-wt-7"),
+        rec(t + 7, 5 * son_out / 1e6, "claude-sonnet-4-6", "ev-wt-8"),
+        rec(t + 8, 2 * WEB_SEARCH_COST_USD, "claude-sonnet-4-6", "ev-wt-9"),
         rec(t + 9, (100 * haiku_in + 50 * haiku_out) / 1e6, "claude-haiku-4-5"),
     ]
 
@@ -677,7 +690,7 @@ def fixture_16_antigravity():
     name = "16-antigravity"
     brain = "brain-events"
 
-    def planner(step_index: int, offset: float, model: str | None, **tokens):
+    def planner(step_index: "int | float", offset: float, model: str | None, **tokens):
         line = {
             "type": "PLANNER_RESPONSE",
             "step_index": step_index,
@@ -694,6 +707,9 @@ def fixture_16_antigravity():
         planner(2, 2, "Carbon", input_tokens=3000, cache_read_tokens=4000),
         planner(2, 3, "Carbon", input_tokens=9000, output_tokens=9000),
         planner(3, 4, None, input_tokens=500, cache_creation_tokens=700),
+        # A float step index gives no id: both lines are emitted with "".
+        planner(4.5, 5, "Carbon", input_tokens=100),
+        planner(4.5, 6, "Carbon", input_tokens=100),
     ]
     target = EVENTS_CORPUS / name / brain / ".system_generated" / "logs"
     target.mkdir(parents=True, exist_ok=True)
@@ -701,11 +717,52 @@ def fixture_16_antigravity():
         for line in lines:
             f.write(json.dumps(line) + "\n")
     records = []
-    for line in (lines[1], lines[2], lines[4]):
+    for line in (lines[1], lines[2], lines[4], lines[5], lines[6]):
         turn_dict = normalize_antigravity(line)
         turn_dict["message"]["model"] = turn_dict["message"]["model"] or ""
         records.append(expected_record(turn_dict, "antigravity", brain))
     return name, records
+
+
+def _turn_ids_lines() -> "tuple[dict, dict, dict, dict]":
+    """Shared turns for the live and archive turn-id fixtures: two distinct
+    turns of one session that share ts and model, a copy of the first turn
+    (the dedup case) and a turn with no message id."""
+    first = turn("msg-017-first", _IN_WINDOW, "claude-sonnet-4-6", 1000, 100)
+    second = turn("msg-017-second", _IN_WINDOW, "claude-sonnet-4-6", 2000, 300)
+    copy = turn("msg-017-first", _IN_WINDOW, "claude-sonnet-4-6", 1000, 100)
+    no_id = turn("", _IN_WINDOW, "claude-sonnet-4-6", 500, 50)
+    del no_id["message"]["id"]
+    return first, second, copy, no_id
+
+
+def fixture_17_turn_ids():
+    """The id field: distinct turns that share session, model and timestamp
+    get different ids; the same turn in the parent transcript and a subagent
+    transcript emits once; a turn with no message id emits an empty id."""
+    name = "17-turn-ids"
+    slug = "project-xi"
+    session_id = "sess-017"
+    first, second, copy, no_id = _turn_ids_lines()
+    write_fixture(name, slug, session_id, [first, second, no_id])
+    sub_path = EVENTS_CORPUS / name / slug / session_id / "subagents" / "agent-x.jsonl"
+    sub_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(sub_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(copy) + "\n")
+    return name, [
+        expected_record(first, slug, session_id),
+        expected_record(second, slug, session_id),
+        expected_record(no_id, slug, session_id),
+    ]
+
+
+def write_archive_turn_ids() -> None:
+    """The same transcripts as fixture 17, zstd-compressed under an archive
+    root, so `events --archive-root` must report the same ids as the live read."""
+    first, second, copy, no_id = _turn_ids_lines()
+    host = ARCHIVE_CORPUS / "17-turn-ids" / "host1" / "project-xi"
+    write_jsonl_zst(host / "sess-017.jsonl.zst", [first, second, no_id])
+    write_jsonl_zst(host / "sess-017" / "subagents" / "agent-x.jsonl.zst", [copy])
 
 
 FIXTURES = [
@@ -725,10 +782,26 @@ FIXTURES = [
     fixture_14_wrong_typed_usage,
     fixture_15_price_rows,
     fixture_16_antigravity,
+    fixture_17_turn_ids,
 ]
 
 
+def _require_zstandard() -> None:
+    """Fail before mutating checked-in fixtures when `zstandard` is missing."""
+    try:
+        importlib.import_module("zstandard")
+    except ModuleNotFoundError:
+        print(
+            "error: shared/generate_events_corpus.py requires the Python "
+            "'zstandard' package to write .jsonl.zst archive fixtures "
+            "(install with: pip install zstandard).",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+
+
 def main() -> None:
+    _require_zstandard()
     # Wipe and regenerate the events corpus so deletions take effect.
     if EVENTS_CORPUS.exists():
         for path in sorted(EVENTS_CORPUS.rglob("*"), reverse=True):
@@ -746,6 +819,15 @@ def main() -> None:
         name, records = build()
         fixtures_map[name] = records
         total_records += len(records)
+
+    if ARCHIVE_CORPUS.exists():
+        for path in sorted(ARCHIVE_CORPUS.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                path.rmdir()
+        ARCHIVE_CORPUS.rmdir()
+    write_archive_turn_ids()
 
     expected = {
         "pin_now": PIN_NOW,

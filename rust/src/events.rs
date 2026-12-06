@@ -18,7 +18,7 @@ use crate::{current_unix, parse_iso8601, walker_roots};
 
 /// One emitted line per accepted assistant turn. Field declaration order equals
 /// serialization order (serde_json uses declaration order by default).
-/// SPEC mandates: ts, usd, model, session_id, slug.
+/// SPEC mandates: ts, usd, model, session_id, slug, id.
 #[derive(Serialize)]
 pub(crate) struct EventRecord {
     pub(crate) ts: f64,
@@ -26,6 +26,7 @@ pub(crate) struct EventRecord {
     pub(crate) model: String,
     pub(crate) session_id: String,
     pub(crate) slug: String,
+    pub(crate) id: String,
 }
 
 // ── Args ──────────────────────────────────────────────────────────────────────
@@ -157,6 +158,7 @@ fn walk_group_events(
             let Some(turn) = read_turn(trimmed) else {
                 continue;
             };
+            let turn_id = turn.message_id.clone().unwrap_or_default();
             if let Some(identifier) = turn.message_id {
                 if !seen_ids.insert(identifier) {
                     continue;
@@ -184,6 +186,7 @@ fn walk_group_events(
                 model,
                 session_id: session_id.to_string(),
                 slug: slug.to_string(),
+                id: turn_id,
             });
         }
     }
@@ -426,6 +429,7 @@ mod tests {
                 model: s("sonnet"),
                 session_id: s("sid1"),
                 slug: s("slug1"),
+                id: s("turn"),
             },
             EventRecord {
                 ts: 2.0,
@@ -433,6 +437,7 @@ mod tests {
                 model: s("opus"),
                 session_id: s("sid2"),
                 slug: s("slug2"),
+                id: s("turn"),
             },
             EventRecord {
                 ts: 3.0,
@@ -440,6 +445,7 @@ mod tests {
                 model: s("haiku"),
                 session_id: s("sid3"),
                 slug: s("slug3"),
+                id: s("turn"),
             },
         ];
         let mut writer = BrokenPipeWriter {
@@ -460,6 +466,7 @@ mod tests {
                 model: s("sonnet"),
                 session_id: s("sid"),
                 slug: s("slug"),
+                id: s("turn"),
             },
             EventRecord {
                 ts: 2.0,
@@ -467,6 +474,7 @@ mod tests {
                 model: s("opus"),
                 session_id: s("sid"),
                 slug: s("slug"),
+                id: s("turn"),
             },
         ];
         let mut buf: Vec<u8> = Vec::new();
@@ -474,10 +482,15 @@ mod tests {
         let text = String::from_utf8(buf).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 2);
-        // Verify the field order matches SPEC (ts, usd, model, session_id, slug).
+        // Verify the field order matches SPEC (ts, usd, model, session_id, slug, id).
         assert!(
             lines[0].starts_with(r#"{"ts":1.0,"usd":0.5,"model":"sonnet""#),
             "unexpected line 0: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].ends_with(r#""slug":"slug","id":"turn"}"#),
+            "id must be the last field: {}",
             lines[0]
         );
     }
@@ -502,11 +515,15 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
         let records: Vec<_> = records
             .iter()
-            .map(|record| (record.ts, record.model.as_str(), record.usd))
+            .map(|record| (record.ts, record.model.as_str(), record.usd, record.id.as_str()))
             .collect();
         assert_eq!(
             records,
-            [(2.0, "carbon", 8.0), (4.0, "", 3.0), (5.0, "", 3.0)]
+            [
+                (2.0, "carbon", 8.0, "agy-step:8"),
+                (4.0, "", 3.0, ""),
+                (5.0, "", 3.0, "")
+            ]
         );
     }
 
@@ -545,6 +562,7 @@ mod tests {
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].slug, "slug-x");
         assert_eq!(recs[0].session_id, "sid-y");
+        assert_eq!(recs[0].id, "m1");
         assert!(recs[0].usd > 0.0);
         let _ = fs::remove_dir_all(&dir);
     }

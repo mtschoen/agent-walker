@@ -49,6 +49,7 @@ struct EventRecord {
   std::string model;
   std::string session_id;
   std::string slug;
+  std::string id;
 };
 
 // Pricing (price_row / cost_for) lives in pricing.hpp and the JSON string
@@ -214,7 +215,8 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
       }
       double usd = walker::cost_for(turn.usage, model);
 
-      records.push_back(EventRecord{ts, usd, model, session_id, slug});
+      records.push_back(EventRecord{ts, usd, model, session_id, slug,
+                                    std::string(turn.message_id)});
     }
   }
 
@@ -343,7 +345,7 @@ int run(const std::vector<std::string> &argv) {
   timer.mark("sort");
 
   // Emit NDJSON — one line per record. Field order: ts, usd, model, session_id,
-  // slug per SPEC §events mandate. Build the whole payload in one buffer and
+  // slug, id per SPEC §events mandate. Build the whole payload in one buffer and
   // write it with a single fwrite: per-record std::cout/operator<< writes
   // (re-applying the fixed/precision manipulators each field) dominated
   // events-mode wall time.
@@ -373,6 +375,8 @@ int run(const std::vector<std::string> &argv) {
     write_json_string(out, r.session_id);
     out += ",\"slug\":";
     write_json_string(out, r.slug);
+    out += ",\"id\":";
+    write_json_string(out, r.id);
     out += "}\n";
   }
   std::fwrite(out.data(), 1, out.size(), stdout);
