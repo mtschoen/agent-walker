@@ -205,13 +205,17 @@ Current numbers, methodology, and optimization notes live in `PERF-RESULTS.md`.
 `.gitea/workflows/ci.yml` detects changed implementation directories on
 pull requests and builds only those impls on `ubuntu-latest` + `windows-latest`
 (the llamabox Gitea Actions runners). Changes under `shared/`, `.gitea/`, or `ci/`, plus `SPEC.md`, select all four
-implementations; changes under `.aislop/` (such as `fork-commit` bumps) are
-ignored by native implementation selection (`any=false`, running only the
-`quality` gate and the `detect-changes` helper tests). Documentation is ignored
-the same way: anything under `docs/` and any `.md` file outside `shared/`,
-`ci/` and `.gitea/` (`SPEC.md` is the contract and still selects all four).
-Other unrecognized paths select all four so only changes confined to known
-implementation directories or documentation narrow the existing checks.
+implementations, except for the exact benchmark-only files (`shared/bench.py`,
+`shared/bench_board.py`, `shared/generate_perf_corpus.py`,
+`shared/perf_corpus_roots.py`, `ci/test_bench_board.py`, and
+`ci/test_perf_corpus.py`), which do not select native implementations; changes
+under `.aislop/` (such as `fork-commit` bumps) are ignored the same way
+(`any=false`, running only the `quality` gate and the `detect-changes` helper
+tests). Documentation is ignored the same way: anything under `docs/` and any
+`.md` file outside `shared/`, `ci/` and `.gitea/` (`SPEC.md` is the contract
+and still selects all four). Other unrecognized paths select all four so only
+changes confined to known implementation directories, exact benchmark files, or
+documentation narrow the existing checks.
 Set the repository variable `WINDOWS_CI` to `off` to skip `test-windows`
 when no Windows runner is available; leaving it unset keeps the job enabled.
 `test-linux` runs `python shared/coverage.py` once for the selected

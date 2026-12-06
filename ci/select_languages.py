@@ -13,6 +13,16 @@ LANGUAGES = ("rust", "cpp", "go", "zig")
 CROSS_LANGUAGE_PREFIXES = ("shared/", ".gitea/", "ci/")
 CROSS_LANGUAGE_FILES = {"SPEC.md"}
 IGNORED_PREFIXES = (".aislop/",)
+BENCHMARK_ONLY_FILES = frozenset(
+    {
+        "shared/bench.py",
+        "shared/bench_board.py",
+        "shared/generate_perf_corpus.py",
+        "shared/perf_corpus_roots.py",
+        "ci/test_bench_board.py",
+        "ci/test_perf_corpus.py",
+    }
+)
 DOCUMENTATION_PREFIXES = ("docs/",)
 DOCUMENTATION_SUFFIX = ".md"
 
@@ -34,7 +44,7 @@ def select_languages(
         if not path:
             continue
         saw_path = True
-        if path.startswith(IGNORED_PREFIXES):
+        if path.startswith(IGNORED_PREFIXES) or path in BENCHMARK_ONLY_FILES:
             continue
         if path in CROSS_LANGUAGE_FILES or path.startswith(CROSS_LANGUAGE_PREFIXES):
             return LANGUAGES

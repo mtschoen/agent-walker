@@ -45,11 +45,17 @@ class SelectLanguagesTests(unittest.TestCase):
         everything = ("rust", "cpp", "go", "zig")
         self.assertEqual(select_languages([], force_all=True), everything)
         self.assertEqual(select_languages(["cpp/main.cpp"], force_all=True), everything)
+        self.assertEqual(
+            select_languages(["shared/bench.py"], force_all=True), everything
+        )
 
     def test_selects_all_when_diff_fails(self) -> None:
         everything = ("rust", "cpp", "go", "zig")
         self.assertEqual(select_languages([], diff_status=1), everything)
         self.assertEqual(select_languages(["cpp/main.cpp"], diff_status=2), everything)
+        self.assertEqual(
+            select_languages(["shared/bench.py"], diff_status=1), everything
+        )
 
     def test_selects_all_for_unrecognized_root_change(self) -> None:
         for path in ("install.sh", "search/session_search.py", " docs/fixture.py"):
@@ -96,6 +102,55 @@ class SelectLanguagesTests(unittest.TestCase):
             select_languages([".aislop/fork-commit", "cpp/main.cpp"]),
             ("cpp",),
         )
+
+    def test_selects_nothing_for_benchmark_only_changes(self) -> None:
+        benchmark_paths = (
+            "shared/bench.py",
+            "shared/bench_board.py",
+            "shared/generate_perf_corpus.py",
+            "shared/perf_corpus_roots.py",
+            "ci/test_bench_board.py",
+            "ci/test_perf_corpus.py",
+        )
+        for path in benchmark_paths:
+            with self.subTest(path=path):
+                self.assertEqual(select_languages([path]), ())
+        self.assertEqual(select_languages(benchmark_paths), ())
+        self.assertEqual(select_languages(["./shared/bench.py"]), ())
+        self.assertEqual(
+            select_languages(
+                ["shared/bench.py", "docs/guide.md", ".aislop/fork-commit"]
+            ),
+            (),
+        )
+
+    def test_selects_ports_for_benchmark_mixed_with_implementations(self) -> None:
+        self.assertEqual(
+            select_languages(["shared/bench.py", "go/main.go"]),
+            ("go",),
+        )
+        self.assertEqual(
+            select_languages(["shared/bench.py", "zig/src/main.zig", "go/main.go"]),
+            ("go", "zig"),
+        )
+
+    def test_selects_all_for_benchmark_mixed_with_broad_or_adjacent_paths(self) -> None:
+        everything = ("rust", "cpp", "go", "zig")
+        for other_path in (
+            ".gitignore",
+            "install.sh",
+            "shared/conformance.py",
+            "ci/select_languages.py",
+            ".gitea/workflows/ci.yml",
+            "SPEC.md",
+            "shared/bench.py.bak",
+            "shared/README.md",
+        ):
+            with self.subTest(other_path=other_path):
+                self.assertEqual(
+                    select_languages(["shared/bench.py", other_path]), everything
+                )
+                self.assertEqual(select_languages([other_path]), everything)
 
     def test_formats_stable_github_outputs(self) -> None:
         self.assertEqual(

@@ -2,10 +2,11 @@ name: CI
 
 # Build changed implementations on Linux + Windows and run conformance
 # against the corpus. Shared, CI, SPEC.md, or unrecognized paths select all
-# four. Documentation (docs/ and Markdown files outside shared/, ci/ and .gitea/)
-# and .aislop/ select nothing, so those changes run only the quality gate
-# and the helper tests in detect-changes.
-# workflow_dispatch also selects all four implementations.
+# four, except for the exact benchmark-only files listed in
+# ci/select_languages.py. Documentation (docs/ and Markdown files outside
+# shared/, ci/ and .gitea/), .aislop/, and those exact benchmark files select
+# nothing, so those changes run only the quality gate and the helper tests in
+# detect-changes. workflow_dispatch also selects all four implementations.
 
 on:
   push:
