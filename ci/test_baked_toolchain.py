@@ -12,6 +12,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from shared.process_safe import run_captured
+from ci.test_install_scripts import HANG_GUARD_SECONDS
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "baked-toolchain.sh"
 
@@ -54,7 +55,7 @@ class BakedToolchainTests(unittest.TestCase):
 
             completed_process = run_captured(
                 ["bash", str(SCRIPT_PATH), *arguments],
-                timeout=10.0,
+                timeout=HANG_GUARD_SECONDS,
                 env=environment,
             )
 
@@ -256,7 +257,7 @@ class BakedToolchainTests(unittest.TestCase):
                                 "-c",
                                 "import sys; print(sys.prefix != sys.base_prefix)",
                             ],
-                            timeout=10.0,
+                            timeout=HANG_GUARD_SECONDS,
                         )
                         self.assertEqual(probe_process.returncode, 0)
                         self.assertEqual(probe_process.stdout.strip(), "True")
