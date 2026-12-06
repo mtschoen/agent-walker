@@ -41,11 +41,15 @@ class SelectLanguagesTests(unittest.TestCase):
             ("rust", "cpp", "go", "zig"),
         )
 
-    def test_selects_all_when_forced_by_manual_dispatch(self) -> None:
-        self.assertEqual(
-            select_languages([], force_all=True),
-            ("rust", "cpp", "go", "zig"),
-        )
+    def test_selects_all_when_forced(self) -> None:
+        everything = ("rust", "cpp", "go", "zig")
+        self.assertEqual(select_languages([], force_all=True), everything)
+        self.assertEqual(select_languages(["cpp/main.cpp"], force_all=True), everything)
+
+    def test_selects_all_when_diff_fails(self) -> None:
+        everything = ("rust", "cpp", "go", "zig")
+        self.assertEqual(select_languages([], diff_status=1), everything)
+        self.assertEqual(select_languages(["cpp/main.cpp"], diff_status=2), everything)
 
     def test_selects_all_for_unrecognized_root_change(self) -> None:
         for path in ("install.sh", "search/session_search.py", " docs/fixture.py"):
@@ -78,8 +82,10 @@ class SelectLanguagesTests(unittest.TestCase):
             ("rust", "cpp", "go", "zig"),
         )
 
-    def test_selects_nothing_for_empty_change_set(self) -> None:
-        self.assertEqual(select_languages([""]), ())
+    def test_selects_all_for_empty_change_set(self) -> None:
+        everything = ("rust", "cpp", "go", "zig")
+        self.assertEqual(select_languages([]), everything)
+        self.assertEqual(select_languages([""]), everything)
 
     def test_selects_nothing_for_aislop_pin_change(self) -> None:
         self.assertEqual(select_languages([".aislop/fork-commit"]), ())
@@ -185,6 +191,19 @@ class SelectLanguagesTests(unittest.TestCase):
             output.getvalue(),
             "rust=false\ncpp=true\ngo=true\nzig=false\nany=true\n",
         )
+
+    def test_main_selects_all_when_diff_status_is_nonzero(self) -> None:
+        expected = "rust=true\ncpp=true\ngo=true\nzig=true\nany=true\n"
+        for payload, status in ((b"", "1"), (b"cpp/main.cpp\0", "7")):
+            with self.subTest(payload=payload, status=status):
+                output = io.StringIO()
+                standard_input = io.TextIOWrapper(io.BytesIO(payload))
+                with (
+                    patch.object(sys, "stdin", standard_input),
+                    patch.object(sys, "stdout", output),
+                ):
+                    self.assertEqual(main(["--diff-status", status]), 0)
+                self.assertEqual(output.getvalue(), expected)
 
     def test_script_entry_point_selects_all(self) -> None:
         output = io.StringIO()

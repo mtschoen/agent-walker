@@ -98,7 +98,10 @@ jobs:
         run: |
           set -euo pipefail
           python -m unittest discover -s ci
-          selection_file="$(mktemp)"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          selection_file="$tmp_dir/selection"
+          diff_file="$tmp_dir/diff"
           if [ "$EVENT_NAME" != "pull_request" ]; then
             python ci/select_languages.py --all < /dev/null > "$selection_file"
           else
@@ -106,8 +109,12 @@ jobs:
               echo "::warning::change range unavailable; selecting all implementations"
               python ci/select_languages.py --all < /dev/null > "$selection_file"
             else
-              git diff --name-only --no-renames -z "$merge_base" "$PULL_REQUEST_HEAD_SHA" |
-                python ci/select_languages.py > "$selection_file"
+              diff_status=0
+              git diff --name-only --no-renames -z "$merge_base" "$PULL_REQUEST_HEAD_SHA" > "$diff_file" || diff_status=$?
+              if [ "$diff_status" -ne 0 ] || [ ! -s "$diff_file" ]; then
+                echo "::warning::diff failed or empty; selecting all implementations"
+              fi
+              python ci/select_languages.py --diff-status "$diff_status" < "$diff_file" > "$selection_file"
             fi
           fi
           cat "$selection_file"

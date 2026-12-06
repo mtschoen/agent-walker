@@ -21,15 +21,20 @@ def select_languages(
     changed_paths: Iterable[str],
     *,
     force_all: bool = False,
+    diff_status: int = 0,
 ) -> tuple[str, ...]:
     """Return affected implementations in conformance argument order."""
-    if force_all:
+    if force_all or diff_status != 0:
         return LANGUAGES
 
     selected: set[str] = set()
+    saw_path = False
     for raw_path in changed_paths:
         path = raw_path.removeprefix("./")
-        if not path or path.startswith(IGNORED_PREFIXES):
+        if not path:
+            continue
+        saw_path = True
+        if path.startswith(IGNORED_PREFIXES):
             continue
         if path in CROSS_LANGUAGE_FILES or path.startswith(CROSS_LANGUAGE_PREFIXES):
             return LANGUAGES
@@ -44,6 +49,8 @@ def select_languages(
         else:
             return LANGUAGES
 
+    if not saw_path:
+        return LANGUAGES
     return tuple(language for language in LANGUAGES if language in selected)
 
 
@@ -65,9 +72,19 @@ def main(arguments: Sequence[str] | None = None) -> int:
         dest="force_all",
         help="select all implementations for a manual workflow run",
     )
+    parser.add_argument(
+        "--diff-status",
+        type=int,
+        default=0,
+        help="exit status of git diff; non-zero selects all implementations",
+    )
     options = parser.parse_args(arguments)
     changed_paths = (os.fsdecode(path) for path in sys.stdin.buffer.read().split(b"\0"))
-    selected = select_languages(changed_paths, force_all=options.force_all)
+    selected = select_languages(
+        changed_paths,
+        force_all=options.force_all,
+        diff_status=options.diff_status,
+    )
     sys.stdout.write(format_outputs(selected))
     return 0
 
