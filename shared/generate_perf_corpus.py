@@ -21,12 +21,20 @@ Each file mixes content so all five modes are exercised:
   - search         -- prose, tool_use/tool_result blocks, and queue-operation
                       entries, with a known token seeded at a known hit rate.
 
+Two sibling roots sit next to `<out>`, both written after the main fill loop
+so resizing them never changes a byte of `<out>`: `<out>-beacons/` (the dense
+beacons-latest session) and `<out>-extra/` (a `.jsonl.zst` archive root, a
+Codex sessions root, an empty root and a synthetic home for the bench board,
+drawn from their own RNG streams; see `perf_corpus_roots.py`).
+
 A `manifest.json` records the seed, the pinned `now`/window, file counts,
-total bytes, a sample beacon session-id (for `beacons-latest`), and the
-search pattern -- so `bench.py` is self-describing and reproducible.
+total bytes, a sample beacon session-id (for `beacons-latest`), the search
+pattern and the extra roots -- so `bench.py` is self-describing and
+reproducible.
 
 Usage:
     python shared/generate_perf_corpus.py [--target-mb 150] [--seed 1234]
+                                          [--archive-mb 0] [--codex-mb 0]
                                           [--out shared/corpus-perf] [--force]
 """
 
@@ -37,7 +45,15 @@ import json
 import random
 import shutil
 from datetime import datetime, timezone
+from importlib import import_module
 from pathlib import Path
+
+from perf_corpus_roots import (
+    CorpusStyle,
+    add_extra_root_arguments,
+    describe_extra_roots,
+    write_extra_roots,
+)
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUT = ROOT / "corpus-perf"
@@ -357,6 +373,18 @@ def write_jsonl(path: Path, lines: list[dict]) -> int:
     return len(encoded)
 
 
+def check_generation(out_dir: Path, archive_bytes: int, codex_bytes: int) -> None:
+    if archive_bytes > 0:
+        import_module("zstandard")  # Check before creating or replacing any tree.
+    extra_dir = out_dir.with_name(out_dir.name + "-extra")
+    if (archive_bytes > 0 or codex_bytes > 0) and extra_dir.exists():
+        raise ValueError(
+            f"Refusing to generate extras over existing {extra_dir}: the "
+            "generator never deletes or rewrites it. Use a fresh --out (or "
+            "--corpus) path, or move the old sibling aside first."
+        )
+
+
 def generate(
     out_dir: Path,
     target_bytes: int,
@@ -364,7 +392,14 @@ def generate(
     *,
     beacon_rate: float = 0.18,
     beacon_session_bytes: int = 48 * 1024 * 1024,
+    archive_bytes: int = 0,
+    codex_bytes: int = 0,
+    replace_extra: bool = False,
 ) -> dict:
+    check_generation(out_dir, archive_bytes, codex_bytes)
+    if replace_extra and out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     parent_count = subagent_count = total_bytes = 0
     beacon_session_ids: list[str] = []
@@ -431,6 +466,25 @@ def generate(
         beacon_root / "perf-beacon-stress" / f"{dense_sid}.jsonl", dense_lines
     )
 
+    # The archive, Codex, empty and synthetic-home roots share one more sibling
+    # (`<out>-extra/`) and draw from their own seeded RNG streams, so they are
+    # added without changing a byte of the base corpus or the dense root.
+    style = CorpusStyle(
+        seed,
+        NOW_UNIX,
+        SPAN_SECONDS,
+        emit_session,
+        WORDS,
+        SEARCH_PATTERN,
+        SEARCH_HIT_RATE,
+    )
+    extra_keys = write_extra_roots(
+        out_dir.with_name(out_dir.name + "-extra"),
+        style,
+        archive_bytes=archive_bytes,
+        codex_bytes=codex_bytes,
+    )
+
     manifest = {
         "seed": seed,
         "now_unix": NOW_UNIX,
@@ -456,6 +510,7 @@ def generate(
         # dense stress session is separate and always present).
         "beacon_session_count": len(beacon_session_ids),
         "search_pattern": SEARCH_PATTERN,
+        **extra_keys,
     }
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf-8", newline="\n"
@@ -489,27 +544,31 @@ def main() -> None:
         "by beacons-latest, so this lever lifts that mode above the noisy "
         "sub-100ms range without affecting any other mode's numbers.",
     )
+    add_extra_root_arguments(parser)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Delete an existing output tree before generating",
+        help="Delete an existing output tree before generating (never the "
+        "<out>-extra sibling; extras need a fresh --out or the sibling "
+        "moved aside)",
     )
     args = parser.parse_args()
 
     out_dir = args.out.resolve()
-    if out_dir.exists():
-        if not args.force:
-            existing = out_dir / "manifest.json"
-            if existing.is_file():
-                print(
-                    f"Corpus already present at {out_dir} "
-                    f"(use --force to regenerate). Manifest:"
-                )
-                print(existing.read_text(encoding="utf-8"))
-                return
+    existing = out_dir / "manifest.json"
+    if not args.force and existing.is_file():
+        print(
+            f"Corpus already present at {out_dir} (use --force to regenerate). Manifest:"
+        )
+        print(existing.read_text(encoding="utf-8"))
+        return
+
+    archive_bytes = int(args.archive_mb * 1024 * 1024)
+    codex_bytes = int(args.codex_mb * 1024 * 1024)
+    if not args.force and out_dir.exists():
+        check_generation(out_dir, archive_bytes, codex_bytes)
         shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     target_bytes = int(args.target_mb * 1024 * 1024)
     print(
@@ -522,6 +581,9 @@ def main() -> None:
         args.seed,
         beacon_rate=args.beacon_rate,
         beacon_session_bytes=int(args.beacon_session_mb * 1024 * 1024),
+        archive_bytes=archive_bytes,
+        codex_bytes=codex_bytes,
+        replace_extra=args.force,
     )
     print(
         f"Done: {manifest['file_count']} files "
@@ -537,6 +599,7 @@ def main() -> None:
         f"(rate {manifest['beacon_rate']}); "
         f"search pattern: {manifest['search_pattern']!r}"
     )
+    print(describe_extra_roots(manifest))
 
 
 if __name__ == "__main__":

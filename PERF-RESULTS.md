@@ -27,6 +27,68 @@ python shared/bench.py --runs 5 --all-modes --interleave
 for a single mode, `--live` to bench the live `~/.claude/projects` fleet
 instead, `--regen` to rebuild the corpus, `--target-mb N` to resize it.
 
+### Performance board
+
+The board compares named builds on a fixed set of rows that cover the newer
+capabilities. Name each binary as `name=path`; the first one is the
+reference for the delta column:
+
+```bash
+python shared/bench.py main=/path/to/main/walker branch=/path/to/branch/walker
+python shared/bench.py --board            # the impls built in this checkout
+python shared/bench.py --cold main=... branch=...   # Linux as root only
+```
+
+| Row | What it runs |
+| --- | --- |
+| `cost-base` | `cost` over the base corpus |
+| `cost-archive` | `cost` over the `.jsonl.zst` archive root alone (empty primary root) |
+| `search-codex` | `search --count-only --transcript-format codex` over the Codex root alone; Codex roots count only for search, so the root is named in a generated `walker-roots.json` under a synthetic home (`HOME` and `USERPROFILE` are overridden for that child only) |
+| `pace-hourly-warm` | `pace-hourly` over the base corpus |
+| `pace-hourly-cold` | the same with the page cache dropped before every run (`--cold`) |
+| `spawn-version` | `--version`, the process start floor |
+| `spawn-empty` | `cost` against an empty root, the walk-setup floor |
+
+Cost, pace and empty-root rows pin the manifest clock (`--now`, `--win-start`,
+and `--period` where the mode takes it); `search-codex` has no clock flags and
+searches the same fixed files instead. Each warm (row, binary) gets one untimed
+warm-up, then 5 interleaved rounds (`--runs`) whose starting binary rotates;
+cold rows have no warm-up. The table reports the median wall-clock ms, the
+delta against the first binary, the median walker-reported `elapsed_ms`, and
+the last run's headline output (`same as <first>` when that displayed summary
+matches). This is not a full-output comparison: for example, different hourly
+distributions with the same total still match. A binary that rejects a row
+with a usage error (exit 2, for example a build without `pace-hourly`) is
+reported as `unsupported` and the board carries on.
+
+Cold rows are taken only on Linux: `--cold` writes
+`/proc/sys/vm/drop_caches` and refuses to run unless the bench already runs
+as root on Linux (it never escalates or prompts). Windows boards report warm
+rows only. Board numbers are advisory; no CI job gates on them.
+
+The archive, Codex, empty and synthetic-home roots live in
+`shared/corpus-perf-extra/` (`--archive-mb` and `--codex-mb`, default 0 MB;
+the board requests 60 MB each, uncompressed for the archive). They are
+generated after the base corpus from their own seeded streams, so the base
+corpus stays byte-identical for a given seed. The board refuses a corpus whose
+manifest predates them or whose archive and Codex roots are empty. The
+generator never deletes or rewrites an existing `<corpus>-extra/`, so:
+
+- `bench.py --board --regen` always requests both extras and is refused while
+  the sibling exists; use a fresh `--corpus` path or move the old
+  `<corpus>-extra` aside first.
+- The size flags belong to `generate_perf_corpus.py`, not `bench.py`:
+  `python shared/generate_perf_corpus.py --out DIR --archive-mb N --codex-mb N`
+  (add `--force` to replace the base corpus; the extras still need a fresh
+  `--out` or the sibling moved aside).
+- Only legacy `bench.py --regen` (no `--board`) regenerates with zero extras,
+  and it leaves the sibling untouched.
+
+The manifest and Codex configuration record absolute paths. If you move the
+corpus, generate it at a fresh `--corpus` path before timing it.
+Generating a nonempty archive needs the Python `zstandard` module, as the
+conformance archive fixtures do; legacy benchmarks leave it at 0 MB.
+
 ### Why a synthetic corpus
 
 The live fleet (~985 MB, ~3300 files) changes every session, so it can't

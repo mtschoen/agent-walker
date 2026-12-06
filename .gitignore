@@ -15,6 +15,8 @@ shared/corpus-perf/
 # Dense beacon stress session lives in its own root (beacons-latest only) so it
 # is not a straggler for the parallel full-fleet modes.
 shared/corpus-perf-beacons/
+# Archive, Codex, empty and synthetic-home roots for the bench board.
+shared/corpus-perf-extra/
 
 # Coverage artifacts (shared/coverage.py)
 /coverage/

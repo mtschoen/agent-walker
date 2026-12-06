@@ -4,6 +4,15 @@ Usage:
     python shared/bench.py [--runs 5] [--mode MODE] [--all-modes]
                            [--corpus DIR] [--target-mb 150] [--regen]
                            [--interleave] [--live] [<lang> ...]
+    python shared/bench.py --board [--cold] [--runs 5] [<lang> ...]
+    python shared/bench.py [--cold] [--runs 5] <name>=<path> [<name>=<path> ...]
+
+`--board`, or any `name=path` argument, runs the performance board instead
+(see bench_board.py): fixed rows over the base corpus, the .zst archive root,
+the Codex root, pace-hourly and the spawn floor, interleaved, with median ms
+and the delta against the first-named binary. `name=path` pairs compare any
+builds (old versus new of one language, or language versus language);
+without pairs the board uses the built impls found in this checkout.
 
 By default the bench runs against a FIXED synthetic perf corpus
 (`shared/corpus-perf/`, auto-generated via generate_perf_corpus.py if absent)
@@ -72,7 +81,14 @@ def find_binary(lang: str):
     return None
 
 
-def ensure_corpus(corpus_dir: Path, target_mb: float, regen: bool) -> dict:
+def ensure_corpus(
+    corpus_dir: Path,
+    target_mb: float,
+    regen: bool,
+    *,
+    archive_mb: float = 0.0,
+    codex_mb: float = 0.0,
+) -> dict:
     """Return the corpus manifest, generating the corpus first if needed."""
     manifest_path = corpus_dir / "manifest.json"
     if regen or not manifest_path.is_file():
@@ -83,6 +99,10 @@ def ensure_corpus(corpus_dir: Path, target_mb: float, regen: bool) -> dict:
             str(gen),
             "--target-mb",
             str(target_mb),
+            "--archive-mb",
+            str(archive_mb),
+            "--codex-mb",
+            str(codex_mb),
             "--out",
             str(corpus_dir),
         ]
@@ -326,6 +346,8 @@ def run_mode(mode: str, specs: list, ctx: dict, runs: int, interleave: bool):
 
 
 def main():
+    import bench_board  # lazy: bench_board imports this module
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--mode", choices=ALL_MODES, default="cost")
@@ -350,8 +372,21 @@ def main():
         help="Bench the live ~/.claude/projects fleet instead of the fixed corpus",
     )
     parser.add_argument("--interleave", action="store_true")
-    parser.add_argument("langs", nargs="*", default=None)
+    bench_board.add_board_arguments(parser)
+    parser.add_argument(
+        "langs",
+        nargs="*",
+        default=None,
+        help="Impl names to bench, or name=path binaries for the board",
+    )
     args = parser.parse_args()
+
+    pair_arguments = [value for value in args.langs or [] if "=" in value]
+    if pair_arguments or args.board or args.cold:
+        bench_board.board_main(
+            parser, args, pair_arguments, lambda text: print(text, flush=True)
+        )
+        return
 
     if args.live:
         ctx = live_context()
