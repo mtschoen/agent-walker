@@ -143,10 +143,23 @@ void test_discover_groups_unreadable_dirs() {
   }
   fs::path root = make_temp_dir("disc");
   fs::path slug = root / "slug-locked";
+  fs::path transcript =
+      slug / ".system_generated" / "logs" / "transcript.jsonl";
   write_file(slug / "sess.jsonl", "{}\n");
-  ::chmod(slug.c_str(), 0000);
+  write_file(transcript, "{}\n");
+  ::chmod(slug.c_str(), 0111);
   auto groups = walker::discover_groups({{root, false}}, -1e308);
-  expect(groups.empty(), "unreadable slug dir skipped by discover_groups");
+  expect(groups.empty(), "list-denied slug dir skips Claude transcripts");
+  auto antigravity_groups =
+      walker::discover_groups({{root, false}}, -1e308, true);
+  expect(antigravity_groups.size() == 1 &&
+             antigravity_groups.count(
+                 walker::group_key("antigravity", "slug-locked")) == 1 &&
+             antigravity_groups[walker::group_key("antigravity",
+                                                  "slug-locked")] ==
+                 std::vector<fs::path>{transcript},
+         "list-denied but traversable slug dir still finds Antigravity "
+         "transcript while skipping Claude transcript");
   ::chmod(slug.c_str(), 0755);
 
   ::chmod(root.c_str(), 0000);
@@ -801,6 +814,60 @@ void test_discover_antigravity_brain() {
   fs::remove_all(root);
 }
 
+void test_antigravity_marker_names() {
+  auto marker = [](const fs::path &name) {
+    return walker::discovery_detail::may_be_antigravity_marker(name.native());
+  };
+  expect(marker(".system_generated"), "the marker name may be the marker");
+  expect(marker(".System_GENERATED"),
+         "an ASCII case variant may be the marker on a case-insensitive filesystem");
+  expect(marker(fs::path(u8".ſystem_generated")) &&
+             marker(fs::path(u8"café")),
+         "any non-ASCII name may fold onto the marker");
+  expect(!marker(".system_generatex") && !marker("system_generated_") &&
+             !marker("logs") && !marker(""),
+         "other ASCII names are not the marker");
+}
+
+void test_antigravity_probe_skips_marker_free_slugs() {
+  fs::path root = make_temp_dir("ag-probe");
+  fs::remove_all(root);
+  fs::path claude_only = root / "claude-only";
+  fs::path ag_real = root / "ag-real";
+  fs::path ag_mixed = root / "ag-mixed";
+  write_file(claude_only / "s1.jsonl", "{}\n");
+  write_file(ag_real / ".system_generated" / "logs" / "transcript.jsonl",
+             "{}\n");
+  write_file(ag_mixed / ".System_Generated" / "note.txt", "x\n");
+
+  std::unordered_set<std::string> probed;
+  auto groups = walker::discovery_detail::discover_groups_with_probe(
+      {{root, false}}, -1e308, true,
+      [&](const fs::path &brain, auto &&on_file) {
+        probed.insert(brain.filename().string());
+        walker::probe_antigravity_transcript(brain, on_file);
+      });
+  expect(probed.count("claude-only") == 0,
+         "marker-free slug is not probed for Antigravity");
+  expect(probed.count("ag-real") == 1 && probed.count("ag-mixed") == 1 &&
+             probed.size() == 2,
+         "only marker-bearing slugs are probed for Antigravity");
+  expect(groups.count(walker::group_key("claude-only", "s1")) == 1 &&
+             groups.count(walker::group_key("antigravity", "ag-real")) == 1,
+         "probe-filtered discovery still returns Claude and Antigravity groups");
+
+  probed.clear();
+  walker::discovery_detail::discover_groups_with_probe(
+      {{root, false}}, -1e308, false,
+      [&](const fs::path &brain, auto &&on_file) {
+        probed.insert(brain.filename().string());
+        walker::probe_antigravity_transcript(brain, on_file);
+      });
+  expect(probed.empty(),
+         "include_antigravity=false does not probe any slug");
+  fs::remove_all(root);
+}
+
 void test_pool_for_model() {
   using walker::Pool;
   expect(walker::pool_for_model("Claude-Opus-5-5") == Pool::ThirdParty,
@@ -1186,6 +1253,8 @@ int main() {
   test_read_turn_planner_response();
   test_read_turn_claude_message();
   test_discover_antigravity_brain();
+  test_antigravity_marker_names();
+  test_antigravity_probe_skips_marker_free_slugs();
   test_pool_for_model();
   test_pace_hourly_parse_args();
   test_pace_hourly_buckets_and_output();
