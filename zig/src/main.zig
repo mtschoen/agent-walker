@@ -440,6 +440,18 @@ test "a cost line with trailing content is skipped and does not claim its id" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
+test "releasing a file buffer keeps small capacity and drops a large one" {
+    var file_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer file_arena.deinit();
+    _ = try file_arena.allocator().alloc(u8, 1024);
+    releaseFileBuffer(&file_arena);
+    const small_capacity = file_arena.queryCapacity();
+    try std.testing.expect(small_capacity >= 1024 and small_capacity <= retained_file_buffer_bytes);
+    _ = try file_arena.allocator().alloc(u8, retained_file_buffer_bytes * 2);
+    releaseFileBuffer(&file_arena);
+    try std.testing.expect(file_arena.queryCapacity() <= retained_file_buffer_bytes);
+}
+
 test "widePath makes Win32 paths absolute and verbatim" {
     if (!is_windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -461,6 +473,17 @@ test "widePath makes Win32 paths absolute and verbatim" {
     const long_name: [300]u8 = @splat('x');
     const long_wide = try std.unicode.utf16LeToUtf8Alloc(alloc, try widePath(alloc, "C:/" ++ long_name));
     try std.testing.expectEqualStrings("\\\\?\\C:\\" ++ long_name, long_wide);
+}
+
+test "the Windows mtime prune keeps a listed file written at or after earliest" {
+    if (!is_windows) return error.SkipZigTest;
+    var entry = std.mem.zeroes(platform.WIN32_FIND_DATAW);
+    // 2026-01-01T00:00:00Z as a FILETIME: 100 ns ticks since 1601-01-01.
+    const ticks: u64 = (1_767_225_600 * 10_000_000) + 116_444_736_000_000_000;
+    entry.ftLastWriteTime = .{ .lo = @truncate(ticks), .hi = @truncate(ticks >> 32) };
+    try std.testing.expect(findDataMtimeOk(entry, 1_767_225_600.0));
+    try std.testing.expect(findDataMtimeOk(entry, 1_767_225_599.0));
+    try std.testing.expect(!findDataMtimeOk(entry, 1_767_225_601.0));
 }
 
 // ─── mtime filter ────────────────────────────────────────────────────────────
@@ -940,7 +963,19 @@ pub fn parseU64Value(scanner: *std.json.Scanner, alloc: Allocator) !u64 {
 
 const Pair = struct { trailing: f64, window: f64 };
 
-fn walkGroup(alloc: Allocator, paths: []const []const u8, pc: f64, ws: f64) Pair {
+/// Bytes of file-buffer capacity a worker keeps between files. Transcripts
+/// up to this size reuse the same pages; a larger one is returned to the
+/// system as soon as its lines are consumed.
+pub const retained_file_buffer_bytes: usize = 4 * 1024 * 1024;
+
+/// Ends one file's buffer lifetime. File buffers live in their own arena so
+/// they do not pile up in the group arena (whose last allocation is rarely
+/// the buffer, so freeing it there reclaims nothing) until the group ends.
+pub fn releaseFileBuffer(file_arena: *std.heap.ArenaAllocator) void {
+    _ = file_arena.reset(.{ .retain_with_limit = retained_file_buffer_bytes });
+}
+
+fn walkGroup(alloc: Allocator, file_arena: *std.heap.ArenaAllocator, paths: []const []const u8, pc: f64, ws: f64) Pair {
     const earliest = @min(pc, ws);
     var trailing: f64 = 0.0;
     var window: f64 = 0.0;
@@ -952,8 +987,8 @@ fn walkGroup(alloc: Allocator, paths: []const []const u8, pc: f64, ws: f64) Pair
     }
 
     for (paths) |path| {
-        const data = readEntireFile(alloc, path) catch continue;
-        defer alloc.free(data);
+        defer releaseFileBuffer(file_arena);
+        const data = readEntireFile(file_arena.allocator(), path) catch continue;
 
         var iter = std.mem.splitScalar(u8, data, '\n');
         while (iter.next()) |line| {
@@ -1478,20 +1513,21 @@ fn discoverWindows(alloc: Allocator, root_path: []const u8, earliest: f64, skipp
         const slug = try std.unicode.utf16LeToUtf8Alloc(alloc, slug_w);
         const slug_dir = try std.fmt.allocPrint(alloc, "{s}\\{s}", .{ root_path, slug });
 
+        // One listing of the slug directory serves both passes below (files,
+        // then session directories), and the mtime prune reads the listing's
+        // own last-write time instead of a second attribute query per file,
+        // as Rust's DirEntry::metadata and search.zig's Windows walk do.
+        const slug_dir_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{slug_dir});
+        const slug_dir_entries = try findFilesWin(alloc, slug_dir_pattern);
         {
-            const pat = try std.fmt.allocPrint(alloc, "{s}\\*", .{slug_dir});
-            const entries = try findFilesWin(alloc, pat);
-            for (entries.items) |e| {
+            for (slug_dir_entries.items) |e| {
                 if (e.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY != 0) continue;
                 const name_w = std.mem.span(@as([*:0]const u16, @ptrCast(&e.cFileName)));
                 const name = try std.unicode.utf16LeToUtf8Alloc(alloc, name_w);
                 defer alloc.free(name);
                 if (archive.parentSessionId(name)) |sid| {
+                    if (!findDataMtimeOk(e, earliest)) continue;
                     const path = try std.fmt.allocPrint(alloc, "{s}\\{s}", .{ slug_dir, name });
-                    if (!mtimeOk(alloc, path, earliest)) {
-                        alloc.free(path);
-                        continue;
-                    }
                     try addFile(alloc, &map, slug, sid, path);
                 } else {
                     skipped_suffixes.* += 1;
@@ -1499,9 +1535,7 @@ fn discoverWindows(alloc: Allocator, root_path: []const u8, earliest: f64, skipp
             }
         }
         {
-            const sess_pat = try std.fmt.allocPrint(alloc, "{s}\\*", .{slug_dir});
-            const sess_entries = try findFilesWin(alloc, sess_pat);
-            for (sess_entries.items) |se2| {
+            for (slug_dir_entries.items) |se2| {
                 if (se2.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY == 0) continue;
                 const sid_w = std.mem.span(@as([*:0]const u16, @ptrCast(&se2.cFileName)));
                 if (sid_w.len == 0) continue;
@@ -1520,17 +1554,20 @@ fn discoverWindows(alloc: Allocator, root_path: []const u8, earliest: f64, skipp
                         continue;
                     };
                     _ = agent_id;
+                    if (!findDataMtimeOk(ae, earliest)) continue;
                     const path = try std.fmt.allocPrint(alloc, "{s}\\{s}\\subagents\\{s}", .{ slug_dir, sid, aname });
-                    if (!mtimeOk(alloc, path, earliest)) {
-                        alloc.free(path);
-                        continue;
-                    }
                     try addFile(alloc, &map, slug, sid, path);
                 }
             }
         }
     }
     return map;
+}
+
+/// The mtime prune for a file found by a directory listing: the listing
+/// already carries the last-write time, so no per-file query is needed.
+fn findDataMtimeOk(entry: platform.WIN32_FIND_DATAW, earliest: f64) bool {
+    return entry.ftLastWriteTime.toUnix() >= earliest;
 }
 
 fn findFilesWin(alloc: Allocator, pat: []const u8) !std.ArrayList(platform.WIN32_FIND_DATAW) {
@@ -1592,9 +1629,11 @@ const Wctx = struct { q: *Queue, acc: *Accum, pc: f64, ws: f64 };
 fn doWork(ctx: Wctx) void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
+    var file_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer file_arena.deinit();
     while (ctx.q.pop()) |paths| {
         _ = arena.reset(.retain_capacity);
-        ctx.acc.add(walkGroup(arena.allocator(), paths, ctx.pc, ctx.ws));
+        ctx.acc.add(walkGroup(arena.allocator(), &file_arena, paths, ctx.pc, ctx.ws));
     }
 }
 

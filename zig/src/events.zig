@@ -107,6 +107,7 @@ fn recordLessThan(_: void, a: EventRecord, b: EventRecord) bool {
 /// exactly matching cost-mode's walk_group contract in main.zig.
 fn walkGroupEvents(
     alloc: Allocator,
+    file_arena: *std.heap.ArenaAllocator,
     paths: []const []const u8,
     slug: []const u8,
     session_id: []const u8,
@@ -121,8 +122,10 @@ fn walkGroupEvents(
     }
 
     for (paths) |path| {
-        const data = main.readEntireFile(alloc, path) catch continue;
-        defer alloc.free(data);
+        // The worker arena lives for the whole run, so a buffer read there
+        // would stay until exit; the file arena drops it after this file.
+        defer main.releaseFileBuffer(file_arena);
+        const data = main.readEntireFile(file_arena.allocator(), path) catch continue;
 
         var iter = std.mem.splitScalar(u8, data, '\n');
         while (iter.next()) |line| {
@@ -235,13 +238,14 @@ const EventsQueue = struct {
 // here — stay valid; session_id/slug are borrowed from the run-level discover keys.
 const WorkerSlot = struct {
     arena: std.heap.ArenaAllocator,
+    files: std.heap.ArenaAllocator,
     records: std.ArrayList(EventRecord) = .empty,
 };
 
 fn worker(queue: *EventsQueue, slot: *WorkerSlot, cutoff: f64) void {
     const alloc = slot.arena.allocator();
     while (queue.pop()) |gw| {
-        walkGroupEvents(alloc, gw.paths, gw.slug, gw.session_id, cutoff, &slot.records);
+        walkGroupEvents(alloc, &slot.files, gw.paths, gw.slug, gw.session_id, cutoff, &slot.records);
     }
 }
 
@@ -300,8 +304,14 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
     // defer would free them before emit reads rec.model, a use-after-free.
     var queue = EventsQueue.init(work.items);
     const slots = try alloc.alloc(WorkerSlot, nw);
-    for (slots) |*s| s.* = .{ .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator) };
-    defer for (slots) |*s| s.arena.deinit();
+    for (slots) |*s| s.* = .{
+        .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator),
+        .files = std.heap.ArenaAllocator.init(std.heap.page_allocator),
+    };
+    defer for (slots) |*s| {
+        s.arena.deinit();
+        s.files.deinit();
+    };
 
     {
         // The deferred join also runs when a later spawn fails, so no started

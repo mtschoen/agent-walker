@@ -160,13 +160,14 @@ fn acceptLine(
 }
 
 /// Walks one group. Per-line scratch lives in `scratch` (reset by the caller
-/// between groups); the returned costs live in `result_alloc`.
-fn walkGroup(scratch: Allocator, result_alloc: Allocator, paths: []const []const u8, settings: WalkSettings) []const BucketCost {
+/// between groups); each file's buffer lives in `file_arena` only until its
+/// lines are consumed; the returned costs live in `result_alloc`.
+fn walkGroup(scratch: Allocator, file_arena: *std.heap.ArenaAllocator, result_alloc: Allocator, paths: []const []const u8, settings: WalkSettings) []const BucketCost {
     var found: std.ArrayList(BucketCost) = .empty;
     var seen = std.StringHashMap(void).init(scratch);
     for (paths) |path| {
-        const data = main.readEntireFile(scratch, path) catch continue;
-        defer scratch.free(data);
+        defer main.releaseFileBuffer(file_arena);
+        const data = main.readEntireFile(file_arena.allocator(), path) catch continue;
         // A model never carries across files, and the slice points into data.
         var carried_model: []const u8 = "";
         var lines = std.mem.splitScalar(u8, data, '\n');
@@ -187,10 +188,12 @@ const WalkContext = struct {
     next_group: std.atomic.Value(usize) = .init(0),
 };
 
-// Per-worker state: a scratch arena reset between groups and a result arena
-// that keeps every group's costs until the merge.
+// Per-worker state: a scratch arena reset between groups, a file arena reset
+// after every file, and a result arena that keeps every group's costs until
+// the merge.
 const WorkerSlot = struct {
     scratch: std.heap.ArenaAllocator,
+    files: std.heap.ArenaAllocator,
     results: std.heap.ArenaAllocator,
 };
 
@@ -199,7 +202,7 @@ fn worker(context: *WalkContext, slot: *WorkerSlot) void {
         const index = context.next_group.fetchAdd(1, .seq_cst);
         if (index >= context.groups.len) break;
         _ = slot.scratch.reset(.retain_capacity);
-        context.results[index] = walkGroup(slot.scratch.allocator(), slot.results.allocator(), context.groups[index], context.settings);
+        context.results[index] = walkGroup(slot.scratch.allocator(), &slot.files, slot.results.allocator(), context.groups[index], context.settings);
     }
 }
 
@@ -268,10 +271,12 @@ pub fn run(gpa: Allocator, argv: []const []const u8) !void {
     const slots = try alloc.alloc(WorkerSlot, worker_count);
     for (slots) |*slot| slot.* = .{
         .scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator),
+        .files = std.heap.ArenaAllocator.init(std.heap.page_allocator),
         .results = std.heap.ArenaAllocator.init(std.heap.page_allocator),
     };
     defer for (slots) |*slot| {
         slot.scratch.deinit();
+        slot.files.deinit();
         slot.results.deinit();
     };
     {
