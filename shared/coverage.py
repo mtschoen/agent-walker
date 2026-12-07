@@ -25,7 +25,11 @@ Per-language mechanism:
             kcov (see find_kcov). Each invocation accumulates into one outdir.
 
 Usage:
-    python shared/coverage.py [rust cpp go zig]   # default: all available
+    python shared/coverage.py [rust cpp go zig] [--baseline rust=99.6,...]
+                              [--sequential | --jobs N]
+
+Languages run concurrently by default (one worker each); each language's
+output is printed as one block, in request order, with per-phase timings.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from process_safe import ProcessResult, run_captured
+
+from coverage_schedule import phase, run_collectors, say, warn
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST_DIR = ROOT / "rust"
@@ -110,21 +116,20 @@ def run(
 
 def run_conformance(lang: str, env: dict) -> tuple[bool, int, int]:
     """Run conformance.py for one language with `env`; return (ok, passed, failed)."""
-    proc = run(
-        [sys.executable, str(CONFORMANCE), lang],
-        cwd=ROOT,
-        env=env,
-        check=False,
-    )
+    with phase("run conformance"):
+        proc = run(
+            [sys.executable, str(CONFORMANCE), lang],
+            cwd=ROOT,
+            env=env,
+            check=False,
+        )
     out = proc.stdout + proc.stderr
     passed = out.count(" OK ") + out.count(" OK\n")
     failed = sum(out.count(tok) for tok in ("FAIL", "MISMATCH"))
     ok = proc.returncode == 0
     if not ok:
-        sys.stderr.write(
-            f"\n[coverage] conformance({lang}) FAILED (exit {proc.returncode}):\n"
-        )
-        sys.stderr.write("\n".join(out.splitlines()[-25:]) + "\n")
+        warn(f"\n[coverage] conformance({lang}) FAILED (exit {proc.returncode}):")
+        warn("\n".join(out.splitlines()[-25:]))
     return ok, passed, failed
 
 
@@ -289,38 +294,43 @@ def cov_rust() -> Result | None:
             0,
             note="cargo-llvm-cov not installed (cargo install cargo-llvm-cov)",
         )
-    print("[coverage] rust: build instrumented + run conformance + cargo test …")
-    env = _rust_env()
-    run([_CARGO, "llvm-cov", "clean", "--workspace"], cwd=RUST_DIR, env=env)
-    run([_CARGO, "build", "--release", "--locked"], cwd=RUST_DIR, env=env)
+    say("[coverage] rust: build instrumented + run conformance + cargo test …")
+    with phase("show-env"):
+        env = _rust_env()
+    with phase("clean"):
+        run([_CARGO, "llvm-cov", "clean", "--workspace"], cwd=RUST_DIR, env=env)
+    with phase("build instrumented"):
+        run([_CARGO, "build", "--release", "--locked"], cwd=RUST_DIR, env=env)
     ok, passed, failed = run_conformance("rust", env)
     # Also exercise #[cfg(test)] modules. `cargo test --release` produces
     # profraw files under the same LLVM_PROFILE_FILE pattern as the build,
     # so the unit-test runs merge into the same coverage report. A failing
     # unit test MUST fail the gate (a silent check=False here once masked
     # two broken tests).
-    test_proc = run(
-        [_CARGO, "test", "--release", "--locked", "--no-fail-fast"],
-        cwd=RUST_DIR,
-        env=env,
-        check=False,
-    )
+    with phase("cargo test"):
+        test_proc = run(
+            [_CARGO, "test", "--release", "--locked", "--no-fail-fast"],
+            cwd=RUST_DIR,
+            env=env,
+            check=False,
+        )
     if test_proc.returncode != 0:
         ok = False
         failed += 1
-        sys.stderr.write("[coverage] rust: cargo test FAILED:\n")
-        sys.stderr.write((test_proc.stdout or "")[-2000:] + "\n")
+        warn("[coverage] rust: cargo test FAILED:")
+        warn((test_proc.stdout or "")[-2000:])
     else:
         passed += 1
     # Use the full export (with function/region detail) so we can filter out
     # inline #[cfg(test)] mod tests blocks from the denominator. Otherwise the
     # cargo-test binary's instrumentation inflates both covered and total with
     # test-only code, distorting the metric.
-    export_json = run(
-        [_CARGO, "llvm-cov", "report", "--release", "--json"],
-        cwd=RUST_DIR,
-        env=env,
-    ).stdout
+    with phase("llvm-cov report"):
+        export_json = run(
+            [_CARGO, "llvm-cov", "report", "--release", "--json"],
+            cwd=RUST_DIR,
+            env=env,
+        ).stdout
     test_starts = _rust_test_module_starts()
     covered, total, files = _llvm_lines_excluding_tests(export_json, test_starts)
     return Result("rust", "lines", covered, total, files, ok, passed, failed)
@@ -339,7 +349,7 @@ def cov_cpp() -> Result | None:
         return Result(
             "cpp", "lines", 0, 0, note="need clang++, cmake, llvm-profdata, llvm-cov"
         )
-    print("[coverage] cpp: configure WALKER_COVERAGE build + run conformance …")
+    say("[coverage] cpp: configure WALKER_COVERAGE build + run conformance …")
     build = CPP_DIR / "build-cov"
     profraw_dir = build / "profraw"
     profraw_dir.mkdir(parents=True, exist_ok=True)
@@ -360,8 +370,10 @@ def cov_cpp() -> Result | None:
     fetched = CPP_DIR / "build" / "_deps"
     if fetched.is_dir():
         cmake_args.append(f"-DFETCHCONTENT_BASE_DIR={fetched}")
-    run(cmake_args, env=cfg_env)
-    run(["cmake", "--build", str(build), "-j"], env=cfg_env)
+    with phase("cmake configure"):
+        run(cmake_args, env=cfg_env)
+    with phase("cmake build"):
+        run(["cmake", "--build", str(build), "-j"], env=cfg_env)
     binary = build / "walker"
     test_binary = build / "walker_unit_tests"
     env = dict(os.environ)
@@ -372,17 +384,19 @@ def cov_cpp() -> Result | None:
     # seam, lenient_count bounds) the harness cannot reach portably. The test
     # TU #includes the production sources, so its profile merges into the
     # same per-line counts via the extra -object below.
-    test_proc = run([str(test_binary)], env=env, check=False)
+    with phase("unit tests"):
+        test_proc = run([str(test_binary)], env=env, check=False)
     if test_proc.returncode != 0:
         ok = False
         failed += 1
-        sys.stderr.write("[coverage] cpp: walker_unit_tests FAILED:\n")
-        sys.stderr.write((test_proc.stderr or "")[-2000:] + "\n")
+        warn("[coverage] cpp: walker_unit_tests FAILED:")
+        warn((test_proc.stderr or "")[-2000:])
     else:
         passed += 1
     profdata = build / "cpp.profdata"
     raws = [str(p) for p in profraw_dir.glob("*.profraw")]
-    run(["llvm-profdata", "merge", "-sparse", *raws, "-o", str(profdata)])
+    with phase("llvm-profdata merge"):
+        run(["llvm-profdata", "merge", "-sparse", *raws, "-o", str(profdata)])
     # Export each binary separately and union per line. The two binaries
     # compile the same production sources (the test TU #includes them), and
     # llvm-cov's multi-object report counts each binary's copy of a function
@@ -390,16 +404,19 @@ def cov_cpp() -> Result | None:
     # missed even when the other copy ran it.
     per_file_lines: dict[str, dict[int, bool]] = {}
     for obj in (binary, test_binary):
-        export_json = run(
-            [
-                "llvm-cov",
-                "export",
-                str(obj),
-                f"-instr-profile={profdata}",
-                "-ignore-filename-regex=_deps/|tests/",
-            ]
-        ).stdout
-        _accumulate_region_lines(export_json, per_file_lines, exclude=r"_deps/|/tests/")
+        with phase(f"llvm-cov export {obj.name}"):
+            export_json = run(
+                [
+                    "llvm-cov",
+                    "export",
+                    str(obj),
+                    f"-instr-profile={profdata}",
+                    "-ignore-filename-regex=_deps/|tests/",
+                ]
+            ).stdout
+            _accumulate_region_lines(
+                export_json, per_file_lines, exclude=r"_deps/|/tests/"
+            )
     covered, total, files = _summarize_lines(per_file_lines)
     return Result("cpp", "lines", covered, total, files, ok, passed, failed)
 
@@ -410,9 +427,10 @@ def cov_cpp() -> Result | None:
 def cov_go() -> Result | None:
     if not _have("go") or not (GO_DIR / "go.mod").exists():
         return None
-    print("[coverage] go: build -cover + run conformance + go test -cover …")
+    say("[coverage] go: build -cover + run conformance + go test -cover …")
     binary = GO_DIR / "walker-cov"
-    run(["go", "build", "-cover", "-o", str(binary), "."], cwd=GO_DIR)
+    with phase("go build -cover"):
+        run(["go", "build", "-cover", "-o", str(binary), "."], cwd=GO_DIR)
     covdir = GO_DIR / "covdata"
     if covdir.exists():
         shutil.rmtree(covdir)
@@ -425,34 +443,36 @@ def cov_go() -> Result | None:
     if unitdir.exists():
         shutil.rmtree(unitdir)
     unitdir.mkdir()
-    test_proc = run(
-        [
-            "go",
-            "test",
-            "-count=1",
-            "-cover",
-            "./...",
-            "-args",
-            f"-test.gocoverdir={unitdir}",
-        ],
-        cwd=GO_DIR,
-        env=env,
-        check=False,
-    )
+    with phase("go test -cover"):
+        test_proc = run(
+            [
+                "go",
+                "test",
+                "-count=1",
+                "-cover",
+                "./...",
+                "-args",
+                f"-test.gocoverdir={unitdir}",
+            ],
+            cwd=GO_DIR,
+            env=env,
+            check=False,
+        )
     if test_proc.returncode != 0:
         ok = False
         failed += 1
-        sys.stderr.write("[coverage] go: go test FAILED:\n")
-        sys.stderr.write((test_proc.stdout or "")[-2000:] + "\n")
+        warn("[coverage] go: go test FAILED:")
+        warn((test_proc.stdout or "")[-2000:])
     else:
         passed += 1
     # Merge integration + unit coverage by passing both dirs to textfmt.
     txt = GO_DIR / "go-cov.txt"
     merged_input = f"{covdir},{unitdir}" if any(unitdir.iterdir()) else str(covdir)
-    run(
-        ["go", "tool", "covdata", "textfmt", f"-i={merged_input}", f"-o={txt}"],
-        cwd=GO_DIR,
-    )
+    with phase("covdata textfmt"):
+        run(
+            ["go", "tool", "covdata", "textfmt", f"-i={merged_input}", f"-o={txt}"],
+            cwd=GO_DIR,
+        )
     covered, total, per_file = _go_counts(txt)
     files = sorted((Path(f).name, c, t) for f, (c, t) in per_file.items())
     return Result("go", "statements", covered, total, files, ok, passed, failed)
@@ -493,11 +513,12 @@ def cov_zig() -> Result | None:
             0,
             note="no DWARF5-capable kcov found (build SimonKagstrom/kcov master; set $KCOV)",
         )
-    print("[coverage] zig: LLVM-backend build + run conformance under kcov …")
+    say("[coverage] zig: LLVM-backend build + run conformance under kcov …")
     for stale in (ZIG_DIR / ".zig-cache", ZIG_DIR / "zig-out"):
         if stale.exists():
             shutil.rmtree(stale)
-    run(["zig", "build", "-Dcoverage=true", "-Doptimize=Debug"], cwd=ZIG_DIR)
+    with phase("zig build"):
+        run(["zig", "build", "-Dcoverage=true", "-Doptimize=Debug"], cwd=ZIG_DIR)
     real_bin = ZIG_DIR / "zig-out" / "bin" / "walker"
     kcov_out = COVERAGE_DIR / "zig"
     runs_dir = COVERAGE_DIR / "zig-runs"
@@ -525,7 +546,8 @@ def cov_zig() -> Result | None:
     ok, passed, failed = run_conformance("zig", env)
     run_dirs = sorted(str(p) for p in runs_dir.iterdir() if p.is_dir())
     if run_dirs:
-        run([kcov, "--merge", str(kcov_out), *run_dirs])
+        with phase(f"kcov merge ({len(run_dirs)} runs)"):
+            run([kcov, "--merge", str(kcov_out), *run_dirs])
     cov_json = _find_kcov_json(kcov_out)
     if not cov_json:
         return Result(
@@ -691,6 +713,32 @@ def _parse_baseline(spec: str) -> dict[str, float]:
     return out
 
 
+# Upper bound on languages collected at once. The four collectors share no
+# mutable state (each owns its build tree and coverage directory; conformance.py
+# works in per-call temporary directories), so by default they all run together.
+# `--sequential` (or `--jobs 1`) restores one-at-a-time execution.
+DEFAULT_JOBS = len(ALL_LANGS)
+
+
+def collect_language(lang: str) -> Result | None:
+    """Run one language's collector, turning a failed command into a skipped
+    result whose captured output reaches the log."""
+    try:
+        return COLLECTORS[lang]()
+    except subprocess.CalledProcessError as exc:
+        # run() captures stdout/stderr by default - surface them so the
+        # CI log actually shows the underlying compile/link/test failure
+        # rather than just the bare exception message.
+        warn(f"[coverage] {lang}: command failed: {exc}")
+        stdout = (exc.stdout or "").strip() if isinstance(exc.stdout, str) else ""
+        stderr = (exc.stderr or "").strip() if isinstance(exc.stderr, str) else ""
+        if stdout:
+            warn(f"[coverage] {lang}: captured stdout:\n{stdout}")
+        if stderr:
+            warn(f"[coverage] {lang}: captured stderr:\n{stderr}")
+        return Result(lang, "lines", 0, 0, note=f"collection error: {exc}")
+
+
 def main() -> int:
     # Optional `--baseline rust=97.47,cpp=98.40,go=96.73,zig=93.63` flag.
     # When supplied, gate on per-impl regression instead of strict 100%;
@@ -706,30 +754,28 @@ def main() -> int:
         baseline = _parse_baseline(args[i + 1])
         args = args[:i] + args[i + 2 :]
 
-    langs = [a for a in args if a in ALL_LANGS] or ALL_LANGS
+    jobs = DEFAULT_JOBS
+    if "--sequential" in args:
+        args.remove("--sequential")
+        jobs = 1
+    if "--jobs" in args:
+        i = args.index("--jobs")
+        if i + 1 >= len(args) or not args[i + 1].isdigit() or int(args[i + 1]) < 1:
+            sys.stderr.write("--jobs needs a positive integer\n")
+            return 2
+        jobs = int(args[i + 1])
+        args = args[:i] + args[i + 2 :]
+
+    langs = list(dict.fromkeys(a for a in args if a in ALL_LANGS)) or ALL_LANGS
     COVERAGE_DIR.mkdir(exist_ok=True)
-    results: list[Result] = []
-    for lang in langs:
-        try:
-            r = COLLECTORS[lang]()
-        except subprocess.CalledProcessError as exc:
-            # run() captures stdout/stderr by default — surface them so the
-            # CI log actually shows the underlying compile/link/test failure
-            # rather than just the bare exception message.
-            sys.stderr.write(f"[coverage] {lang}: command failed: {exc}\n")
-            stdout = (exc.stdout or "").strip() if isinstance(exc.stdout, str) else ""
-            stderr = (exc.stderr or "").strip() if isinstance(exc.stderr, str) else ""
-            if stdout:
-                sys.stderr.write(f"[coverage] {lang}: captured stdout:\n{stdout}\n")
-            if stderr:
-                sys.stderr.write(f"[coverage] {lang}: captured stderr:\n{stderr}\n")
-            r = Result(lang, "lines", 0, 0, note=f"collection error: {exc}")
-        if r is not None:
-            results.append(r)
-            if r.total:
-                print(
-                    f"[coverage] {lang}: {r.percent:.2f}% ({r.covered}/{r.total} {r.metric})"
-                )
+    results = [
+        r for r in run_collectors(langs, collect_language, jobs=jobs) if r is not None
+    ]
+    for r in results:
+        if r.total:
+            print(
+                f"[coverage] {r.lang}: {r.percent:.2f}% ({r.covered}/{r.total} {r.metric})"
+            )
 
     print("\n" + "=" * 60)
     for r in results:
