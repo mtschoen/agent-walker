@@ -133,7 +133,9 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
       continue;
 
     if (key == "timestamp") {
-      field.value().get_string().get(claude_timestamp);
+      // Failure leaves the view unchanged; consumers filter the selected timestamp.
+      [[maybe_unused]] const auto timestamp_error =
+          field.value().get_string().get(claude_timestamp);
     } else if (key == "message") {
       simdjson::ondemand::object message;
       if (field.value().get_object().get(message) != simdjson::SUCCESS)
@@ -146,7 +148,8 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
       if (field.value().get_string().get(type) == simdjson::SUCCESS)
         planner = (type == "PLANNER_RESPONSE");
     } else if (key == "created_at") {
-      field.value().get_string().get(planner_timestamp);
+      [[maybe_unused]] const auto timestamp_error =
+          field.value().get_string().get(planner_timestamp);
     } else if (key == "step_index") {
       has_step_index = turn_detail::render_step_index(field.value(),
                                                       step_index_text);
