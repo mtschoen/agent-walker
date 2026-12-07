@@ -37,9 +37,12 @@ if ($env:RUN_RUST -eq 'true') {
         if ($removed.Count -gt 0) { Write-Host "Rust target cache: removed stale $($removed -join ', ')" }
     }
     $definitions += @{
-        Name = 'Rust'; File = (Resolve-Executable 'cargo'); Arguments = @('build', '--release')
+        Name = 'Rust'; File = (Resolve-Executable 'cargo'); Arguments = @('build', '--release', '-v')
         Directory = (Join-Path $repositoryRoot 'rust')
     }
+    # -v prints Fresh or Compiling/Dirty with the reason per crate; the work
+    # folder path is a suspect for per-job fingerprint changes (issue 160).
+    Write-Host "Rust work folder: $(Join-Path $repositoryRoot 'rust')"
 }
 if ($env:RUN_CPP -eq 'true') {
     # Configure then build, as one unit.

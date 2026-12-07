@@ -104,6 +104,7 @@ class BuildWindowsTests(unittest.TestCase):
             )
             (fixtures / "cargo.cmd").write_text(
                 "@echo off\r\necho target is %CARGO_TARGET_DIR%\r\n"
+                "echo cargo arguments: %*\r\n"
                 "mkdir \"%CARGO_TARGET_DIR%\\release\"\r\n"
                 "echo built> \"%CARGO_TARGET_DIR%\\release\\walker.exe\"\r\n",
                 encoding="utf-8",
@@ -135,6 +136,8 @@ class BuildWindowsTests(unittest.TestCase):
                 self.assertEqual(len(keys), 1, output)
                 self.assertIn(f"Rust target cache: using {keys[0]}", output)
                 self.assertIn(f"target is {keys[0]}", output)
+                self.assertIn("cargo arguments: build --release -v", output)
+                self.assertIn(f"Rust work folder: {ROOT / 'rust'}", output)
                 self.assertTrue((keys[0] / "release" / "walker.exe").exists())
                 self.assertIn("Rust: copied walker.exe to", output)
                 self.assertTrue(copied.exists(), output)
