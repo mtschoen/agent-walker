@@ -21,8 +21,8 @@ const (
 	haiku55TierTokens   = 100_000
 )
 
-// transcriptJSON is the one decoder configuration for transcript lines (cost,
-// events, pace-hourly and every custom UnmarshalJSON below). SPEC keys match
+// transcriptJSON is the one decoder configuration for transcript lines (the
+// line check in turn_scanner.go and the lenient field decoders below). SPEC keys match
 // exactly, so CaseSensitive stops "Message" or "INPUT_TOKENS" from filling the
 // real fields; sonic honours it only on its native path (sonic_native_test.go).
 var transcriptJSON = sonic.Config{CaseSensitive: true}.Froze()
@@ -71,63 +71,6 @@ func (target *lenientCount) UnmarshalJSON(raw []byte) error {
 	var numeric float64
 	if err := transcriptJSON.Unmarshal(raw, &numeric); err == nil && numeric >= 0 && numeric < 18446744073709551616.0 {
 		*target = lenientCount(uint64(numeric))
-	}
-	return nil
-}
-
-type cacheCreationJSON struct {
-	Ephemeral5mInputTokens lenientCount `json:"ephemeral_5m_input_tokens"`
-	Ephemeral1hInputTokens lenientCount `json:"ephemeral_1h_input_tokens"`
-}
-
-func (creation *cacheCreationJSON) UnmarshalJSON(raw []byte) error {
-	*creation = cacheCreationJSON{}
-	type alias cacheCreationJSON
-	var parsed alias
-	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
-		*creation = cacheCreationJSON(parsed)
-	}
-	return nil
-}
-
-type serverToolUseJSON struct {
-	WebSearchRequests lenientCount `json:"web_search_requests"`
-}
-
-func (toolUse *serverToolUseJSON) UnmarshalJSON(raw []byte) error {
-	*toolUse = serverToolUseJSON{}
-	type alias serverToolUseJSON
-	var parsed alias
-	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
-		*toolUse = serverToolUseJSON(parsed)
-	}
-	return nil
-}
-
-type usageJSON struct {
-	InputTokens              lenientCount      `json:"input_tokens"`
-	OutputTokens             lenientCount      `json:"output_tokens"`
-	CacheReadInputTokens     lenientCount      `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens lenientCount      `json:"cache_creation_input_tokens"`
-	CacheCreation            cacheCreationJSON `json:"cache_creation"`
-	ServerToolUse            serverToolUseJSON `json:"server_tool_use"`
-}
-
-// UnmarshalJSON decodes a message.usage object leniently per field; non-object
-// values reset Usage to all zeros without failing the enclosing line.
-func (usageValue *Usage) UnmarshalJSON(raw []byte) error {
-	*usageValue = Usage{}
-	var parsed usageJSON
-	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
-		*usageValue = Usage{
-			InputTokens:        uint64(parsed.InputTokens),
-			OutputTokens:       uint64(parsed.OutputTokens),
-			CacheReadTokens:    uint64(parsed.CacheReadInputTokens),
-			CacheWriteTokens:   uint64(parsed.CacheCreationInputTokens),
-			CacheWrite5mTokens: uint64(parsed.CacheCreation.Ephemeral5mInputTokens),
-			CacheWrite1hTokens: uint64(parsed.CacheCreation.Ephemeral1hInputTokens),
-			WebSearchRequests:  uint64(parsed.ServerToolUse.WebSearchRequests),
-		}
 	}
 	return nil
 }
@@ -293,36 +236,6 @@ func (field *stepIndexField) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-type claudeMessage struct {
-	Role  lenientString `json:"role"`
-	ID    lenientString `json:"id"`
-	Model lenientString `json:"model"`
-	Usage Usage         `json:"usage"`
-}
-
-func (messageValue *claudeMessage) UnmarshalJSON(raw []byte) error {
-	*messageValue = claudeMessage{}
-	type alias claudeMessage
-	var parsed alias
-	if err := transcriptJSON.Unmarshal(raw, &parsed); err == nil {
-		*messageValue = claudeMessage(parsed)
-	}
-	return nil
-}
-
-type rawTurnLine struct {
-	Timestamp           lenientString  `json:"timestamp"`
-	Message             claudeMessage  `json:"message"`
-	Type                lenientString  `json:"type"`
-	CreatedAt           lenientString  `json:"created_at"`
-	StepIndex           stepIndexField `json:"step_index"`
-	Model               lenientString  `json:"model"`
-	InputTokens         lenientCount   `json:"input_tokens"`
-	CacheReadTokens     lenientCount   `json:"cache_read_tokens"`
-	CacheCreationTokens lenientCount   `json:"cache_creation_tokens"`
-	OutputTokens        lenientCount   `json:"output_tokens"`
-}
-
 type turnFields struct {
 	messageID     string
 	timestamp     string
@@ -334,40 +247,19 @@ type turnFields struct {
 
 // readTurn parses one JSONL line into turnFields. Returns false when the line
 // is empty, malformed, or not a JSON object. A top-level type of
-// "PLANNER_RESPONSE" selects the Antigravity turn shape.
+// "PLANNER_RESPONSE" selects the Antigravity turn shape. A Claude line whose
+// message role is not "assistant" returns only isAssistant false.
 func readTurn(line []byte) (turnFields, bool) {
 	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 || trimmed[0] != '{' || !validTurnLine(trimmed) {
 		return turnFields{}, false
 	}
-	var raw rawTurnLine
-	if err := transcriptJSON.Unmarshal(trimmed, &raw); err != nil {
+	tokens, complete := collectTurnLineTokens(trimmed)
+	if !complete {
 		return turnFields{}, false
 	}
-	if raw.Type == "PLANNER_RESPONSE" {
-		messageID := ""
-		if raw.StepIndex.hasValue {
-			messageID = "agy-step:" + raw.StepIndex.text
-		}
-		return turnFields{
-			messageID: messageID,
-			timestamp: string(raw.CreatedAt),
-			model:     string(raw.Model),
-			usage: Usage{
-				InputTokens:      uint64(raw.InputTokens),
-				OutputTokens:     uint64(raw.OutputTokens),
-				CacheReadTokens:  uint64(raw.CacheReadTokens),
-				CacheWriteTokens: uint64(raw.CacheCreationTokens),
-			},
-			isAssistant:   true,
-			isAntigravity: true,
-		}, true
+	if jsonTextEquals(tokens.typeName, "PLANNER_RESPONSE") {
+		return plannerTurn(tokens), true
 	}
-	return turnFields{
-		messageID:   string(raw.Message.ID),
-		timestamp:   string(raw.Timestamp),
-		model:       string(raw.Message.Model),
-		usage:       raw.Message.Usage,
-		isAssistant: raw.Message.Role == "assistant",
-	}, true
+	return claudeTurn(tokens), true
 }

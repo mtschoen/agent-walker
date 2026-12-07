@@ -3,8 +3,6 @@ package main
 import (
 	"math"
 	"testing"
-
-	"github.com/bytedance/sonic"
 )
 
 func almostEqual(left, right float64) bool {
@@ -209,14 +207,11 @@ func TestUsagePromptTokensAndSaturation(t *testing.T) {
 }
 
 func TestParseUsageLenient(t *testing.T) {
-	var full Usage
 	fullJSON := `{"input_tokens":1,"output_tokens":2.9,"cache_read_input_tokens":3,` +
 		`"cache_creation_input_tokens":4,"extra":"x",` +
 		`"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":6,"other":7},` +
 		`"server_tool_use":{"web_search_requests":8,"other":9}}`
-	if err := sonic.Unmarshal([]byte(fullJSON), &full); err != nil {
-		t.Fatalf("unmarshal full usage: %v", err)
-	}
+	full := parseUsage([]byte(fullJSON))
 	wantFull := Usage{
 		InputTokens:        1,
 		OutputTokens:       2,
@@ -230,20 +225,14 @@ func TestParseUsageLenient(t *testing.T) {
 		t.Fatalf("full usage = %+v; want %+v", full, wantFull)
 	}
 
-	var lenient Usage
 	lenientJSON := `{"input_tokens":"5","output_tokens":true,"cache_read_input_tokens":-1,` +
 		`"cache_creation_input_tokens":1e300,"web":2e2}`
-	if err := sonic.Unmarshal([]byte(lenientJSON), &lenient); err != nil {
-		t.Fatalf("unmarshal lenient usage: %v", err)
-	}
+	lenient := parseUsage([]byte(lenientJSON))
 	if lenient != (Usage{}) {
 		t.Fatalf("lenient usage = %+v; want all zeros", lenient)
 	}
 
-	var scientific Usage
-	if err := sonic.Unmarshal([]byte(`{"input_tokens":1000000.9,"output_tokens":2e2}`), &scientific); err != nil {
-		t.Fatalf("unmarshal scientific usage: %v", err)
-	}
+	scientific := parseUsage([]byte(`{"input_tokens":1000000.9,"output_tokens":2e2}`))
 	if scientific.InputTokens != 1_000_000 || scientific.OutputTokens != 200 {
 		t.Fatalf("scientific usage = %+v; want Input=1000000 Output=200", scientific)
 	}
@@ -251,20 +240,14 @@ func TestParseUsageLenient(t *testing.T) {
 		t.Fatalf("truncated input cost mismatch")
 	}
 
-	var nonObjects Usage
 	nonObjectsJSON := `{"cache_creation":{"ephemeral_5m_input_tokens":5},"server_tool_use":{"web_search_requests":2},` +
 		`"cache_creation":3,"server_tool_use":"x"}`
-	if err := sonic.Unmarshal([]byte(nonObjectsJSON), &nonObjects); err != nil {
-		t.Fatalf("unmarshal nonObjects usage: %v", err)
-	}
+	nonObjects := parseUsage([]byte(nonObjectsJSON))
 	if nonObjects.CacheWrite5mTokens != 0 || nonObjects.WebSearchRequests != 0 {
 		t.Fatalf("later non-object nested fields should reset to zero: %+v", nonObjects)
 	}
 
-	nonObjectUsage := Usage{InputTokens: 99}
-	if err := sonic.Unmarshal([]byte(`"not-an-object"`), &nonObjectUsage); err != nil {
-		t.Fatalf("unmarshal scalar into Usage should absorb mismatch: %v", err)
-	}
+	nonObjectUsage := parseUsage([]byte(`"not-an-object"`))
 	if nonObjectUsage != (Usage{}) {
 		t.Fatalf("scalar Usage should reset to zero: %+v", nonObjectUsage)
 	}
