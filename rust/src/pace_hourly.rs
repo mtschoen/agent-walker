@@ -197,12 +197,15 @@ fn calculate(args: Args, started: Instant) -> Result<Output, String> {
         &args.archive_roots,
         args.read_config,
     );
-    let groups = discover_groups(&roots, args.win_start, true);
+    let pool = crate::walk_pool();
+    // Discovery runs inside the walk pool so its parallel slug scan does not
+    // start rayon's global pool as a second pool on every spawn.
+    let groups = pool.install(|| discover_groups(&roots, args.win_start, true));
     let files_walked = groups.values().map(Vec::len).sum();
     let mut group_paths: Vec<_> = groups.into_iter().collect();
     group_paths.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
 
-    let results: Vec<_> = crate::walk_pool().install(|| {
+    let results: Vec<_> = pool.install(|| {
         group_paths
             .par_iter()
             .map(|(_, paths)| walk_group(paths, &settings))

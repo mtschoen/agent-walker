@@ -312,55 +312,107 @@ fn parse_latest_args(args: &[String]) -> Result<LatestArgs, String> {
 ///   subagent: <root>/*/*/subagents/agent-<session_id>.jsonl
 /// For the parent form this probes one file per slug dir (a single stat)
 /// instead of listing every slug dir's contents the way `glob` does, which is
-/// the bulk of the win on a large fleet. Result order is irrelevant: the
-/// caller reduces over the matches with `max_by` on timestamp.
+/// the bulk of the win on a large fleet.
+///
+/// Every probe is a filesystem round trip, which dominates on a network
+/// share, so roots, slug dirs and session dirs are probed in parallel.
+/// rayon's indexed `collect` keeps the result in the sequential walk order
+/// (root, then slug, parents before that slug's subagents), so the caller's
+/// tie-breaking reduction sees exactly the order a serial walk produces.
 fn discover_latest_paths(
     roots: &[crate::walker_roots::ResolvedRoot],
     session_id: &str,
 ) -> Vec<PathBuf> {
-    let parent_names = [
-        format!("{session_id}.jsonl"),
-        format!("{session_id}.jsonl.zst"),
-    ];
-    let subagent_names = [
-        format!("agent-{session_id}.jsonl"),
-        format!("agent-{session_id}.jsonl.zst"),
-    ];
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for root in roots {
-        let slug_entries = match std::fs::read_dir(&root.path) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for slug in slug_entries.flatten() {
-            if !slug.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let slug_path = slug.path();
-            for name in &parent_names {
-                let parent = slug_path.join(name);
-                if parent.is_file() {
-                    paths.push(parent);
-                }
-            }
-            let session_entries = match std::fs::read_dir(&slug_path) {
-                Ok(entries) => entries,
-                Err(_) => continue,
-            };
-            for session in session_entries.flatten() {
-                if !session.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-                    continue;
-                }
-                for name in &subagent_names {
-                    let subagent = session.path().join("subagents").join(name);
-                    if subagent.is_file() {
-                        paths.push(subagent);
-                    }
-                }
-            }
-        }
-    }
+    let names = LatestNames {
+        parents: [
+            format!("{session_id}.jsonl"),
+            format!("{session_id}.jsonl.zst"),
+        ],
+        subagents: [
+            format!("agent-{session_id}.jsonl"),
+            format!("agent-{session_id}.jsonl.zst"),
+        ],
+    };
+    let per_root: Vec<Vec<PathBuf>> = roots
+        .par_iter()
+        .map(|root| latest_paths_in_root(&root.path, &names))
+        .collect();
+    per_root.into_iter().flatten().collect()
+}
+
+/// File names that can hold one session id's transcript.
+struct LatestNames {
+    parents: [String; 2],
+    subagents: [String; 2],
+}
+
+/// Subdirectories of `dir`, in listing order; `None` when `dir` is unreadable.
+fn child_dirs(dir: &Path) -> Option<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+            .map(|entry| entry.path())
+            .collect(),
+    )
+}
+
+fn latest_paths_in_root(root: &Path, names: &LatestNames) -> Vec<PathBuf> {
+    let slugs = child_dirs(root).unwrap_or_default();
+    let per_slug: Vec<Vec<PathBuf>> = slugs
+        .par_iter()
+        .map(|slug| latest_paths_in_slug(slug, names))
+        .collect();
+    per_slug.into_iter().flatten().collect()
+}
+
+fn latest_paths_in_slug(slug: &Path, names: &LatestNames) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = names
+        .parents
+        .iter()
+        .map(|name| slug.join(name))
+        .filter(|parent| parent.is_file())
+        .collect();
+    let sessions = match child_dirs(slug) {
+        Some(sessions) => sessions,
+        None => return paths,
+    };
+    let per_session: Vec<Vec<PathBuf>> = sessions
+        .par_iter()
+        .map(|session| {
+            let subagents = session.join("subagents");
+            names
+                .subagents
+                .iter()
+                .map(|name| subagents.join(name))
+                .filter(|subagent| subagent.is_file())
+                .collect()
+        })
+        .collect();
+    paths.extend(per_session.into_iter().flatten());
     paths
+}
+
+fn find_latest_in_roots(
+    roots: &[walker_roots::ResolvedRoot],
+    session_id: &str,
+) -> Option<(Beacon, f64)> {
+    // Try parent transcript first, then any subagent transcript, across
+    // every resolved root.
+    let paths = discover_latest_paths(roots, session_id);
+
+    // Scan the matches in parallel, then reduce serially in discovery order
+    // so `max_by` keeps its last-of-equals tie-break.
+    let re = beacon_re();
+    let per_path: Vec<Option<(Beacon, f64)>> = paths
+        .par_iter()
+        .map(|p| find_latest_in_path(p, &re))
+        .collect();
+    per_path
+        .into_iter()
+        .flatten()
+        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
 }
 
 pub fn run_latest(args: &[String]) {
@@ -380,16 +432,7 @@ pub fn run_latest(args: &[String]) {
         parsed.read_config,
     );
     let now_unix = parsed.now_unix.unwrap_or_else(current_unix);
-
-    // Try parent transcript first, then any subagent transcript, across
-    // every resolved root.
-    let paths = discover_latest_paths(&roots, &parsed.session_id);
-
-    let re = beacon_re();
-    let result = paths
-        .iter()
-        .filter_map(|p| find_latest_in_path(p, &re))
-        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap());
+    let result = find_latest_in_roots(&roots, &parsed.session_id);
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let (beacon_v, emitted_at, age_seconds) = match result {
@@ -530,7 +573,11 @@ pub fn run_history(args: &[String]) {
 
     // Same discovery as cost/events, with the mtime prune disabled: history
     // pairing must see every transcript regardless of age.
-    let groups = crate::transcript::discover_groups(&roots, f64::NEG_INFINITY, false);
+    let pool = crate::walk_pool();
+    // Discovery runs inside the walk pool so its parallel slug scan does not
+    // start rayon's global pool as a second pool on every spawn.
+    let groups =
+        pool.install(|| crate::transcript::discover_groups(&roots, f64::NEG_INFINITY, false));
     let session_count = groups.len();
     let re = beacon_re();
 
@@ -539,17 +586,6 @@ pub fn run_history(args: &[String]) {
     // pair output is keyed by (eta, active) and conformance sorts pairs before
     // comparing. Mirrors the cost-mode and cpp parallel patterns.
     let group_paths: Vec<Vec<PathBuf>> = groups.into_values().collect();
-
-    let workers = std::cmp::min(
-        8,
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4),
-    );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .expect("rayon pool");
 
     // Pairs feed bias_factor as (begin_eta, active_elapsed). pair_meta carries
     // the (wall, idle, active) breakdown for the JSON output, parallel-indexed.
@@ -895,6 +931,89 @@ mod tests {
         assert!(groups.contains_key(&k1));
         assert!(groups.contains_key(&k2));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The parallel walk keeps serial order: roots in argument order, and in
+    /// each slug the parent names (.jsonl before .jsonl.zst) ahead of that
+    /// slug's subagent transcripts. Non-matching files and dirs are ignored.
+    #[test]
+    fn discover_latest_paths_keeps_serial_order_across_roots() {
+        let first = tempdir_path("latest-order-first");
+        let second = tempdir_path("latest-order-second");
+        let first_slug = first.join("slug");
+        let first_subagents = first_slug.join("other-session").join("subagents");
+        fs::create_dir_all(&first_subagents).unwrap();
+        fs::write(first_slug.join("sid.jsonl"), b"").unwrap();
+        fs::write(first_slug.join("sid.jsonl.zst"), b"").unwrap();
+        fs::write(first_slug.join("unrelated.jsonl"), b"").unwrap();
+        fs::write(first_subagents.join("agent-sid.jsonl"), b"").unwrap();
+        fs::write(first_subagents.join("agent-sid.jsonl.zst"), b"").unwrap();
+        fs::write(first.join("stray-file"), b"").unwrap();
+        let second_subagents = second.join("slug").join("session").join("subagents");
+        fs::create_dir_all(&second_subagents).unwrap();
+        fs::write(second_subagents.join("agent-sid.jsonl"), b"").unwrap();
+        let resolved = [
+            crate::walker_roots::ResolvedRoot {
+                path: first.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: second.clone(),
+                from_archive: false,
+            },
+        ];
+        let paths = discover_latest_paths(&resolved, "sid");
+        let expected = vec![
+            first_slug.join("sid.jsonl"),
+            first_slug.join("sid.jsonl.zst"),
+            first_subagents.join("agent-sid.jsonl"),
+            first_subagents.join("agent-sid.jsonl.zst"),
+            second_subagents.join("agent-sid.jsonl"),
+        ];
+        let _ = fs::remove_dir_all(&first);
+        let _ = fs::remove_dir_all(&second);
+        assert_eq!(paths, expected);
+    }
+
+    /// When two matching transcripts emit beacons at the exact same timestamp,
+    /// the parallel scan still reduces in discovery order so the later-listed
+    /// candidate wins.
+    #[test]
+    fn find_latest_in_roots_breaks_timestamp_tie_in_discovery_order() {
+        let first = tempdir_path("latest-tie-first");
+        let second = tempdir_path("latest-tie-second");
+        let first_slug = first.join("slug");
+        let second_subagents = second.join("slug").join("parent").join("subagents");
+        fs::create_dir_all(&first_slug).unwrap();
+        fs::create_dir_all(&second_subagents).unwrap();
+
+        let line = |summary: &str| {
+            format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2026-04-12T10:00:00Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"<progress-beacon>{{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":30,\\\"summary\\\":\\\"{summary}\\\"}}</progress-beacon>\"}}]}}}}\n"
+            )
+        };
+        fs::write(first_slug.join("sid.jsonl"), line("first-parent")).unwrap();
+        fs::write(
+            second_subagents.join("agent-sid.jsonl"),
+            line("second-subagent"),
+        )
+        .unwrap();
+
+        let resolved = [
+            crate::walker_roots::ResolvedRoot {
+                path: first.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: second.clone(),
+                from_archive: false,
+            },
+        ];
+        let winner = find_latest_in_roots(&resolved, "sid");
+        let _ = fs::remove_dir_all(&first);
+        let _ = fs::remove_dir_all(&second);
+        let (beacon, _) = winner.expect("expected a winning beacon");
+        assert_eq!(beacon.summary, "second-subagent");
     }
 
     /// discover_latest_paths returns empty when the root directory is unreadable.

@@ -224,23 +224,15 @@ pub(crate) fn run(raw: &[String]) -> i32 {
         return 0;
     }
 
+    // Cap pool matching cost-mode concurrency policy.
+    let pool = crate::walk_pool();
+    // Discovery runs inside the walk pool so its parallel slug scan does not
+    // start rayon's global pool as a second pool on every spawn.
     // discover_groups applies the mtime prune using the same cutoff.
-    let groups = discover_groups(&roots, cutoff, true);
+    let groups = pool.install(|| discover_groups(&roots, cutoff, true));
 
     // Convert to an owned vec of (key, paths) so rayon can par_iter over it.
     let group_list: Vec<((String, String), Vec<PathBuf>)> = groups.into_iter().collect();
-
-    // Cap pool matching cost-mode concurrency policy.
-    let workers = std::cmp::min(
-        8,
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4),
-    );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .expect("rayon pool");
 
     // Parallel walk: collect all records from all groups, then serialize
     // serially. This matches search.rs's collect-then-emit pattern and avoids

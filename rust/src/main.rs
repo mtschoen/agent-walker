@@ -341,13 +341,16 @@ fn run_cost(args: &[String]) {
         parsed.read_config,
     );
 
-    let groups = discover_groups(&roots, earliest, true);
+    let pool = walk_pool();
+    // Discovery runs inside the walk pool so its parallel slug scan does not
+    // start rayon's global pool as a second pool on every spawn.
+    let groups = pool.install(|| discover_groups(&roots, earliest, true));
     let total_files: usize = groups.values().map(|v| v.len()).sum();
     let total_groups = groups.len();
 
     let group_paths: Vec<Vec<PathBuf>> = groups.into_values().collect();
 
-    let (trailing, window) = walk_pool()
+    let (trailing, window) = pool
         .install(|| {
             group_paths
                 .par_iter()

@@ -1,6 +1,7 @@
 // Session-group discovery shared by cost, events, pace-hourly and beacons-history.
-// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 220 lines.
+// Over 500 lines only because its unit tests are inline; the code above `mod tests` is about 290 lines.
 
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{read_dir, DirEntry};
 use std::io::Write;
@@ -94,73 +95,46 @@ pub(crate) fn discover_groups(
         // line tick and must not gain stderr from a stray file in the live
         // tree. See SPEC "Discovery".
         let mut skipped_suffixes: u64 = 0;
-        let slug_entries = match read_dir(&root.path) {
-            Ok(entries) => entries,
+        let slug_dirs: Vec<DirEntry> = match read_dir(&root.path) {
+            Ok(entries) => entries
+                .flatten()
+                .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+                .collect(),
             Err(_) => continue,
         };
-        for slug_entry in slug_entries.flatten() {
-            if !slug_entry
-                .file_type()
-                .map(|kind| kind.is_dir())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let slug = slug_entry.file_name().to_string_lossy().to_string();
-            let entries = match read_dir(slug_entry.path()) {
-                Ok(entries) => entries,
-                Err(_) => continue,
-            };
-            for (entry, file_type) in entries
-                .flatten()
-                .filter_map(|entry| entry.file_type().ok().map(|kind| (entry, kind)))
-            {
-                if file_type.is_file() {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    let Some(session_id) = crate::archive::parent_session_id(&name) else {
-                        skipped_suffixes += 1;
-                        continue;
-                    };
-                    if prune && entry_mtime_before(&entry, earliest) {
-                        continue;
-                    }
-                    let key = (slug.clone(), session_id.to_string(), None);
-                    if !claimed.insert(key) {
-                        continue;
-                    }
-                    groups
-                        .entry((slug.clone(), session_id.to_string()))
-                        .or_default()
-                        .parent = Some(entry.path());
-                } else if file_type.is_dir() {
-                    let session_id = entry.file_name().to_string_lossy().to_string();
-                    let sub_entries = match read_dir(entry.path().join("subagents")) {
-                        Ok(entries) => entries,
-                        Err(_) => continue,
-                    };
-                    for sub in sub_entries.flatten() {
-                        if !sub.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+        // Directory listing is a round trip per dir, so slugs are scanned in
+        // parallel; the indexed collect keeps listing order, and claims are
+        // then applied serially in that order, exactly as a serial walk would.
+        let scans: Vec<SlugScan> = slug_dirs
+            .par_iter()
+            .map(|slug_entry| scan_slug(slug_entry, earliest, prune))
+            .collect();
+        for scan in scans {
+            skipped_suffixes += scan.skipped_suffixes;
+            let slug = scan.slug;
+            for found in scan.found {
+                match found {
+                    Found::Parent { session_id, path } => {
+                        let key = (slug.clone(), session_id.clone(), None);
+                        if !claimed.insert(key) {
                             continue;
                         }
-                        let sub_name = sub.file_name();
-                        let sub_name = sub_name.to_string_lossy();
-                        let Some(agent_id) = crate::archive::subagent_agent_id(&sub_name) else {
-                            skipped_suffixes += 1;
-                            continue;
-                        };
-                        if prune && entry_mtime_before(&sub, earliest) {
-                            continue;
-                        }
-                        let key = (slug.clone(), session_id.clone(), Some(agent_id.to_string()));
+                        groups.entry((slug.clone(), session_id)).or_default().parent = Some(path);
+                    }
+                    Found::Subagent {
+                        session_id,
+                        agent_id,
+                        path,
+                    } => {
+                        let key = (slug.clone(), session_id.clone(), Some(agent_id));
                         if !claimed.insert(key) {
                             continue;
                         }
                         groups
-                            .entry((slug.clone(), session_id.clone()))
+                            .entry((slug.clone(), session_id))
                             .or_default()
                             .subagents
-                            .push(sub.path());
+                            .push(path);
                     }
                 }
             }
@@ -182,6 +156,85 @@ pub(crate) fn discover_groups(
         .into_iter()
         .map(|(key, files)| (key, files.into_walk_order()))
         .collect()
+}
+
+/// One transcript a slug scan found, before session claims are applied.
+enum Found {
+    Parent {
+        session_id: String,
+        path: PathBuf,
+    },
+    Subagent {
+        session_id: String,
+        agent_id: String,
+        path: PathBuf,
+    },
+}
+
+/// One slug dir's transcripts in listing order, past the suffix and mtime
+/// filters, which do not depend on claims.
+struct SlugScan {
+    slug: String,
+    found: Vec<Found>,
+    skipped_suffixes: u64,
+}
+
+fn scan_slug(slug_entry: &DirEntry, earliest: f64, prune: bool) -> SlugScan {
+    let mut scan = SlugScan {
+        slug: slug_entry.file_name().to_string_lossy().to_string(),
+        found: Vec::new(),
+        skipped_suffixes: 0,
+    };
+    let entries = match read_dir(slug_entry.path()) {
+        Ok(entries) => entries,
+        Err(_) => return scan,
+    };
+    for (entry, file_type) in entries
+        .flatten()
+        .filter_map(|entry| entry.file_type().ok().map(|kind| (entry, kind)))
+    {
+        if file_type.is_file() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(session_id) = crate::archive::parent_session_id(&name) else {
+                scan.skipped_suffixes += 1;
+                continue;
+            };
+            if prune && entry_mtime_before(&entry, earliest) {
+                continue;
+            }
+            scan.found.push(Found::Parent {
+                session_id: session_id.to_string(),
+                path: entry.path(),
+            });
+        } else if file_type.is_dir() {
+            let session_id = entry.file_name().to_string_lossy().to_string();
+            let sub_entries = match read_dir(entry.path().join("subagents")) {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            };
+            for sub in sub_entries.flatten() {
+                if !sub.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let sub_name = sub.file_name();
+                let sub_name = sub_name.to_string_lossy();
+                let Some(agent_id) = crate::archive::subagent_agent_id(&sub_name) else {
+                    scan.skipped_suffixes += 1;
+                    continue;
+                };
+                if prune && entry_mtime_before(&sub, earliest) {
+                    continue;
+                }
+                scan.found.push(Found::Subagent {
+                    session_id: session_id.clone(),
+                    agent_id: agent_id.to_string(),
+                    path: sub.path(),
+                });
+            }
+        }
+    }
+    scan
 }
 
 fn add_antigravity_groups(
