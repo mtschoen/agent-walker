@@ -549,7 +549,7 @@ class ProvisionedToolchainTests(unittest.TestCase):
         for key, reason in cases.items():
             with self.subTest(key):
                 self.assertIsNone(self.results[key]["Directory"])
-                self.assertIn("setup-go fallback", self.results[key]["Message"])
+                self.assertIn("Go: not usable", self.results[key]["Message"])
                 self.assertIn(reason, self.results[key]["Message"])
 
 
@@ -561,36 +561,33 @@ class BuildWindowsWorkflowTests(unittest.TestCase):
 
 class ProvisionedGoWorkflowTests(unittest.TestCase):
     @staticmethod
-    def _extract_probe_and_setup_go() -> tuple[str, str]:
+    def _extract_probe_step() -> str:
         workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         after_probe = workflow.split("- name: Probe provisioned Go", 1)[1]
-        probe_step, after_setup = after_probe.split("- uses: actions/setup-go", 1)
-        setup_step = after_setup.split("\n      - ", 1)[0]
-        return probe_step, setup_step
+        return after_probe.split("\n      - ", 1)[0]
 
     @staticmethod
     def _extract_probe_script(probe_step: str) -> str:
         run_block = probe_step.split("run: |\n", 1)[1]
         return textwrap.dedent(run_block)
 
-    def test_probe_exits_successfully_after_a_resolver_failure(self) -> None:
-        probe_step, setup_step = self._extract_probe_and_setup_go()
+    def test_workflow_has_no_setup_go_fallback_and_probe_is_go_gated(self) -> None:
+        workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        windows_job = workflow.split("test-windows:", 1)[1]
+        self.assertNotIn("actions/setup-go", windows_job.split("\n  test-", 1)[0])
+        probe_step = self._extract_probe_step()
         self.assertIn("id: provisioned-go", probe_step)
-        self.assertTrue(probe_step.rstrip().endswith("exit 0"), probe_step)
-        self.assertIn(
-            "if: needs.detect-changes.outputs.go == 'true' && "
-            "steps.provisioned-go.outputs.provisioned != 'true'",
-            setup_step,
-        )
+        self.assertIn("if: needs.detect-changes.outputs.go == 'true'", probe_step)
+        self.assertNotIn("exit 0", probe_step)
 
     @unittest.skipUnless(os.name == "nt", "exercises the Windows Go probe workflow step")
-    def test_probe_writes_handoff_files_for_accepted_and_rejected_go(self) -> None:
+    def test_probe_accepts_provisioned_go_and_fails_the_job_otherwise(self) -> None:
         go_exe = shutil.which("go")
         if not go_exe:
             self.skipTest("go executable not found on PATH")
         go_root = Path(go_exe).resolve().parent.parent
         go_bin = go_root / "bin"
-        probe_step, _ = self._extract_probe_and_setup_go()
+        probe_step = self._extract_probe_step()
         probe_script = self._extract_probe_script(probe_step)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -654,10 +651,12 @@ class ProvisionedGoWorkflowTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(paths, [str(go_bin)], out)
             self.assertEqual(envs, ["GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly"], out)
-            self.assertEqual(outputs, ["provisioned=true"], out)
+            self.assertEqual(outputs, [], out)
 
             code, out, paths, envs, outputs = run_probe(rejected_store, "rejected")
-            self.assertEqual(code, 0, out)
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("the resolver has no go", out)
+            self.assertIn("needs Go provisioning", out)
+            self.assertIn("schoen-lab-onboard install runner-tools", out)
             self.assertEqual(paths, [], out)
             self.assertEqual(envs, [], out)
-            self.assertEqual(outputs, ["provisioned=false"], out)

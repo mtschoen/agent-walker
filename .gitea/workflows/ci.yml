@@ -245,28 +245,22 @@ jobs:
       - name: Probe provisioned Go
         id: provisioned-go
         if: needs.detect-changes.outputs.go == 'true'
-        # Uses the runner's tool-store Go when it satisfies go/go.mod and the
-        # module cache already holds the dependencies; otherwise setup-go runs.
+        # Requires the runner's tool-store Go to satisfy go/go.mod with the
+        # module cache already holding the dependencies. Otherwise the job
+        # fails: the runner needs provisioning, never an ambient or
+        # downloaded Go.
         shell: pwsh
         run: |
           . ./ci/provisioned-toolchains.ps1
           $selection = Select-ProvisionedGo $env:SCHOEN_LAB_TOOL_STORE_ROOT 'go/go.mod' (Resolve-Path 'go').Path
-          Write-Host $selection.Message
-          if ($selection.Directory) {
-            Add-Content -Path $env:GITHUB_PATH -Value $selection.Directory
-            Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
-            Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
-            Add-Content -Path $env:GITHUB_OUTPUT -Value 'provisioned=true'
-          } else {
-            Add-Content -Path $env:GITHUB_OUTPUT -Value 'provisioned=false'
+          if (-not $selection.Directory) {
+            Write-Host "::error::$($selection.Message). This runner needs Go provisioning; see packages/local_ci/runner/README.md in schoen-lab and run 'schoen-lab-onboard install runner-tools'."
+            exit 1
           }
-          exit 0
-
-      - uses: actions/setup-go@v5
-        if: needs.detect-changes.outputs.go == 'true' && steps.provisioned-go.outputs.provisioned != 'true'
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          Write-Host $selection.Message
+          Add-Content -Path $env:GITHUB_PATH -Value $selection.Directory
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
 
       - name: Test build launcher failure reporting
         shell: pwsh

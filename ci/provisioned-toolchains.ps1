@@ -1,5 +1,6 @@
 # Helpers that let the Windows CI job use inputs the runner provisions, and
-# fall back to today's behavior when it does not. Dot-source this file; it
+# fall back to today's behavior when it does not (Go has no fallback: the
+# caller fails the job). Dot-source this file; it
 # defines functions only and runs nothing. Every function returns $null or an
 # empty result instead of throwing when a provisioned input is missing.
 #
@@ -207,25 +208,26 @@ function Select-ProvisionedGo(
 ) {
     # Returns @{ Directory = <bin folder or $null>; Message = <one log line> }.
     # GOPROXY=off makes a module the runner has not cached a failure here, so
-    # provisioned Go is chosen only when the build needs no download.
+    # provisioned Go is accepted only when the build needs no download; the
+    # caller fails the job on a null Directory (the Message says why).
     $resolved = Resolve-ToolRoot 'go' $storeRoot $invoker
-    if (-not $resolved.Root) { return @{ Directory = $null; Message = "Go: setup-go fallback, $($resolved.Reason)" } }
+    if (-not $resolved.Root) { return @{ Directory = $null; Message = "Go: not usable, $($resolved.Reason)" } }
     $binDirectory = Join-Path $resolved.Root 'bin'
     $goExecutable = Join-Path $binDirectory 'go.exe'
-    if (-not (Test-Path -LiteralPath $goExecutable)) { return @{ Directory = $null; Message = 'Go: setup-go fallback, the provisioned root has no bin/go.exe' } }
+    if (-not (Test-Path -LiteralPath $goExecutable)) { return @{ Directory = $null; Message = 'Go: not usable, the provisioned root has no bin/go.exe' } }
     $required = Get-GoDirectiveVersion $goModPath
-    if (-not $required) { return @{ Directory = $null; Message = 'Go: setup-go fallback, go.mod has no go directive' } }
+    if (-not $required) { return @{ Directory = $null; Message = 'Go: not usable, go.mod has no go directive' } }
     $reported = & $goRunner $goExecutable @('version') $goDirectory
     $installed = [regex]::Match(([string] ($reported.Lines -join ' ')), 'go version go(\d+(?:\.\d+){1,2})(?:\s|$)')
     if ($reported.ExitCode -ne 0 -or -not $installed.Success) {
-        return @{ Directory = $null; Message = 'Go: setup-go fallback, provisioned go version is unreadable' }
+        return @{ Directory = $null; Message = 'Go: not usable, provisioned go version is unreadable' }
     }
     if ([version] $installed.Groups[1].Value -lt [version] $required) {
-        return @{ Directory = $null; Message = "Go: setup-go fallback, provisioned go $($installed.Groups[1].Value) is older than go.mod $required" }
+        return @{ Directory = $null; Message = "Go: not usable, provisioned go $($installed.Groups[1].Value) is older than go.mod $required" }
     }
     $modules = & $goRunner $goExecutable @('list', '-deps', '.') $goDirectory
     if ($modules.ExitCode -ne 0) {
-        return @{ Directory = $null; Message = 'Go: setup-go fallback, module dependencies are not in the runner module cache' }
+        return @{ Directory = $null; Message = 'Go: not usable, module dependencies are not in the runner module cache' }
     }
     return @{ Directory = $binDirectory; Message = "Go: provisioned go $($installed.Groups[1].Value) used from $binDirectory" }
 }
