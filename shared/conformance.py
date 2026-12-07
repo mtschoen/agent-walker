@@ -23,18 +23,21 @@ Tolerance: ±$0.01 on trailing_usd and window_usd per fixture and aggregate.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, overload
+from typing import Callable, Literal, overload
 
 from generate_search_corpus import generate_qwen
-from process_safe import ProcessResult, run_captured
+from process_safe import ProcessResult, ProcessTimeout, run_captured
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "shared" / "corpus"
@@ -59,12 +62,28 @@ EVENTS_USD_TOLERANCE = 1e-4
 EVENTS_TS_TOLERANCE = 1e-6
 # A printed f64 epoch near 1.8e9 keeps about seven fractional digits.
 PACE_WIN_START_TOLERANCE = 1e-6
-SEARCH_TEST_TIMEOUT = float(os.environ.get("WALKER_TEST_TIMEOUT", "60"))
+# Hang guard for every spawn: generous because it only exists to stop a wedged
+# child, so a correct run on a loaded runner or under kcov never reaches it.
+HANG_GUARD_SECONDS = float(os.environ.get("WALKER_TEST_TIMEOUT", "300"))
 
 # Hit fields that vary per run (absolute tempdir paths) — strip before compare.
 SEARCH_HIT_STRIP_KEYS = {"host_root", "file_path"}
 # Summary fields that vary per run — strip before compare.
 SEARCH_SUMMARY_STRIP_KEYS = {"elapsed_ms", "files_walked"}
+
+
+class _CheckHang(BaseException):
+    """Unwind to the check runner, bypassing fixture-level Exception handlers."""
+
+
+def run_walker_process(command: list[str], **keywords: object) -> ProcessResult:
+    """Abort the current check if run_captured kills a hung child."""
+    try:
+        return run_captured(command, timeout=HANG_GUARD_SECONDS, **keywords)
+    except ProcessTimeout as error:
+        raise _CheckHang(
+            f"no exit within {error.timeout:g}s: {error.command}"
+        ) from error
 
 
 def strip_search_hit(record: dict) -> dict:
@@ -148,7 +167,7 @@ def run_walker(
     ]
     for extra in extras or []:
         cmd.extend(["--extra-projects-root", str(extra)])
-    result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+    result = run_walker_process(cmd, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(
             f"{binary.name} exited {result.returncode}\nstderr:\n{result.stderr}"
@@ -225,7 +244,7 @@ def run_walker_subcommand(
 ) -> dict:
     """Invoke a walker subcommand, return parsed JSON of last stdout line."""
     cmd = [str(binary), subcommand, *args, "--no-config"]
-    result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+    result = run_walker_process(cmd, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(
             f"{binary.name} {subcommand} exited {result.returncode}\n"
@@ -423,7 +442,7 @@ def run_walker_search(
     for extra in extras or []:
         cmd.extend(["--extra-projects-root", str(extra)])
     cmd.extend(flags)
-    result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+    result = run_walker_process(cmd, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(
             f"{binary.name} search exited {result.returncode}\n"
@@ -556,7 +575,7 @@ def run_walker_search_pretty(
         "--no-config",
     ]
     cmd.extend(flags)
-    result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+    result = run_walker_process(cmd, text=True, encoding="utf-8")
     return result.returncode, result.stdout, result.stderr
 
 
@@ -775,7 +794,7 @@ def assert_search_truncated(lang: str, binary: Path) -> bool:
             "--limit",
             "1",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
     if result.returncode != 0:
         print(
             f"  [{lang:>4s}] {label:48s} FAIL  jsonl exit={result.returncode} stderr={result.stderr!r}"
@@ -1066,7 +1085,7 @@ def check_events(lang: str, binary: Path) -> bool:
             repr(pin_now),
             "--no-config",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
         if result.returncode != 0:
             print(
                 f"  [{lang:>4s}] {label:30s} FAIL  "
@@ -1182,9 +1201,7 @@ def check_qwen_search_case(lang, binary, home, expected, case) -> bool:
         "qwen-code",
         *flags,
     ]
-    result = run_captured(
-        command, text=True, encoding="utf-8", env=env, timeout=SEARCH_TEST_TIMEOUT
-    )
+    result = run_walker_process(command, text=True, encoding="utf-8", env=env)
     try:
         records = [json.loads(line) for line in result.stdout.splitlines()]
         hits = [record for record in records if record["type"] == "hit"]
@@ -1239,12 +1256,11 @@ def check_qwen_mode_isolation(lang, binary, home, primary, qwen, expected) -> bo
         ["beacons-latest", "--session-id", "my-sess"],
     ]:
         results = [
-            run_captured(
+            run_walker_process(
                 [str(binary), *mode, *common, *flags],
                 text=True,
                 encoding="utf-8",
                 env=env,
-                timeout=SEARCH_TEST_TIMEOUT,
             )
             for flags in ([], ["--no-config"])
         ]
@@ -1401,7 +1417,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
                 "--extra-projects-root",
                 str(invalid_extra),
             ]
-            result = run_captured(cmd, text=True, encoding="utf-8", timeout=10, env=env)
+            result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
         try:
             records = [
                 json.loads(line) for line in result.stdout.splitlines() if line.strip()
@@ -1462,7 +1478,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
             "--context",
             "0",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10, env=env)
+        result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
         try:
             records = [
                 json.loads(line) for line in result.stdout.splitlines() if line.strip()
@@ -1506,12 +1522,11 @@ def check_search_codex(lang: str, binary: Path) -> bool:
             "0",
             "--no-config",
         ]
-        result = run_captured(
+        result = run_walker_process(
             cmd,
             cwd=str(working_path),
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=env,
         )
         try:
@@ -1588,43 +1603,38 @@ def check_search_transcript_format(lang: str, binary: Path) -> bool:
             "0",
             "--no-config",
         ]
-        codex = run_captured(
+        codex = run_walker_process(
             base + ["--transcript-format", "codex", "--limit", "1"],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=env,
         )
-        claude = run_captured(
+        claude = run_walker_process(
             base + ["--transcript-format", "claude-code"],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=env,
         )
-        codex_count = run_captured(
+        codex_count = run_walker_process(
             base + ["--transcript-format", "codex", "--count-only"],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=env,
         )
-        invalid = run_captured(
+        invalid = run_walker_process(
             base + ["--transcript-format", "unknown"],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=env,
         )
 
         home_codex = home / ".codex"
         shutil.copytree(SEARCH_CODEX_CORPUS, home_codex / "sessions")
         empty_codex_env = dict(env, CODEX_HOME="")
-        empty_codex = run_captured(
+        empty_codex = run_walker_process(
             base + ["--transcript-format", "codex", "--limit", "1"],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=empty_codex_env,
         )
 
@@ -1641,7 +1651,7 @@ def check_search_transcript_format(lang: str, binary: Path) -> bool:
             encoding="utf-8",
         )
         config_env = dict(env, CODEX_HOME=str(empty_codex_home))
-        tagged = run_captured(
+        tagged = run_walker_process(
             [
                 str(binary),
                 "search",
@@ -1657,7 +1667,6 @@ def check_search_transcript_format(lang: str, binary: Path) -> bool:
             ],
             text=True,
             encoding="utf-8",
-            timeout=10,
             env=config_env,
         )
 
@@ -1775,7 +1784,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
             repr(meta["win_start_unix"]),
             *common_args,
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
         cost_ok = result.returncode == 0
         if cost_ok:
             try:
@@ -1804,7 +1813,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
             repr(meta["win_start_unix"]),
             *common_args,
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
         # events allows empty stdout per SPEC §events ("Exit 0 even when
         # the output stream is empty.").
         events_ok = result.returncode == 0 and all(
@@ -1826,7 +1835,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
             "no-such-session",
             *common_args,
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
         bl_ok = result.returncode == 0
         if bl_ok:
             try:
@@ -1853,7 +1862,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
             repr(meta["win_start_unix"]),
             *common_args,
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
         bh_ok = result.returncode == 0
         if bh_ok:
             try:
@@ -1875,7 +1884,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
         # 5. search — exit 0, zero hits in jsonl output.
         if lang in IMPLS_WITH_SEARCH:
             cmd = [str(binary), "search", "pattern", "--format", "jsonl", *common_args]
-            result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+            result = run_walker_process(cmd, text=True, encoding="utf-8")
             search_ok = result.returncode == 0
             hits_count = 0
             summary_ok = False
@@ -2004,11 +2013,10 @@ def check_pace_hourly(lang: str, binary: Path) -> bool:
             args = [
                 str(roots[arg]) if arg in roots else arg for arg in expected["args"]
             ]
-            result = run_captured(
+            result = run_walker_process(
                 [str(binary), "pace-hourly", *args, "--no-config"],
                 text=True,
                 encoding="utf-8",
-                timeout=SEARCH_TEST_TIMEOUT,
             )
         problem = None
         if result.returncode != expected["exit"]:
@@ -2048,11 +2056,10 @@ def check_help(lang: str, binary: Path) -> bool:
     all_ok = True
 
     def run(args: list[str]) -> ProcessResult:
-        return run_captured(
+        return run_walker_process(
             [str(binary), *args],
             text=True,
             encoding="utf-8",
-            timeout=10,
         )
 
     # 1. --help: exit 0, overview on stdout with every subcommand + --period.
@@ -2113,11 +2120,10 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
     all_ok = True
 
     def run(args: list[str]) -> ProcessResult:
-        return run_captured(
+        return run_walker_process(
             [str(binary), *args],
             text=True,
             encoding="utf-8",
-            timeout=10,
         )
 
     # (label, args, expected_exit, stderr_must_contain_or_None)
@@ -2794,11 +2800,10 @@ def check_omit_now_smoke(lang: str, binary: Path) -> bool:
             ),
         ]
         for label, args in cases:
-            result = run_captured(
+            result = run_walker_process(
                 [str(binary), *args],
                 text=True,
                 encoding="utf-8",
-                timeout=10,
             )
             ok = result.returncode == 0
             badge = " OK " if ok else "FAIL"
@@ -2858,7 +2863,7 @@ def run_walker_env(
     ]
     if projects_root is not None:
         cmd.extend(["--projects-root", str(projects_root)])
-    result = run_captured(cmd, text=True, encoding="utf-8", timeout=10, env=env)
+    result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
     if result.returncode != 0:
         raise RuntimeError(
             f"{binary.name} exited {result.returncode}\nstderr:\n{result.stderr}"
@@ -3067,7 +3072,7 @@ def check_cost_subcommand(lang: str, binary: Path, expected: dict) -> bool:
             tmp,
             "--no-config",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
     ok = result.returncode == 0
     got: dict = {}
     if ok:
@@ -3229,7 +3234,7 @@ def check_events_archive_ids(lang: str, binary: Path) -> bool:
             repr(expected_data["pin_now"]),
             "--no-config",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(cmd, text=True, encoding="utf-8")
     ok = result.returncode == 0
     got_records: list[dict] = []
     if ok:
@@ -3292,7 +3297,7 @@ def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
             repr(expected_data["pin_now"]),
             "--no-config",
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10, env=env)
+        result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
     ok = result.returncode == 0
     got_records: list[dict] = []
     if ok:
@@ -3352,7 +3357,7 @@ def check_search_cpuprofile(lang: str, binary: Path) -> bool:
             "--no-config",
             *combo["flags"],
         ]
-        result = run_captured(cmd, text=True, encoding="utf-8", timeout=10, env=env)
+        result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
     ok = result.returncode == 0
     hits = []
     if ok:
@@ -3757,7 +3762,7 @@ def check_cost_archive(lang: str, binary: Path) -> bool:
             str(scenario_dir / "archive"),
             "--no-config",
         ]
-        result = run_captured(command, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(command, text=True, encoding="utf-8")
         problems: list[str] = []
         if result.returncode != 0:
             problems.append(f"exit={result.returncode}")
@@ -3822,7 +3827,7 @@ def check_search_archive(lang: str, binary: Path) -> bool:
                 "--no-config",
                 *combo["flags"],
             ]
-            result = run_captured(command, text=True, encoding="utf-8", timeout=10)
+            result = run_walker_process(command, text=True, encoding="utf-8")
             if result.returncode != 0:
                 print(
                     f"  [{lang:>4s}] {label:48s} FAIL  exit={result.returncode} "
@@ -3931,11 +3936,10 @@ def check_archive_implicit_root(lang: str, binary: Path) -> bool:
                 live_only,
             ),
         ):
-            result = run_captured(
+            result = run_walker_process(
                 base + extra_args,
                 text=True,
                 encoding="utf-8",
-                timeout=10,
                 env=environment,
             )
             ok = result.returncode == 0
@@ -4007,11 +4011,10 @@ def check_archive_config_root(lang: str, binary: Path) -> bool:
             ("archive: config root honored", [], both),
             ("archive: --no-config suppresses", ["--no-config"], live_only),
         ):
-            result = run_captured(
+            result = run_walker_process(
                 base + extra_args,
                 text=True,
                 encoding="utf-8",
-                timeout=10,
                 env=environment,
             )
             ok = result.returncode == 0
@@ -4061,7 +4064,7 @@ def check_archive_mtime_prune(lang: str, binary: Path) -> bool:
             str(scenario / "archive"),
             "--no-config",
         ]
-        result = run_captured(command, text=True, encoding="utf-8", timeout=10)
+        result = run_walker_process(command, text=True, encoding="utf-8")
         ok = result.returncode == 0
         if ok:
             got = json.loads(result.stdout.strip().splitlines()[-1])
@@ -4079,7 +4082,7 @@ def check_archive_missing_root_diagnostic(lang: str, binary: Path) -> bool:
         empty = Path(tmp) / "empty"
         empty.mkdir()
         nonexistent = str(Path(tmp) / "does-not-exist")
-        result = run_captured(
+        result = run_walker_process(
             [
                 str(binary),
                 "--period",
@@ -4096,7 +4099,6 @@ def check_archive_missing_root_diagnostic(lang: str, binary: Path) -> bool:
             ],
             text=True,
             encoding="utf-8",
-            timeout=10,
         )
         expected_msg = (
             f"walker: archive root not a directory, skipping: {nonexistent}\n"
@@ -4119,7 +4121,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
     archive = ARCHIVE_SUBCOMMANDS_CORPUS / "archive"
 
     label = "archive: search subagent dedup"
-    res = run_captured(
+    res = run_walker_process(
         [
             str(binary),
             "search",
@@ -4134,7 +4136,6 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         ],
         text=True,
         encoding="utf-8",
-        timeout=10,
     )
     raw_lines = (
         [json.loads(line) for line in res.stdout.strip().splitlines() if line]
@@ -4149,7 +4150,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         print(f"        exit={res.returncode} hits={len(hits)} stdout={res.stdout!r}")
 
     label = "archive: cost subagent dedup"
-    res = run_captured(
+    res = run_walker_process(
         [
             str(binary),
             "--period",
@@ -4166,7 +4167,6 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         ],
         text=True,
         encoding="utf-8",
-        timeout=10,
     )
     ok = res.returncode == 0
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
@@ -4174,7 +4174,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         all_ok = False
 
     label = "archive: events subcommand"
-    res = run_captured(
+    res = run_walker_process(
         [
             str(binary),
             "events",
@@ -4192,7 +4192,6 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         ],
         text=True,
         encoding="utf-8",
-        timeout=10,
     )
     ok = res.returncode == 0
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
@@ -4200,7 +4199,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         all_ok = False
 
     label = "archive: beacons-latest subcommand"
-    res = run_captured(
+    res = run_walker_process(
         [
             str(binary),
             "beacons-latest",
@@ -4216,7 +4215,6 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         ],
         text=True,
         encoding="utf-8",
-        timeout=10,
     )
     ok = res.returncode == 0
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
@@ -4224,7 +4222,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         all_ok = False
 
     label = "archive: beacons-history subcommand"
-    res = run_captured(
+    res = run_walker_process(
         [
             str(binary),
             "beacons-history",
@@ -4242,7 +4240,6 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         ],
         text=True,
         encoding="utf-8",
-        timeout=10,
     )
     ok = res.returncode == 0
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
@@ -4398,7 +4395,7 @@ def check_search_tool_blocks_rich(lang: str, binary: Path) -> bool:
                 "--no-config",
                 *flags,
             ]
-            result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+            result = run_walker_process(cmd, text=True, encoding="utf-8")
             ok = result.returncode == 0
             hits = []
             if ok:
@@ -4460,7 +4457,7 @@ def check_search_tool_blocks_rich(lang: str, binary: Path) -> bool:
                 "--snippet-chars",
                 "600",
             ]
-            result = run_captured(cmd, text=True, encoding="utf-8", timeout=10)
+            result = run_walker_process(cmd, text=True, encoding="utf-8")
             ok = result.returncode == 0
             hits = []
             if ok:
@@ -4531,11 +4528,10 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
                 fallback = "HOME" if sys.platform == "win32" else "USERPROFILE"
                 env[fallback] = str(home_p)
             try:
-                result = run_captured(
+                result = run_walker_process(
                     base_cmd,
                     text=True,
                     encoding="utf-8",
-                    timeout=10,
                     env=env,
                     cwd=str(home_p) if use_cwd else None,
                 )
@@ -4545,11 +4541,10 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
                 # Same fallback resolution through the events subcommand's
                 # default-root path: exit 0 with records on stdout.
                 ev_cmd = [str(binary), "events", *base_cmd[1:]]
-                ev = run_captured(
+                ev = run_walker_process(
                     ev_cmd,
                     text=True,
                     encoding="utf-8",
-                    timeout=10,
                     env=env,
                     cwd=str(home_p) if use_cwd else None,
                 )
@@ -4565,13 +4560,186 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
     return all_ok
 
 
+# Every check below calls print() directly and works only inside its own
+# tempfile directories, passing environment changes as per-call copies, so
+# checks are independent of each other and may run on a worker pool.  Each
+# entry is (check function, whether it also takes the `expected` document).
+CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
+    (check_implementation, True),
+    (check_beacons, False),
+    (check_multi_root, False),
+    (check_config_resolution, True),
+    (check_config_malformed, True),
+    (check_search, False),
+    (check_search_pretty, False),
+    (check_search_truncated, False),
+    (check_search_multi_root, False),
+    (check_search_duplicate_root, False),
+    (check_search_qwen, False),
+    (check_search_codex, False),
+    (check_search_transcript_format, False),
+    (check_events, False),
+    (check_pace_hourly, False),
+    (check_help, False),
+    (check_empty_root, True),
+    (check_cli_argument_matrix, False),
+    (check_omit_now_smoke, False),
+    (check_cost_subcommand, True),
+    (check_beacons_extra_root, False),
+    (check_events_extra_root_profile, False),
+    (check_events_archive_ids, False),
+    (check_search_cpuprofile, False),
+    (check_discovery_oddities, True),
+    (check_mtime_prune, True),
+    (check_search_mtime_prune, False),
+    (check_cost_archive, False),
+    (check_search_archive, False),
+    (check_archive_implicit_root, False),
+    (check_archive_config_root, False),
+    (check_archive_mtime_prune, False),
+    (check_archive_missing_root_diagnostic, False),
+    (check_archive_dedup_and_subcommands, False),
+    (check_search_tool_blocks_rich, False),
+    (check_home_fallbacks, True),
+)
+
+WORKERS_ENV = "WALKER_CONFORMANCE_WORKERS"
+MAXIMUM_DEFAULT_WORKERS = 8
+
+
+def default_worker_count() -> int:
+    """CPU count bounded to MAXIMUM_DEFAULT_WORKERS; spawn cost dominates, not CPU."""
+    return max(1, min(os.cpu_count() or 1, MAXIMUM_DEFAULT_WORKERS))
+
+
+def resolve_worker_count(arguments: list[str], environ: dict[str, str]) -> int:
+    """Worker count from `--sequential`, `--workers N` or WALKER_CONFORMANCE_WORKERS.
+
+    1 means strictly sequential (debugging); the default is derived from the
+    CPU count.  Raises ValueError for a non-positive or non-integer value.
+    """
+    if "--sequential" in arguments:
+        return 1
+    raw = None
+    if "--workers" in arguments:
+        index = arguments.index("--workers")
+        if index + 1 >= len(arguments):
+            raise ValueError("--workers needs a value")
+        raw = arguments[index + 1]
+    elif environ.get(WORKERS_ENV):
+        raw = environ[WORKERS_ENV]
+    if raw is None:
+        return default_worker_count()
+    count = int(raw)
+    if count < 1:
+        raise ValueError(f"worker count must be at least 1, got {count}")
+    return count
+
+
+def split_arguments(arguments: list[str]) -> list[str]:
+    """Return the requested languages, dropping the worker flags."""
+    languages = []
+    skip_next = False
+    for argument in arguments:
+        if skip_next:
+            skip_next = False
+        elif argument == "--workers":
+            skip_next = True
+        elif argument != "--sequential":
+            languages.append(argument)
+    return languages
+
+
+class ThreadOutputRouter:
+    """stdout stand-in that sends each worker thread's prints to its own buffer.
+
+    Threads with no buffer installed write through to the real stdout, so
+    output from the main thread is unchanged.
+    """
+
+    def __init__(self, real: object) -> None:
+        self.real = real
+        self.local = threading.local()
+
+    def capture(self) -> io.StringIO:
+        buffer = io.StringIO()
+        self.local.buffer = buffer
+        return buffer
+
+    def release(self) -> None:
+        self.local.buffer = None
+
+    def write(self, text: str) -> int:
+        buffer = getattr(self.local, "buffer", None)
+        return (buffer or self.real).write(text)
+
+    def flush(self) -> None:
+        buffer = getattr(self.local, "buffer", None)
+        if buffer is None:
+            self.real.flush()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.real, name)
+
+
+def run_check_captured(
+    router: ThreadOutputRouter,
+    check: Callable[..., bool],
+    arguments: tuple,
+) -> tuple[bool, str]:
+    """Run one check on a worker thread; return (passed, everything it printed)."""
+    buffer = router.capture()
+    try:
+        passed, _ = run_check_live(check, arguments)
+    finally:
+        router.release()
+    return passed, buffer.getvalue()
+
+
+def run_check_live(check: Callable[..., bool], arguments: tuple) -> tuple[bool, str]:
+    try:
+        passed = check(*arguments)
+    except _CheckHang as hang:
+        print(f"  HANG GUARD FAIL: {hang}")
+        passed = False
+    except Exception as error:
+        print(f"  CHECK CRASHED {check.__name__}: {error!r}")
+        passed = False
+    return passed, ""
+
+
+def run_checks(
+    tasks: list[tuple[Callable[..., bool], tuple]], workers: int
+) -> list[tuple[bool, str]]:
+    """Run every task; results come back in task order whatever the finish order."""
+    if workers <= 1:
+        return [run_check_live(check, arguments) for check, arguments in tasks]
+    router = ThreadOutputRouter(sys.stdout)
+    sys.stdout = router
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(run_check_captured, router, check, arguments)
+                for check, arguments in tasks
+            ]
+            return [future.result() for future in futures]
+    finally:
+        sys.stdout = router.real
+
+
 def main():
+    arguments = sys.argv[1:]
+    try:
+        workers = resolve_worker_count(arguments, dict(os.environ))
+    except ValueError as error:
+        print(f"conformance: {error}")
+        sys.exit(2)
     if not EXPECTED.is_file():
         print(f"missing {EXPECTED} -- run shared/generate_corpus.py first")
         sys.exit(2)
     expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
 
-    requested = sys.argv[1:] or list(CANDIDATES.keys())
+    requested = split_arguments(arguments) or list(CANDIDATES.keys())
     overall_ok = True
     print(f"Conformance corpus: {CORPUS}")
     print(
@@ -4581,86 +4749,47 @@ def main():
     )
     print(f"Fixtures: {len(expected['fixtures'])}\n")
 
+    # Sequential runs print as they go; concurrent runs print each language's
+    # block once its checks have all finished, in the order requested.
+    binaries = {lang: find_binary(lang) for lang in requested}
+
+    def announce_skip(lang: str) -> None:
+        print(
+            f"  [{lang:>4s}] SKIP  no built binary "
+            f"(checked {[str(p) for p in CANDIDATES.get(lang, [])]})"
+        )
+
+    def language_tasks(
+        lang: str, binary: Path
+    ) -> list[tuple[Callable[..., bool], tuple]]:
+        return [
+            (check, (lang, binary, expected) if takes_expected else (lang, binary))
+            for check, takes_expected in CHECKS
+        ]
+
+    pooled_results = iter(())
+    if workers > 1:
+        tasks = [
+            task
+            for lang in requested
+            if (binary := binaries[lang]) is not None
+            for task in language_tasks(lang, binary)
+        ]
+        pooled_results = iter(run_checks(tasks, workers))
     for lang in requested:
-        binary = find_binary(lang)
+        binary = binaries[lang]
         if binary is None:
-            print(
-                f"  [{lang:>4s}] SKIP  no built binary "
-                f"(checked {[str(p) for p in CANDIDATES.get(lang, [])]})"
-            )
+            announce_skip(lang)
             continue
-        if not check_implementation(lang, binary, expected):
-            overall_ok = False
-        if not check_beacons(lang, binary):
-            overall_ok = False
-        if not check_multi_root(lang, binary):
-            overall_ok = False
-        if not check_config_resolution(lang, binary, expected):
-            overall_ok = False
-        if not check_config_malformed(lang, binary, expected):
-            overall_ok = False
-        if not check_search(lang, binary):
-            overall_ok = False
-        if not check_search_pretty(lang, binary):
-            overall_ok = False
-        if not check_search_truncated(lang, binary):
-            overall_ok = False
-        if not check_search_multi_root(lang, binary):
-            overall_ok = False
-        if not check_search_duplicate_root(lang, binary):
-            overall_ok = False
-        if not check_search_qwen(lang, binary):
-            overall_ok = False
-        if not check_search_codex(lang, binary):
-            overall_ok = False
-        if not check_search_transcript_format(lang, binary):
-            overall_ok = False
-        if not check_events(lang, binary):
-            overall_ok = False
-        if not check_pace_hourly(lang, binary):
-            overall_ok = False
-        if not check_help(lang, binary):
-            overall_ok = False
-        if not check_empty_root(lang, binary, expected):
-            overall_ok = False
-        if not check_cli_argument_matrix(lang, binary):
-            overall_ok = False
-        if not check_omit_now_smoke(lang, binary):
-            overall_ok = False
-        if not check_cost_subcommand(lang, binary, expected):
-            overall_ok = False
-        if not check_beacons_extra_root(lang, binary):
-            overall_ok = False
-        if not check_events_extra_root_profile(lang, binary):
-            overall_ok = False
-        if not check_events_archive_ids(lang, binary):
-            overall_ok = False
-        if not check_search_cpuprofile(lang, binary):
-            overall_ok = False
-        if not check_discovery_oddities(lang, binary, expected):
-            overall_ok = False
-        if not check_mtime_prune(lang, binary, expected):
-            overall_ok = False
-        if not check_search_mtime_prune(lang, binary):
-            overall_ok = False
-        if not check_cost_archive(lang, binary):
-            overall_ok = False
-        if not check_search_archive(lang, binary):
-            overall_ok = False
-        if not check_archive_implicit_root(lang, binary):
-            overall_ok = False
-        if not check_archive_config_root(lang, binary):
-            overall_ok = False
-        if not check_archive_mtime_prune(lang, binary):
-            overall_ok = False
-        if not check_archive_missing_root_diagnostic(lang, binary):
-            overall_ok = False
-        if not check_archive_dedup_and_subcommands(lang, binary):
-            overall_ok = False
-        if not check_search_tool_blocks_rich(lang, binary):
-            overall_ok = False
-        if not check_home_fallbacks(lang, binary, expected):
-            overall_ok = False
+        results = (
+            run_checks(language_tasks(lang, binary), workers)
+            if workers == 1
+            else [next(pooled_results) for _ in CHECKS]
+        )
+        for passed, text in results:
+            sys.stdout.write(text)
+            if not passed:
+                overall_ok = False
         print()
 
     sys.exit(0 if overall_ok else 1)

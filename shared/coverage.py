@@ -129,7 +129,11 @@ def run_conformance(lang: str, env: dict) -> tuple[bool, int, int]:
     ok = proc.returncode == 0
     if not ok:
         warn(f"\n[coverage] conformance({lang}) FAILED (exit {proc.returncode}):")
-        warn("\n".join(out.splitlines()[-25:]))
+        lines = out.splitlines()
+        first_hang = next((line for line in lines if "HANG GUARD FAIL" in line), None)
+        if first_hang is not None:
+            warn(first_hang)
+        warn("\n".join(lines[-25:]))
     return ok, passed, failed
 
 
