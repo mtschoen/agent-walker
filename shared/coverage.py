@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -349,6 +350,43 @@ def cov_rust() -> Result | None:
 # --------------------------------------------------------------------------- #
 # C++ — clang source-based coverage
 # --------------------------------------------------------------------------- #
+_FETCHCONTENT_SOURCE_VARIABLES = (
+    ("WALKER_ZSTD_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_ZSTD"),
+    ("WALKER_SIMDJSON_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_SIMDJSON"),
+)
+
+
+def fetchcontent_source_arguments(environ: dict[str, str]) -> list[str]:
+    """CMake flags that point FetchContent at pre-provisioned source trees.
+
+    ci/baked-toolchain.sh exports WALKER_ZSTD_SOURCE_DIR and
+    WALKER_SIMDJSON_SOURCE_DIR on a fleet runner whose image bakes the pinned
+    trees; with them set CMake never contacts github.com. Unset (a developer's
+    machine) FetchContent downloads as before, and an empty override clears any
+    provisioned path cached by an earlier configure; the CI workflow, not this
+    function, fails a runner that lacks the trees.
+    """
+    return [
+        f"-D{cmake_variable}={environ.get(variable, '')}"
+        for variable, cmake_variable in _FETCHCONTENT_SOURCE_VARIABLES
+    ]
+
+
+def vendored_source_pattern(environ: dict[str, str]) -> str:
+    """Regex alternation matching every vendored C++ source path.
+
+    A downloaded dependency lives under build/_deps. A pre-provisioned tree
+    (WALKER_*_SOURCE_DIR) is compiled from where the runner image put it, so
+    without its own entry its lines would join the coverage denominator.
+    """
+    patterns = ["_deps/"]
+    for variable, _cmake_variable in _FETCHCONTENT_SOURCE_VARIABLES:
+        directory = environ.get(variable, "").rstrip("/")
+        if directory:
+            patterns.append(re.escape(directory + "/"))
+    return "|".join(patterns)
+
+
 def cov_cpp() -> Result | None:
     if not (
         _have("clang++")
@@ -376,6 +414,7 @@ def cov_cpp() -> Result | None:
         "-DWALKER_COVERAGE=ON",
         "-DWALKER_BUILD_TESTS=ON",
     ]
+    cmake_args.extend(fetchcontent_source_arguments(os.environ))
     # Reuse already-fetched simdjson if a normal build tree has it.
     fetched = CPP_DIR / "build" / "_deps"
     if fetched.is_dir():
@@ -413,6 +452,7 @@ def cov_cpp() -> Result | None:
     # as its own instantiation: a line missed in just one copy reports as
     # missed even when the other copy ran it.
     per_file_lines: dict[str, dict[int, bool]] = {}
+    vendored = vendored_source_pattern(os.environ)
     for obj in (binary, test_binary):
         with phase(f"llvm-cov export {obj.name}"):
             export_json = run(
@@ -421,11 +461,11 @@ def cov_cpp() -> Result | None:
                     "export",
                     str(obj),
                     f"-instr-profile={profdata}",
-                    "-ignore-filename-regex=_deps/|tests/",
+                    f"-ignore-filename-regex={vendored}|tests/",
                 ]
             ).stdout
             _accumulate_region_lines(
-                export_json, per_file_lines, exclude=r"_deps/|/tests/"
+                export_json, per_file_lines, exclude=rf"{vendored}|/tests/"
             )
     covered, total, files = _summarize_lines(per_file_lines)
     return Result("cpp", "lines", covered, total, files, ok, passed, failed)

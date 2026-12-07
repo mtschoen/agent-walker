@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -32,6 +33,8 @@ class BakedToolchainTests(unittest.TestCase):
             github_path_path = temporary_path / "github_path"
             github_output_path.touch()
             github_path_path.touch()
+            github_environment_path = temporary_path / "github_env"
+            github_environment_path.touch()
 
             effective_runner_temp = (
                 runner_temp if runner_temp is not None else temporary_path / "runner_temp"
@@ -42,6 +45,7 @@ class BakedToolchainTests(unittest.TestCase):
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "GITHUB_OUTPUT": str(github_output_path),
                 "GITHUB_PATH": str(github_path_path),
+                "GITHUB_ENV": str(github_environment_path),
                 "RUNNER_TEMP": str(effective_runner_temp),
                 "TMPDIR": str(effective_runner_temp),
             }
@@ -61,6 +65,7 @@ class BakedToolchainTests(unittest.TestCase):
 
             output_content = github_output_path.read_text(encoding="utf-8")
             path_content = github_path_path.read_text(encoding="utf-8")
+            self.last_environment_content = github_environment_path.read_text(encoding="utf-8")
 
             return (
                 completed_process.returncode,
@@ -302,6 +307,64 @@ class BakedToolchainTests(unittest.TestCase):
                     self.assertEqual(returncode, 0)
                     self.assertEqual(output_content, expected_output)
                     self.assertEqual(path_content, "")
+
+    def test_detects_baked_source_trees(self) -> None:
+        cmake_text = (REPO_ROOT / "cpp" / "CMakeLists.txt").read_text(encoding="utf-8")
+        pins = dict(
+            re.findall(
+                r"FetchContent_Declare\(\s*(\w+)\s.*?GIT_TAG v([0-9.]+)", cmake_text, re.S
+            )
+        )
+        zstd, simdjson = pins["zstd"], pins["simdjson"]
+        good_changelog = f"V{zstd} (date)\n"
+        good_header = f'#define SIMDJSON_VERSION "{simdjson}"\n'
+        cases = [
+            ("matching", zstd, good_changelog, simdjson, good_header, True, True),
+            ("zstd_version_not_first_line", zstd, f"V9.9.9 (date)\nV{zstd} (old)\n", simdjson, good_header, False, True),
+            ("simdjson_header_wrong", zstd, good_changelog, simdjson, '#define SIMDJSON_VERSION "0.0.1"\n', True, False),
+            ("image_version_differs_from_cmake_pin", "0.0.1", "V0.0.1 (date)\n", "0.0.1", '#define SIMDJSON_VERSION "0.0.1"\n', False, False),
+        ]
+        for case_name, zstd_tree, changelog, simdjson_tree, header, zstd_ok, simdjson_ok in cases:
+            with self.subTest(case_name=case_name), tempfile.TemporaryDirectory() as temporary_directory:
+                root = Path(temporary_directory)
+                zstd_root = root / f"zstd-source-{zstd_tree}"
+                simdjson_root = root / f"simdjson-source-{simdjson_tree}"
+                (simdjson_root / "include" / "simdjson").mkdir(parents=True)
+                zstd_root.mkdir()
+                (zstd_root / "CHANGELOG").write_text(changelog, encoding="utf-8")
+                (simdjson_root / "include" / "simdjson" / "simdjson_version.h").write_text(
+                    header, encoding="utf-8"
+                )
+                image_environment_path = root / "image.env"
+                image_environment_path.write_text(
+                    f"FLEET_ZSTD_SOURCE_VERSION={zstd_tree}\n"
+                    f"FLEET_SIMDJSON_SOURCE_VERSION={simdjson_tree}\n",
+                    encoding="utf-8",
+                )
+                returncode, _stdout, _stderr, output_content, _path = self.run_script(
+                    ["zstd_source", "simdjson_source"],
+                    image_environment=image_environment_path,
+                    extra_environment={"FLEET_SOURCE_ROOT": root.as_posix()},
+                )
+                self.assertEqual(returncode, 0)
+                self.assertEqual(
+                    output_content,
+                    f"zstd_source={str(zstd_ok).lower()}\nsimdjson_source={str(simdjson_ok).lower()}\n",
+                )
+                expected_environment = ""
+                if zstd_ok:
+                    expected_environment += f"WALKER_ZSTD_SOURCE_DIR={root.as_posix()}/{zstd_root.name}\n"
+                if simdjson_ok:
+                    expected_environment += f"WALKER_SIMDJSON_SOURCE_DIR={root.as_posix()}/{simdjson_root.name}\n"
+                self.assertEqual(self.last_environment_content, expected_environment)
+
+    def test_reports_false_for_source_trees_outside_fleet_image(self) -> None:
+        returncode, _stdout, _stderr, output_content, _path = self.run_script(
+            ["zstd_source", "simdjson_source"]
+        )
+        self.assertEqual(returncode, 0)
+        self.assertEqual(output_content, "zstd_source=false\nsimdjson_source=false\n")
+        self.assertEqual(self.last_environment_content, "")
 
 
 if __name__ == "__main__":

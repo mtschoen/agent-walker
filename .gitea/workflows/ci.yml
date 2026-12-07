@@ -155,6 +155,19 @@ jobs:
             grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
           done
 
+      - name: Put the baked C++ source trees in the environment
+        # The C++ build takes simdjson and zstd from the runner image
+        # (WALKER_*_SOURCE_DIR, passed to CMake by shared/coverage.py), never
+        # from github.com. A runner whose image lacks the pinned trees is a
+        # provisioning bug: fail here instead of letting CMake download.
+        if: env.RUN_CPP == 'true'
+        shell: bash
+        run: |
+          bash ci/baked-toolchain.sh zstd_source simdjson_source
+          for tool in zstd_source simdjson_source; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool at the version cpp/CMakeLists.txt pins; rebuild the runner image (packages/local_ci/runner/linux/image in schoen-lab), do not fetch from github.com" >&2; exit 1; }
+          done
+
       - name: Run conformance and coverage gate
         # Target is the strict 100% gate (no flags). TEMPORARY baseline
         # mode (2026-06-10): rust/go report 100% on llamabox but 99.64/99.62

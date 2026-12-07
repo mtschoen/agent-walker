@@ -4,7 +4,11 @@
 # download them (schoen-lab#3353).
 #
 # Usage: ci/baked-toolchain.sh TOOL... where each TOOL is one of uv, node,
-# python, shellcheck, markdownlint_cli2, kcov, php, dotnet, go, rust and zig.
+# python, shellcheck, markdownlint_cli2, kcov, php, dotnet, go, rust, zig,
+# zstd_source and simdjson_source (the last two are source trees, not
+# executables: a baked tree at the version cpp/CMakeLists.txt pins is exported
+# as WALKER_ZSTD_SOURCE_DIR / WALKER_SIMDJSON_SOURCE_DIR through $GITHUB_ENV,
+# under ${FLEET_SOURCE_ROOT:-/opt/fleet}, which shared/coverage.py passes to CMake as FETCHCONTENT_SOURCE_DIR_*).
 # It writes
 # TOOL=true|false to $GITHUB_OUTPUT. A baked
 # node, or a virtual environment over a baked python, is also prepended to
@@ -65,6 +69,33 @@ baked_rust() {
     && printf '%s\n' "$cargo_home/bin" "$rust_bin" "$rust_home/cargo/bin" >> "$GITHUB_PATH" \
     && printf '%s\n' "RUSTUP_HOME=$rust_home/rustup" "CARGO_HOME=$cargo_home" \
       "RUSTUP_TOOLCHAIN=$toolchain" "RUSTUP_AUTO_INSTALL=0" >> "${GITHUB_ENV:?}"
+}
+
+# The tag cpp/CMakeLists.txt pins for one FetchContent dependency, without the
+# leading v: the CMake file stays the one place a version is written, so a
+# baked tree of any other version must not satisfy the job.
+required_cpp_tag() {
+  local cmake_lists
+  cmake_lists="$(dirname "${BASH_SOURCE[0]}")/../cpp/CMakeLists.txt"
+  [[ -f "$cmake_lists" ]] || return 0
+  awk -v name="$1" '
+    /^FetchContent_Declare[(]/ { want = 1; in_block = 0; next }
+    want && $1 == name { in_block = 1; want = 0; next }
+    in_block && $1 == "GIT_TAG" { sub(/^v/, "", $2); print $2; exit }
+  ' "$cmake_lists"
+}
+
+# Baked source tree: the first <lines> lines of <root>/<marker> must contain
+# <expected> (zstd's CHANGELOG carries the version on its first line, so an
+# older entry of a newer tree cannot match), and the tree version must equal
+# the CMake pin. Exports <variable> on success.
+baked_source_tree() {
+  local name="$1" version="$2" marker="$3" lines="$4" expected="$5" variable="$6" required root
+  required="$(required_cpp_tag "$name")"
+  root="${FLEET_SOURCE_ROOT:-/opt/fleet}/$name-source-$version"
+  [[ -n "$version" && -n "$required" && "$version" == "$required" ]] \
+    && head -n "$lines" "$root/$marker" 2> /dev/null | grep -qF -- "$expected" \
+    && printf '%s\n' "$variable=$root" >> "${GITHUB_ENV:?}"
 }
 
 baked() {
@@ -157,6 +188,15 @@ baked() {
         && version="$(version_output "$zig_bin/zig" version)" \
         && [[ "$version" == "$FLEET_ZIG_VERSION" ]] \
         && printf '%s\n' "$zig_bin" >> "$GITHUB_PATH"
+      ;;
+    zstd_source)
+      baked_source_tree zstd "${FLEET_ZSTD_SOURCE_VERSION:-}" CHANGELOG 1 \
+        "V${FLEET_ZSTD_SOURCE_VERSION:-} " WALKER_ZSTD_SOURCE_DIR
+      ;;
+    simdjson_source)
+      baked_source_tree simdjson "${FLEET_SIMDJSON_SOURCE_VERSION:-}" \
+        include/simdjson/simdjson_version.h 1000 \
+        "#define SIMDJSON_VERSION \"${FLEET_SIMDJSON_SOURCE_VERSION:-}\"" WALKER_SIMDJSON_SOURCE_DIR
       ;;
     *)
       printf 'unknown toolchain: %s\n' "$1" >&2

@@ -189,6 +189,53 @@ class MainTests(unittest.TestCase):
         self.assertEqual(selected, ["go", "rust"])
 
 
+class FetchContentSourceArgumentsTests(unittest.TestCase):
+    def test_both_trees_become_cmake_source_dir_flags(self) -> None:
+        arguments = walker_coverage.fetchcontent_source_arguments(
+            {"WALKER_ZSTD_SOURCE_DIR": "/z", "WALKER_SIMDJSON_SOURCE_DIR": "/s"}
+        )
+        self.assertEqual(
+            arguments,
+            ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=/z", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON=/s"],
+        )
+
+    def test_unset_or_empty_variables_clear_stale_cmake_overrides(self) -> None:
+        configured = walker_coverage.fetchcontent_source_arguments(
+            {"WALKER_ZSTD_SOURCE_DIR": "/z", "WALKER_SIMDJSON_SOURCE_DIR": "/s"}
+        )
+        self.assertEqual(len(configured), 2)
+        self.assertEqual(
+            walker_coverage.fetchcontent_source_arguments({}),
+            ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON="],
+        )
+        self.assertEqual(
+            walker_coverage.fetchcontent_source_arguments({"WALKER_ZSTD_SOURCE_DIR": ""}),
+            ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON="],
+        )
+
+
+class VendoredSourcePatternTests(unittest.TestCase):
+    def test_provisioned_trees_are_excluded_beside_downloaded_dependencies(self) -> None:
+        import re
+
+        pattern = re.compile(
+            walker_coverage.vendored_source_pattern(
+                {
+                    "WALKER_ZSTD_SOURCE_DIR": "/opt/fleet/zstd-source-1.5.7",
+                    "WALKER_SIMDJSON_SOURCE_DIR": "/opt/fleet/simdjson-source-4.6.4/",
+                }
+            )
+        )
+        self.assertTrue(pattern.search("/opt/fleet/zstd-source-1.5.7/lib/common/entropy_common.c"))
+        self.assertTrue(pattern.search("/opt/fleet/simdjson-source-4.6.4/src/simdjson.cpp"))
+        self.assertTrue(pattern.search("/workspace/cpp/build/_deps/zstd-src/lib/zstd.h"))
+        self.assertFalse(pattern.search("/workspace/cpp/src/main.cpp"))
+        self.assertFalse(pattern.search("/opt/fleet/zstd-source-1x5x7/lib/zstd.h"))
+
+    def test_without_provisioned_trees_only_downloaded_dependencies_match(self) -> None:
+        self.assertEqual(walker_coverage.vendored_source_pattern({}), "_deps/")
+
+
 class CollectLanguageTests(unittest.TestCase):
     def test_failed_command_becomes_a_skipped_result_with_output_logged(self) -> None:
         error = subprocess.CalledProcessError(
