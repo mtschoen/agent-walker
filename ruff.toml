@@ -1,15 +1,13 @@
 # Minimal ruff config for agent-walker's Python surface (search/, shared/).
 # This repo has no pre-existing lint baseline (it's primarily Rust/C++/Go/Zig
-# with a thin Python layer; AGENTS.md says "No lint gate in CI yet"). This
-# file adds ONLY the TID251 raw-subprocess ban.
+# with a thin Python layer). The quality job enforces only these TID251 bans.
 #
 # `select = ["TID251"]` rather than `extend-select`: with no prior config,
 # ruff's *implicit* select defaults to ["E4", "E7", "E9", "F"], so
 # extend-select would silently turn that default set into an enforced gate
 # too and surface pre-existing, unrelated findings (E402/F541/F401 -- none
-# touching subprocess). An explicit `select` naming only TID251 is what
-# actually keeps this repo's lint surface at "just the subprocess ban", per
-# the ask not to impose a broader baseline here.
+# touching the banned APIs). An explicit `select` naming only TID251 keeps
+# this repo's lint surface at the requested bans without a broader baseline.
 
 [lint]
 select = ["TID251"]
@@ -20,6 +18,13 @@ select = ["TID251"]
 "subprocess.call".msg = "Use process_safe.run_inherit. See shared/process_safe.py."
 "subprocess.check_call".msg = "Use process_safe.run_inherit. See shared/process_safe.py."
 "subprocess.check_output".msg = "Use process_safe.run_captured. See shared/process_safe.py."
+"time.sleep".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"time.time".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"time.monotonic".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"time.perf_counter".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"datetime.datetime.now".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"datetime.datetime.utcnow".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
+"datetime.date.today".msg = "Tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148."
 
 [lint.per-file-ignores]
 # The sanctioned subprocess home (see its module docstring) -- TID251 exists

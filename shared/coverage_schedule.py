@@ -77,7 +77,7 @@ def phase(label: str) -> Iterator[None]:
     shows where its time went.
     """
     current = getattr(_bound, "output", None)
-    clock = current.clock if current is not None else time.monotonic
+    clock = current.clock if current is not None else time.monotonic  # noqa: TID251 - phase timer output, printed and never asserted
     prefix = f"{current.lang}: " if current is not None else ""
     started = clock()
     try:
@@ -91,7 +91,7 @@ def run_collectors(
     work: Callable[[str], T],
     *,
     jobs: int,
-    clock: Clock = time.monotonic,
+    clock: Clock = time.monotonic,  # noqa: TID251 - phase timer output, printed and never asserted
 ) -> list[T]:
     """Run ``work(name)`` for every name and return results in ``names`` order.
 

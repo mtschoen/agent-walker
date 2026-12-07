@@ -71,6 +71,9 @@ jobs:
           test "$(pnpm --version)" = "12.14.0"
           (cd "$RUNNER_TEMP/aislop" && pnpm install --prefer-offline --frozen-lockfile)
 
+      - name: Run Python lint
+        run: ruff check --no-cache .
+
       - name: Run aislop quality gate
         run: node "$RUNNER_TEMP/aislop/dist/cli.js" ci .
 

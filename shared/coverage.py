@@ -647,7 +647,9 @@ def write_summary_json(results: list[Result]) -> None:
 
 def write_report(results: list[Result]) -> None:
     short, branch = git_describe()
-    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ts = datetime.now(timezone.utc).isoformat(  # noqa: TID251 - report timestamp
+        timespec="seconds"
+    )
     measured = [r for r in results if r.total > 0]
     all_100 = bool(measured) and all(r.covered == r.total for r in measured)
     conformance_ok = all(r.conformance_ok for r in results if r.note == "")

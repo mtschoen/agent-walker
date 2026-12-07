@@ -1204,6 +1204,7 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 pub fn run(raw: &[String]) {
+    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
     let started = Instant::now();
     let args = match parse_args(raw) {
         Ok(a) => a,
@@ -1331,6 +1332,7 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
+        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
         let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1603,11 +1605,7 @@ mod tests {
         fs::create_dir_all(&slug).unwrap();
         fs::write(slug.join("sid-1.jsonl"), b"").unwrap();
         // Cutoff far in the future → entry is filtered out.
-        let far_future = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64()
-            + 1e9;
+        let far_future = 1.0e12;
         let tagged = TranscriptRoot {
             path: root.clone(),
             format: TranscriptFormat::ClaudeCode,
@@ -1667,10 +1665,7 @@ mod tests {
             .next()
             .expect("one entry");
 
-        let cutoff = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let cutoff = 1_700_000_000.0;
         // duration_since(UNIX_EPOCH) fails for pre-epoch mtime, so mtime_pruned
         // must return false (include the file, don't prune it).
         assert!(

@@ -266,7 +266,7 @@ def run_board(
     runs: int,
     *,
     runner: Runner = default_runner,
-    timer: Callable[[], float] = time.perf_counter,
+    timer: Callable[[], float] = time.perf_counter,  # noqa: TID251 - benchmark default
     drop_caches: Callable[[], None] = drop_page_cache,
     progress: Callable[[str], None] = lambda message: None,
 ) -> dict:

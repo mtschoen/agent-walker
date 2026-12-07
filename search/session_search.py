@@ -264,7 +264,7 @@ def _run_agent_search(
         raise ValueError("limit must be at least 1")
     if options.context_turns < 0:
         raise ValueError("context_turns must not be negative")
-    started = time.monotonic()
+    started = time.monotonic()  # noqa: TID251 - feeds only the stripped elapsed_ms field
     results: dict[str, dict[str, Any]] = {}
     failures: dict[str, str] = {}
     for provider, transcript_format in native_formats.items():
@@ -306,7 +306,7 @@ def _run_agent_search(
         results,
         options.limit,
         options.count_only,
-        int((time.monotonic() - started) * 1000),
+        int((time.monotonic() - started) * 1000),  # noqa: TID251 - feeds only the stripped elapsed_ms field
     )
     return merged
 

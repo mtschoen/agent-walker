@@ -1,0 +1,8 @@
+# Wall-clock bans (agent-walker issue 148): tests must not depend on real
+# time. A sanctioned site carries
+# #[expect(clippy::disallowed_methods, reason = "...")] at the narrowest scope.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "inject the clock or pass --now; see issue 148" },
+    { path = "std::time::Instant::now", reason = "inject the clock or pass --now; see issue 148" },
+    { path = "std::thread::sleep", reason = "tests must not sleep; inject the clock; see issue 148" },
+]

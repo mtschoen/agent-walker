@@ -438,7 +438,7 @@ def search(options: SearchOptions) -> dict[str, Any]:
         raise OpenCodeSearchError("context_turns must not be negative")
     if options.role not in {"user", "assistant", "both"}:
         raise OpenCodeSearchError(f"unknown role: {options.role}")
-    started = time.monotonic()
+    started = time.monotonic()  # noqa: TID251 - elapsed output only
     database = resolve_database(options.db_path)
     if database is None:
         candidates = ", ".join(
@@ -485,12 +485,16 @@ def search(options: SearchOptions) -> dict[str, Any]:
             f"cannot read OpenCode database {database}: {error}"
         ) from error
     all_hits, sessions_matched = _build_hits(
-        messages, options, pattern, database, time.time()
+        messages,
+        options,
+        pattern,
+        database,
+        time.time(),  # noqa: TID251 - reference time for relative date filters
     )
     total_hits = len(all_hits)
     truncated = total_hits > options.limit
     returned_hits = [] if options.count_only else all_hits[: options.limit]
-    elapsed_ms = int((time.monotonic() - started) * 1000)
+    elapsed_ms = int((time.monotonic() - started) * 1000)  # noqa: TID251 - elapsed output only
     summary_hits = total_hits if options.count_only else len(returned_hits)
     return {
         "hits": returned_hits,

@@ -364,6 +364,7 @@ fn discover_latest_paths(
 }
 
 pub fn run_latest(args: &[String]) {
+    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
     let started = Instant::now();
     let parsed = match parse_latest_args(args) {
         Ok(a) => a,
@@ -506,6 +507,7 @@ fn bias_factor(pairs: &[(f64, f64)]) -> Option<f64> {
 }
 
 pub fn run_history(args: &[String]) {
+    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
     let started = Instant::now();
     let parsed = match parse_history_args(args) {
         Ok(a) => a,
@@ -641,6 +643,7 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
+        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())

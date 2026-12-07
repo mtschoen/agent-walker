@@ -228,6 +228,7 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
+        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
         let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -302,11 +303,7 @@ mod tests {
         fs::create_dir_all(&subagents).unwrap();
         fs::write(subagents.join("agent-a.jsonl"), b"").unwrap();
 
-        let far_future = (SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0))
-            + 1e9;
+        let far_future = 1.0e12;
         let resolved = [crate::walker_roots::ResolvedRoot {
             path: root.clone(),
             from_archive: false,
@@ -399,13 +396,10 @@ mod tests {
             .next()
             .expect("one entry");
 
-        // Positive cutoff: a normal "now" timestamp. duration_since(UNIX_EPOCH)
+        // Positive cutoff: a fixed, ordinary timestamp. duration_since(UNIX_EPOCH)
         // will fail for the pre-epoch mtime, so entry_mtime_before must return
         // false (include the file) rather than treating it as old.
-        let cutoff = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let cutoff = 1_700_000_000.0;
         assert!(
             !entry_mtime_before(&entry, cutoff),
             "pre-epoch mtime should fall through to false (err on inclusion)"

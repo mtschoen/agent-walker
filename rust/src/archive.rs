@@ -138,6 +138,7 @@ mod tests {
     fn temporary_directory(suffix: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
         let process_id = std::process::id();
+        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
         let nanoseconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())

@@ -127,9 +127,15 @@ fn append_bad_lines(path: &std::path::Path) -> io::Result<()> {
         .write_all(b"\r\n\x7bbad json\n\xff\n\n")
 }
 
+#[expect(clippy::disallowed_methods, reason = "the elapsed_ms start the harness strips; no test asserts on it")]
+fn started() -> Instant {
+    Instant::now()
+}
+
 // Unique per call, like the other modules' tempdir_path helpers: a stale
 // directory left by a crashed run whose pid is later reused cannot collide.
 fn tempdir(label: &str) -> PathBuf {
+    #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
@@ -238,7 +244,7 @@ fn output_merges_groups_and_includes_turns_after_now_in_the_last_bucket() {
             archive_roots: vec![],
             read_config: false,
         },
-        Instant::now(),
+        started(),
     )
     .unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -262,7 +268,7 @@ fn missing_root_with_default_now_emits_a_zero_bucket() {
             archive_roots: vec![],
             read_config: false,
         },
-        Instant::now(),
+        started(),
     )
     .unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -297,7 +303,7 @@ fn the_parent_copy_of_a_duplicated_id_counts_before_the_subagent_copy() {
             archive_roots: vec![],
             read_config: false,
         },
-        Instant::now(),
+        started(),
     )
     .unwrap();
     fs::remove_dir_all(root).unwrap();

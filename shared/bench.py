@@ -131,7 +131,7 @@ def corpus_context(manifest: dict, corpus_dir: Path) -> dict:
 
 
 def live_context() -> dict:
-    now = time.time()
+    now = time.time()  # noqa: TID251 - live benchmark window
     return {
         "live": True,
         "root": None,
@@ -197,9 +197,10 @@ def build_cmd(binary: Path, mode: str, ctx: dict) -> list:
 
 def run_once(cmd: list):
     """One timed invocation. Returns (wall_ms, stdout, err)."""
-    t0 = time.perf_counter()
+    t0 = time.perf_counter()  # noqa: TID251 - real benchmark elapsed time
     result = run_captured(cmd, timeout=60)
-    wall = (time.perf_counter() - t0) * 1000
+    ended = time.perf_counter()  # noqa: TID251 - real benchmark elapsed time
+    wall = (ended - t0) * 1000
     if result.returncode != 0:
         return None, None, result.stderr
     return wall, result.stdout, None

@@ -258,6 +258,7 @@ pub(crate) fn default_projects_root() -> PathBuf {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the default when --now is omitted; every time-dependent mode accepts --now")]
 pub(crate) fn current_unix() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -319,6 +320,7 @@ fn walk_pool() -> rayon::ThreadPool {
 }
 
 fn run_cost(args: &[String]) {
+    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
     let started = Instant::now();
     let parsed = match parse_cost_args(args) {
         Ok(a) => a,
@@ -418,6 +420,7 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
+        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
         let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
