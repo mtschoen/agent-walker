@@ -94,8 +94,9 @@ If you change a fixture, regenerate the expected files via the matching
 
 ## Linting / static analysis
 
-CI runs `aislop ci .` before the Linux and Windows test jobs. The
-per-implementation commands below remain the deeper language-specific checks:
+CI runs `aislop ci .` independently of the Linux and Windows test jobs, which
+wait only for implementation selection. The per-implementation commands below
+remain the deeper language-specific checks:
 
 - **C++** — `clang-tidy` against the compile DB, scoped to our TUs with
   simdjson headers filtered out. **Windows caveat:** the Visual Studio CMake

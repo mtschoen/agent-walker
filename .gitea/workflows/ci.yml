@@ -123,7 +123,7 @@ jobs:
 
   test-linux:
     name: Build + Conformance (Linux)
-    needs: [quality, detect-changes]
+    needs: [detect-changes]
     if: needs.detect-changes.outputs.any == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -211,7 +211,7 @@ jobs:
 
   test-windows:
     name: Build + Conformance (Windows)
-    needs: [quality, detect-changes]
+    needs: [detect-changes]
     if: vars.WINDOWS_CI != 'off' && needs.detect-changes.outputs.any == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
@@ -245,30 +245,15 @@ jobs:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
 
-      - name: Build Rust
-        if: needs.detect-changes.outputs.rust == 'true'
+      - name: Test build launcher failure reporting
         shell: pwsh
-        working-directory: rust
-        run: cargo build --release
+        run: python -m unittest ci.test_build_windows -v
 
-      - name: Build C++
-        if: needs.detect-changes.outputs.cpp == 'true'
+      - name: Build selected implementations (concurrently)
+        # The builds are independent, so ci/build-windows.ps1 runs them at
+        # the same time and prints each one's output in its own group.
         shell: pwsh
-        run: |
-          cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp\build --config Release -j
-
-      - name: Build Go
-        if: needs.detect-changes.outputs.go == 'true'
-        shell: pwsh
-        working-directory: go
-        run: go build -o walker.exe .
-
-      - name: Build Zig
-        if: needs.detect-changes.outputs.zig == 'true'
-        shell: pwsh
-        working-directory: zig
-        run: zig build
+        run: ./ci/build-windows.ps1
 
       - name: Verify selected binaries built
         shell: pwsh
