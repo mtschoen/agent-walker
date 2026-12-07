@@ -242,8 +242,28 @@ jobs:
             Write-Host "=== vswhere: MISSING ==="
           }
 
-      - uses: actions/setup-go@v5
+      - name: Probe provisioned Go
+        id: provisioned-go
         if: needs.detect-changes.outputs.go == 'true'
+        # Uses the runner's tool-store Go when it satisfies go/go.mod and the
+        # module cache already holds the dependencies; otherwise setup-go runs.
+        shell: pwsh
+        run: |
+          . ./ci/provisioned-toolchains.ps1
+          $selection = Select-ProvisionedGo $env:SCHOEN_LAB_TOOL_STORE_ROOT 'go/go.mod' (Resolve-Path 'go').Path
+          Write-Host $selection.Message
+          if ($selection.Directory) {
+            Add-Content -Path $env:GITHUB_PATH -Value $selection.Directory
+            Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
+            Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'provisioned=true'
+          } else {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'provisioned=false'
+          }
+          exit 0
+
+      - uses: actions/setup-go@v5
+        if: needs.detect-changes.outputs.go == 'true' && steps.provisioned-go.outputs.provisioned != 'true'
         with:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum

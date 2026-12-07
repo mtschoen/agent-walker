@@ -5,10 +5,15 @@
 # output redirected to files, so the log can print each build in its own
 # group instead of interleaved. The script exits 1 if any build fails and
 # names the failing languages.
+#
+# Runner-provisioned inputs (C++ dependency sources, a persistent Rust target
+# directory) are used when present and logged either way; see
+# ci/provisioned-toolchains.ps1. A missing input never fails the build.
 
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'provisioned-toolchains.ps1')
 $logDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("walker-build-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $logDirectory | Out-Null
 
@@ -17,7 +22,20 @@ function Resolve-Executable([string] $name) {
 }
 
 $definitions = @()
+$cargoTarget = $null
 if ($env:RUN_RUST -eq 'true') {
+    $rustcVersion = $null
+    if ($env:SCHOEN_LAB_BUILD_CACHE_ROOT) {
+        try { $rustcVersion = (& (Resolve-Executable 'rustc') -V | Select-Object -First 1) } catch { $rustcVersion = $null }
+    }
+    $cargoTarget = Get-CargoTargetDirectory $env:SCHOEN_LAB_BUILD_CACHE_ROOT $rustcVersion (Join-Path $repositoryRoot 'rust/Cargo.lock')
+    Write-Host $cargoTarget.Message
+    if ($cargoTarget.Directory) {
+        # Child builds inherit the environment, so cargo picks this up.
+        $env:CARGO_TARGET_DIR = $cargoTarget.Directory
+        $removed = Remove-StaleCargoTargets $cargoTarget.Parent $cargoTarget.Directory ([datetime]::UtcNow)
+        if ($removed.Count -gt 0) { Write-Host "Rust target cache: removed stale $($removed -join ', ')" }
+    }
     $definitions += @{
         Name = 'Rust'; File = (Resolve-Executable 'cargo'); Arguments = @('build', '--release')
         Directory = (Join-Path $repositoryRoot 'rust')
@@ -25,7 +43,10 @@ if ($env:RUN_RUST -eq 'true') {
 }
 if ($env:RUN_CPP -eq 'true') {
     # Configure then build, as one unit.
-    $cppCommand = 'cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release; ' +
+    $cppSources = Get-CppSourceArguments $env:SCHOEN_LAB_TOOL_STORE_ROOT (Join-Path $repositoryRoot 'cpp/CMakeLists.txt')
+    Write-Host $cppSources.Message
+    $cppSourceText = ($cppSources.Arguments | ForEach-Object { " '" + ($_ -replace "'", "''") + "'" }) -join ''
+    $cppCommand = "cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release$cppSourceText; " +
         'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ' +
         'cmake --build cpp\build --config Release -j; exit $LASTEXITCODE'
     $definitions += @{
@@ -86,6 +107,19 @@ foreach ($build in $builds) {
     Write-Host '::endgroup::'
     Write-Host "$($build.Name): exit $exitCode in $elapsedSeconds s"
     if ($exitCode -ne 0) { $failed += $build.Name }
+    elseif ($build.Name -eq 'Rust' -and $cargoTarget -and $cargoTarget.Directory) {
+        # Conformance and the verify step look in rust\target\release.
+        $builtBinary = Join-Path $cargoTarget.Directory 'release/walker.exe'
+        $defaultDirectory = Join-Path $repositoryRoot 'rust/target/release'
+        if (Test-Path $builtBinary) {
+            New-Item -ItemType Directory -Force -Path $defaultDirectory | Out-Null
+            Copy-Item -LiteralPath $builtBinary -Destination $defaultDirectory -Force
+            Write-Host "Rust: copied walker.exe to $defaultDirectory"
+        } else {
+            Write-Host "::error::Rust build succeeded but $builtBinary is missing"
+            $failed += $build.Name
+        }
+    }
 }
 
 Write-Host ("Total wall clock: {0} s" -f [math]::Round($wallClock.Elapsed.TotalSeconds, 1))
@@ -95,3 +129,4 @@ if ($failed.Count -gt 0) {
     Write-Host "::error::Build failed: $($failed -join ', ')"
     exit 1
 }
+exit 0
