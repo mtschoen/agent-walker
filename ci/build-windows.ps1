@@ -7,7 +7,7 @@
 # names the failing languages.
 #
 # Runner-provisioned inputs (C++ dependency sources, a persistent Rust target
-# directory) are used when present and logged either way; see
+# directory, a Zig cache) are used when present and logged either way; see
 # ci/provisioned-toolchains.ps1. A missing input never fails the build.
 
 $ErrorActionPreference = 'Stop'
@@ -61,8 +61,23 @@ if ($env:RUN_GO -eq 'true') {
     }
 }
 if ($env:RUN_ZIG -eq 'true') {
+    $zigExecutable = Resolve-Executable 'zig'
+    $zigVersion = $null
+    if ($env:SCHOEN_LAB_BUILD_CACHE_ROOT) {
+        try { $zigVersion = (& $zigExecutable version | Select-Object -First 1) } catch { $zigVersion = $null }
+    }
+    $zigCache = Get-ZigCacheDirectory $env:SCHOEN_LAB_BUILD_CACHE_ROOT $zigVersion
+    Write-Host $zigCache.Message
+    if ($zigCache.Directory) {
+        # zig build reads ZIG_LOCAL_CACHE_DIR as its default --cache-dir.
+        $env:ZIG_LOCAL_CACHE_DIR = $zigCache.Directory
+        $removed = Remove-StaleCacheDirectories 'Zig cache' $zigCache.Parent $zigCache.Directory ([datetime]::UtcNow)
+        if ($removed.Count -gt 0) { Write-Host "Zig cache: removed stale $($removed -join ', ')" }
+    }
+    # Confirms the compiler version and cache paths of the runner account.
+    try { & $zigExecutable env | Write-Host } catch { Write-Host "zig env failed: $($_.Exception.Message)" }
     $definitions += @{
-        Name = 'Zig'; File = (Resolve-Executable 'zig'); Arguments = @('build')
+        Name = 'Zig'; File = $zigExecutable; Arguments = @('build')
         Directory = (Join-Path $repositoryRoot 'zig')
     }
 }

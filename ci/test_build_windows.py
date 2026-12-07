@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -143,6 +144,46 @@ class BuildWindowsTests(unittest.TestCase):
                 elif copied.exists():
                     copied.unlink()
 
+    def test_cache_root_sets_zig_local_cache_and_survives_zig_env_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            fixtures = base / "bin"
+            fixtures.mkdir()
+            cache_root = base / "cache"
+            cache_root.mkdir()
+            (fixtures / "zig.cmd").write_text(
+                "@echo off\r\n"
+                'if "%1"=="version" (echo 0.17.0& exit /b 0)\r\n'
+                'if "%1"=="env" (echo fixture zig env failed& exit /b 3)\r\n'
+                "echo cache is %ZIG_LOCAL_CACHE_DIR%\r\n"
+                "exit /b 0\r\n",
+                encoding="utf-8",
+            )
+            environment = {
+                **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
+                "SCHOEN_LAB_BUILD_CACHE_ROOT": str(cache_root),
+                "RUN_RUST": "false",
+                "RUN_CPP": "false",
+                "RUN_GO": "false",
+                "RUN_ZIG": "true",
+            }
+            completed = run_captured(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT)],
+                check=False,
+                encoding="utf-8",
+                env=environment,
+                timeout=HANG_GUARD_SECONDS,
+            )
+            output = completed.stdout + completed.stderr
+            self.assertEqual(completed.returncode, 0, output)
+            keys = [entry for entry in (cache_root / "agent-walker" / "zig-cache").iterdir() if entry.is_dir()]
+            self.assertEqual(len(keys), 1, output)
+            self.assertIn(f"Zig cache: using {keys[0]}", output)
+            self.assertIn(f"cache is {keys[0]}", output)
+            self.assertIn("fixture zig env failed", output)
+            self.assertIn("Zig: exit 0", output)
+
     def test_cpp_configure_receives_both_provisioned_source_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -231,8 +272,30 @@ $results.cacheAgain = Get-CargoTargetDirectory $config.cacheRoot 'rustc 1.0.0' $
 $results.cacheOtherLock = Get-CargoTargetDirectory $config.cacheRoot 'rustc 1.0.0' $config.lockB
 $results.cacheOtherRustc = Get-CargoTargetDirectory $config.cacheRoot 'rustc 1.0.1' $config.lockA
 
+$results.zigUnset = Get-ZigCacheDirectory '' '0.17.0'
+$results.zigMissing = Get-ZigCacheDirectory $config.missingRoot '0.17.0'
+$results.zigNoVersion = Get-ZigCacheDirectory $config.cacheRoot ''
+$results.zigBlocked = Get-ZigCacheDirectory $config.blockedCacheRoot '0.17.0'
+$unwritable = Get-Item -LiteralPath $config.zigUnwritable
+$acl = Get-Acl -LiteralPath $unwritable.FullName
+$denyWrite = [System.Security.AccessControl.FileSystemAccessRule]::new(
+    [System.Security.Principal.WindowsIdentity]::GetCurrent().Name,
+    [System.Security.AccessControl.FileSystemRights]::Write,
+    'ContainerInherit,ObjectInherit', 'None', 'Deny')
+$acl.AddAccessRule($denyWrite)
+Set-Acl -LiteralPath $unwritable.FullName -AclObject $acl
+try { $results.zigUnwritable = Get-ZigCacheDirectory $config.unwritableCacheRoot '0.17.0' }
+finally {
+    $null = $acl.RemoveAccessRule($denyWrite)
+    Set-Acl -LiteralPath $unwritable.FullName -AclObject $acl
+}
+$results.zigA = Get-ZigCacheDirectory $config.cacheRoot '0.17.0'
+$results.zigAgain = Get-ZigCacheDirectory $config.cacheRoot '0.17.0'
+$results.zigOtherVersion = Get-ZigCacheDirectory $config.cacheRoot '0.18.0'
+
 $now = [datetime]::Parse($config.now).ToUniversalTime()
 $results.removed = @(Remove-StaleCargoTargets $config.cleanupParent $config.cleanupCurrent $now 14)
+$results.zigRemoved = @(Remove-StaleCacheDirectories 'Zig cache' $config.zigCleanupParent $config.zigCleanupCurrent $now 14)
 $results.removedMissingParent = @(Remove-StaleCargoTargets $config.missingRoot '' $now 14)
 
 function New-GoRunner($versionLine, $listExit) {
@@ -301,6 +364,10 @@ class ProvisionedToolchainTests(unittest.TestCase):
         blocked_cache_root = base / "blocked-cache"
         blocked_cache_root.mkdir()
         (blocked_cache_root / "agent-walker").touch()
+        unwritable_cache_root = base / "unwritable-cache"
+        zig_key = hashlib.sha256(b"0.17.0").hexdigest()[:8]
+        zig_unwritable = unwritable_cache_root / "agent-walker" / "zig-cache" / zig_key
+        zig_unwritable.mkdir(parents=True)
         lock_a = base / "a.lock"
         lock_a.write_text("lock a", encoding="utf-8")
         lock_b = base / "b.lock"
@@ -324,6 +391,13 @@ class ProvisionedToolchainTests(unittest.TestCase):
             _set_time(folder / "release", moment)
             _set_time(folder, moment)
 
+        zig_parent = base / "zig-cleanup" / "agent-walker" / "zig-cache"
+        for name, moment in (("old", old_moment), ("recent", recent_moment), ("current", old_moment)):
+            folder = zig_parent / name / "o"
+            folder.mkdir(parents=True)
+            _set_time(folder, moment)
+            _set_time(zig_parent / name, moment)
+
         go_root = base / "go-root"
         (go_root / "bin").mkdir(parents=True)
         (go_root / "bin" / "go.exe").write_text("", encoding="utf-8")
@@ -338,8 +412,10 @@ class ProvisionedToolchainTests(unittest.TestCase):
             "missingRoot": str(base / "does-not-exist"),
             "cacheRoot": str(cache_root), "lockA": str(lock_a), "lockB": str(lock_b),
             "blockedCacheRoot": str(blocked_cache_root),
+            "unwritableCacheRoot": str(unwritable_cache_root), "zigUnwritable": str(zig_unwritable),
             "now": FIXED_NOW.isoformat(), "cleanupParent": str(parent),
             "cleanupCurrent": str(parent / "current"),
+            "zigCleanupParent": str(zig_parent), "zigCleanupCurrent": str(zig_parent / "current"),
             "goRoot": str(go_root), "goMod": str(go_mod), "goDirectory": str(base),
             "output": str(output),
         }
@@ -357,6 +433,7 @@ class ProvisionedToolchainTests(unittest.TestCase):
         cls.results = json.loads(output.read_text(encoding="utf-8-sig"))
         cls.config = config
         cls.parent = parent
+        cls.zig_parent = zig_parent
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -424,6 +501,34 @@ class ProvisionedToolchainTests(unittest.TestCase):
         remaining = sorted(entry.name for entry in self.parent.iterdir())
         self.assertEqual(remaining, ["current", "old-with-recent-file", "recent"])
         self.assertEqual(self.results["removedMissingParent"], [])
+
+    def test_unavailable_zig_cache_means_no_directory(self) -> None:
+        for case, reason in (
+            ("zigUnset", "is not set"),
+            ("zigMissing", "does not exist"),
+            ("zigNoVersion", "version is unavailable"),
+            ("zigBlocked", "could not create"),
+            ("zigUnwritable", "could not create"),
+        ):
+            with self.subTest(case):
+                result = self.results[case]
+                self.assertIsNone(result["Directory"], result)
+                self.assertIn("Zig cache: not used", result["Message"])
+                self.assertIn(reason, result["Message"])
+
+    def test_zig_cache_key_follows_compiler_version(self) -> None:
+        first = self.results["zigA"]["Directory"]
+        self.assertEqual(first, self.results["zigAgain"]["Directory"])
+        self.assertNotEqual(first, self.results["zigOtherVersion"]["Directory"])
+        self.assertTrue(Path(first).is_dir())
+        self.assertEqual(Path(first).parent, Path(self.results["zigA"]["Parent"]))
+        self.assertEqual(Path(first).parent.parts[-2:], ("agent-walker", "zig-cache"))
+        self.assertIn(f"Zig cache: using {first}", self.results["zigA"]["Message"])
+
+    def test_stale_zig_cache_cleanup_keeps_current_and_recent(self) -> None:
+        self.assertEqual(sorted(self.results["zigRemoved"]), ["old"])
+        remaining = sorted(entry.name for entry in self.zig_parent.iterdir())
+        self.assertEqual(remaining, ["current", "recent"])
 
     def test_go_selected_only_when_suitable_and_modules_cached(self) -> None:
         bin_directory = str(Path(self.config["goRoot"]) / "bin")

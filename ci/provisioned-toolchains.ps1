@@ -133,8 +133,10 @@ function Get-NewestWrite([string] $directory, [datetime] $cutoff) {
     return $newest
 }
 
-function Remove-StaleCargoTargets([string] $parent, [string] $currentDirectory, [datetime] $now, [int] $maximumAgeDays = 14) {
-    # Best effort: never throws. Returns the names of the folders it removed.
+function Remove-StaleCacheDirectories([string] $label, [string] $parent, [string] $currentDirectory, [datetime] $now, [int] $maximumAgeDays = 14) {
+    # Best effort: never throws. Removes sibling key folders under $parent that
+    # have had no write in $maximumAgeDays, never the current one. Returns the
+    # names of the folders it removed.
     $removed = @()
     try {
         if (-not $parent -or -not (Test-Path -LiteralPath $parent -PathType Container)) { return $removed }
@@ -147,10 +149,41 @@ function Remove-StaleCargoTargets([string] $parent, [string] $currentDirectory, 
                     Remove-Item -LiteralPath $sibling.FullName -Recurse -Force -ErrorAction Stop
                     $removed += $sibling.Name
                 }
-            } catch { Write-Host "Rust target cache: could not remove $($sibling.Name): $($_.Exception.Message)" }
+            } catch { Write-Host "${label}: could not remove $($sibling.Name): $($_.Exception.Message)" }
         }
-    } catch { Write-Host "Rust target cache: cleanup skipped: $($_.Exception.Message)" }
+    } catch { Write-Host "${label}: cleanup skipped: $($_.Exception.Message)" }
     return $removed
+}
+
+function Remove-StaleCargoTargets([string] $parent, [string] $currentDirectory, [datetime] $now, [int] $maximumAgeDays = 14) {
+    return Remove-StaleCacheDirectories 'Rust target cache' $parent $currentDirectory $now $maximumAgeDays
+}
+
+function Get-ZigCacheDirectory([string] $cacheRoot, [string] $zigVersion) {
+    # Creates and write-probes the keyed local cache before returning it as usable.
+    # Zig's cache is content addressed; the key only keeps a compiler upgrade
+    # from sharing (and slowly outgrowing) one folder.
+    if (-not $cacheRoot) {
+        return @{ Directory = $null; Parent = $null; Message = 'Zig cache: not used, SCHOEN_LAB_BUILD_CACHE_ROOT is not set' }
+    }
+    if (-not (Test-Path -LiteralPath $cacheRoot -PathType Container)) {
+        return @{ Directory = $null; Parent = $null; Message = 'Zig cache: not used, the cache root does not exist' }
+    }
+    if (-not $zigVersion -or -not $zigVersion.Trim()) {
+        return @{ Directory = $null; Parent = $null; Message = 'Zig cache: not used, the zig version is unavailable' }
+    }
+    $key = Get-ShortHash $zigVersion.Trim()
+    try {
+        $parent = Join-Path (Convert-Path -LiteralPath $cacheRoot -ErrorAction Stop) 'agent-walker/zig-cache'
+        $directory = Join-Path $parent $key
+        $null = [System.IO.Directory]::CreateDirectory($directory)
+        $probe = Join-Path $directory ([System.IO.Path]::GetRandomFileName())
+        try { [System.IO.File]::WriteAllText($probe, '') }
+        finally { [System.IO.File]::Delete($probe) }
+    } catch {
+        return @{ Directory = $null; Parent = $null; Message = "Zig cache: not used, could not create a cache under '${cacheRoot}': $($_.Exception.Message)" }
+    }
+    return @{ Directory = $directory; Parent = $parent; Message = "Zig cache: using $directory" }
 }
 
 function Get-GoDirectiveVersion([string] $goModPath) {
