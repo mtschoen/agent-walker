@@ -304,7 +304,13 @@ def cov_rust() -> Result | None:
     with phase("clean"):
         run([_CARGO, "llvm-cov", "clean", "--workspace"], cwd=RUST_DIR, env=env)
     with phase("build instrumented"):
-        run([_CARGO, "build", "--release", "--locked"], cwd=RUST_DIR, env=env)
+        # --all-targets also builds the unit-test harness in parallel, so the
+        # later `cargo test` finds everything fresh and only runs.
+        run(
+            [_CARGO, "build", "--release", "--locked", "--all-targets"],
+            cwd=RUST_DIR,
+            env=env,
+        )
     ok, passed, failed = run_conformance("rust", env)
     # Also exercise #[cfg(test)] modules. `cargo test --release` produces
     # profraw files under the same LLVM_PROFILE_FILE pattern as the build,
