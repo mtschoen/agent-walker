@@ -162,6 +162,19 @@ Per-impl mechanism (see module docstring for detail):
   `kcov --merge` unions them — kcov's in-place accumulation into a shared
   outdir silently drops lines hit only by earlier runs (verified
   2026-06-10).
+  **Cold Zig global cache:** a fresh `ZIG_GLOBAL_CACHE_DIR` (a scratch
+  `--global-cache-dir`, a new user, a wiped `~/.cache/zig`) makes the first
+  `zig build` compile the build runner and its std dependencies before it
+  reaches our sources. Measured on llamabox (16 cores, load average 25 to 40,
+  Zig 0.17.0, `-j2`): cold, the instrumented build took 153 to 202 s wall
+  and even `zig build -h` took 210 s, while the walker compile itself was 7
+  to 10 s; with the global cache warm and only `.zig-cache` fresh (which
+  `coverage.py` always wipes) the same command took 11 to 13 s. `-j` does not
+  help because the cold work is single-threaded. Check for a cold global
+  cache when a Zig step times out with no output and no `zig-out/bin/walker`:
+  warm it once (`cd zig && zig build -h`) with a persistent
+  `ZIG_GLOBAL_CACHE_DIR` before applying a short deadline. The observed fleet
+  CI build finished in about 12 s; its cache state was not logged.
 
 `WALKER_BIN_<LANG>` env vars (honored by `conformance.find_binary`) point
 the harness at the instrumented builds without clobbering release binaries
