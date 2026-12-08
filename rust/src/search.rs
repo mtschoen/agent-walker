@@ -1204,7 +1204,10 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 pub fn run(raw: &[String]) {
-    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "feeds only the elapsed_ms output field the harness strips"
+    )]
     let started = Instant::now();
     let args = match parse_args(raw) {
         Ok(a) => a,
@@ -1332,7 +1335,10 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "unique temporary directory name; no behaviour depends on the time"
+        )]
         let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())

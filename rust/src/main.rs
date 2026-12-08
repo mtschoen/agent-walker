@@ -258,7 +258,10 @@ pub(crate) fn default_projects_root() -> PathBuf {
     }
 }
 
-#[expect(clippy::disallowed_methods, reason = "the default when --now is omitted; every time-dependent mode accepts --now")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the default when --now is omitted; every time-dependent mode accepts --now"
+)]
 pub(crate) fn current_unix() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -312,7 +315,9 @@ fn main() -> ExitCode {
 }
 
 fn walk_pool() -> rayon::ThreadPool {
-    let workers = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |count| count.get())
+        .min(8);
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()
@@ -320,7 +325,10 @@ fn walk_pool() -> rayon::ThreadPool {
 }
 
 fn run_cost(args: &[String]) {
-    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "feeds only the elapsed_ms output field the harness strips"
+    )]
     let started = Instant::now();
     let parsed = match parse_cost_args(args) {
         Ok(a) => a,
@@ -423,7 +431,10 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "unique temporary directory name; no behaviour depends on the time"
+        )]
         let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -672,6 +683,13 @@ mod tests {
             parsed.archive_roots,
             vec![PathBuf::from("/one"), PathBuf::from("/two")]
         );
-        assert!(parse_cost_args(&[s("--period"), s("60"), s("--win-start"), s("0"), s("--archive-root")]).is_err());
+        assert!(parse_cost_args(&[
+            s("--period"),
+            s("60"),
+            s("--win-start"),
+            s("0"),
+            s("--archive-root")
+        ])
+        .is_err());
     }
 }

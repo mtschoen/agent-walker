@@ -127,7 +127,10 @@ fn append_bad_lines(path: &std::path::Path) -> io::Result<()> {
         .write_all(b"\r\n\x7bbad json\n\xff\n\n")
 }
 
-#[expect(clippy::disallowed_methods, reason = "the elapsed_ms start the harness strips; no test asserts on it")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the elapsed_ms start the harness strips; no test asserts on it"
+)]
 fn started() -> Instant {
     Instant::now()
 }
@@ -135,7 +138,10 @@ fn started() -> Instant {
 // Unique per call, like the other modules' tempdir_path helpers: a stale
 // directory left by a crashed run whose pid is later reused cannot collide.
 fn tempdir(label: &str) -> PathBuf {
-    #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "unique temporary directory name; no behaviour depends on the time"
+    )]
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());

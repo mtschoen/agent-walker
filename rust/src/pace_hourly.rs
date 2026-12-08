@@ -235,7 +235,10 @@ fn usage_error(error: &str) -> i32 {
 }
 
 pub fn run(raw: &[String]) -> i32 {
-    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "feeds only the elapsed_ms output field the harness strips"
+    )]
     let started = Instant::now();
     let args = match parse_args(raw) {
         Ok(Some(args)) => args,

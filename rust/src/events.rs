@@ -296,7 +296,10 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "unique temporary directory name; no behaviour depends on the time"
+        )]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -508,7 +511,14 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
         let records: Vec<_> = records
             .iter()
-            .map(|record| (record.ts, record.model.as_str(), record.usd, record.id.as_str()))
+            .map(|record| {
+                (
+                    record.ts,
+                    record.model.as_str(),
+                    record.usd,
+                    record.id.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             records,

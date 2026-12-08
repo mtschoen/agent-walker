@@ -123,9 +123,9 @@ pub(crate) fn open_transcript(path: &Path) -> Option<TranscriptReader> {
     if is_compressed(path) {
         return read_transcript(path).map(|plain| TranscriptReader::Inflated(Cursor::new(plain)));
     }
-    File::open(path).ok().map(|file| {
-        TranscriptReader::Plain(BufReader::new(file))
-    })
+    File::open(path)
+        .ok()
+        .map(|file| TranscriptReader::Plain(BufReader::new(file)))
 }
 
 #[cfg(test)]
@@ -138,12 +138,17 @@ mod tests {
     fn temporary_directory(suffix: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
         let process_id = std::process::id();
-        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "unique temporary directory name; no behaviour depends on the time"
+        )]
         let nanoseconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
-        path.push(format!("rust-archive-test-{suffix}-{process_id}-{nanoseconds}"));
+        path.push(format!(
+            "rust-archive-test-{suffix}-{process_id}-{nanoseconds}"
+        ));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -172,10 +177,7 @@ mod tests {
         fs::create_dir_all(root.join("chonkers")).unwrap();
         fs::write(root.join("README.txt"), b"not a host").unwrap();
         let expanded = expand_archive_root(&root);
-        assert_eq!(
-            expanded,
-            vec![root.join("chonkers"), root.join("llamabox")]
-        );
+        assert_eq!(expanded, vec![root.join("chonkers"), root.join("llamabox")]);
         let _ = fs::remove_dir_all(&root);
     }
 

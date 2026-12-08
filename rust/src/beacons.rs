@@ -536,7 +536,10 @@ fn find_latest_in_roots(
 }
 
 pub fn run_latest(args: &[String]) {
-    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "feeds only the elapsed_ms output field the harness strips"
+    )]
     let started = Instant::now();
     let parsed = match parse_latest_args(args) {
         Ok(a) => a,
@@ -672,7 +675,10 @@ fn bias_factor(pairs: &[(f64, f64)]) -> Option<f64> {
 }
 
 pub fn run_history(args: &[String]) {
-    #[expect(clippy::disallowed_methods, reason = "feeds only the elapsed_ms output field the harness strips")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "feeds only the elapsed_ms output field the harness strips"
+    )]
     let started = Instant::now();
     let parsed = match parse_history_args(args) {
         Ok(a) => a,
@@ -801,7 +807,10 @@ mod tests {
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        #[expect(clippy::disallowed_methods, reason = "unique temporary directory name; no behaviour depends on the time")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "unique temporary directory name; no behaviour depends on the time"
+        )]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1152,10 +1161,7 @@ mod tests {
         let paths = discover_latest_paths(&resolved, "any-session");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         let _ = fs::remove_dir_all(&root);
-        assert!(
-            paths.is_empty(),
-            "unreadable root should yield no paths"
-        );
+        assert!(paths.is_empty(), "unreadable root should yield no paths");
     }
 
     #[test]
@@ -1164,7 +1170,10 @@ mod tests {
         let bad_slug = root.join("bad-slug");
         fs::write(&bad_slug, b"").unwrap();
         let names = LatestNames {
-            parents: ["target-session.jsonl".into(), "target-session.jsonl.zst".into()],
+            parents: [
+                "target-session.jsonl".into(),
+                "target-session.jsonl.zst".into(),
+            ],
             subagents: [
                 "agent-target-session.jsonl".into(),
                 "agent-target-session.jsonl.zst".into(),
@@ -1179,9 +1188,7 @@ mod tests {
 
     fn beacon_line(ts: &str, kind: &str, eta: Option<f64>, summary: &str) -> String {
         let b = match eta {
-            Some(e) => format!(
-                r#"{{"kind":"{kind}","eta_seconds":{e},"summary":"{summary}"}}"#
-            ),
+            Some(e) => format!(r#"{{"kind":"{kind}","eta_seconds":{e},"summary":"{summary}"}}"#),
             None => format!(r#"{{"kind":"{kind}","summary":"{summary}"}}"#),
         };
         let escaped = b.replace('"', "\\\"");
@@ -1252,20 +1259,35 @@ mod tests {
         let l_tail = beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "tail-win");
         fs::write(&parent_path, format!("{l_high}\n{l_tail}\n")).unwrap();
         fs::write(
-            slug1.join("other").join("subagents").join("agent-sid1.jsonl"),
-            format!("{}\n", beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")),
+            slug1
+                .join("other")
+                .join("subagents")
+                .join("agent-sid1.jsonl"),
+            format!(
+                "{}\n",
+                beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")
+            ),
         )
         .unwrap();
 
         let arch_slug = arch.join("proj-a");
         fs::create_dir_all(&arch_slug).unwrap();
-        let zst_body = format!("{}\n", beacon_line("2025-01-01T00:00:40Z", "report", Some(1.0), "archive-zst"));
+        let zst_body = format!(
+            "{}\n",
+            beacon_line("2025-01-01T00:00:40Z", "report", Some(1.0), "archive-zst")
+        );
         let compressed = zstd::encode_all(zst_body.as_bytes(), 1).unwrap();
         fs::write(arch_slug.join("sid1.jsonl.zst"), &compressed).unwrap();
 
         let roots_live_and_arch = [
-            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
-            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
+            crate::walker_roots::ResolvedRoot {
+                path: root1.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: arch.clone(),
+                from_archive: true,
+            },
         ];
         let (b, _) = resolve_latest(&roots_live_and_arch, "sid1", &re).unwrap();
         assert_eq!(b.summary, "tail-win");
@@ -1281,22 +1303,39 @@ mod tests {
         fs::create_dir_all(&slug2).unwrap();
         fs::write(
             slug2.join("sid1.jsonl"),
-            format!("{}\n", beacon_line("2025-01-01T00:00:05Z", "report", Some(9.0), "second-plain")),
+            format!(
+                "{}\n",
+                beacon_line("2025-01-01T00:00:05Z", "report", Some(9.0), "second-plain")
+            ),
         )
         .unwrap();
         let roots_multi = [
-            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
-            crate::walker_roots::ResolvedRoot { path: root2.clone(), from_archive: false },
-            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
+            crate::walker_roots::ResolvedRoot {
+                path: root1.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: root2.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: arch.clone(),
+                from_archive: true,
+            },
         ];
         let (b_multi, _) = resolve_latest(&roots_multi, "sid1", &re).unwrap();
         assert_eq!(b_multi.summary, "archive-zst");
 
         // 4. Archive-only plain parent -> fallback (highest ts wins, not physical tail)
-        fs::write(arch_slug.join("archonly.jsonl"), format!("{l_high}\n{l_tail}\n")).unwrap();
-        let roots_arch_only = [
-            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
-        ];
+        fs::write(
+            arch_slug.join("archonly.jsonl"),
+            format!("{l_high}\n{l_tail}\n"),
+        )
+        .unwrap();
+        let roots_arch_only = [crate::walker_roots::ResolvedRoot {
+            path: arch.clone(),
+            from_archive: true,
+        }];
         let (b_arch, _) = resolve_latest(&roots_arch_only, "archonly", &re).unwrap();
         assert_eq!(b_arch.summary, "earlier");
 
@@ -1308,13 +1347,20 @@ mod tests {
         // 6. Subagent-only fallback + parent with no valid beacon fallback
         fs::write(slug1.join("empty-parent.jsonl"), "not a beacon\n").unwrap();
         fs::write(
-            slug1.join("other").join("subagents").join("agent-empty-parent.jsonl"),
-            format!("{}\n", beacon_line("2025-01-01T00:00:50Z", "end", None, "sub-fallback")),
+            slug1
+                .join("other")
+                .join("subagents")
+                .join("agent-empty-parent.jsonl"),
+            format!(
+                "{}\n",
+                beacon_line("2025-01-01T00:00:50Z", "end", None, "sub-fallback")
+            ),
         )
         .unwrap();
-        let roots_live_only = [
-            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
-        ];
+        let roots_live_only = [crate::walker_roots::ResolvedRoot {
+            path: root1.clone(),
+            from_archive: false,
+        }];
         let (b_sub, _) = resolve_latest(&roots_live_only, "empty-parent", &re).unwrap();
         assert_eq!(b_sub.summary, "sub-fallback");
 
@@ -1334,20 +1380,34 @@ mod tests {
         fs::create_dir_all(slug.join("nested").join("subagents")).unwrap();
         fs::write(
             slug.join("sid1.jsonl"),
-            format!("{}\n", beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "parent-tail")),
+            format!(
+                "{}\n",
+                beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "parent-tail")
+            ),
         )
         .unwrap();
         fs::write(
-            slug.join("nested").join("subagents").join("agent-sid1.jsonl"),
-            format!("{}\n", beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")),
+            slug.join("nested")
+                .join("subagents")
+                .join("agent-sid1.jsonl"),
+            format!(
+                "{}\n",
+                beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")
+            ),
         )
         .unwrap();
         fs::remove_dir(&unknown).unwrap();
         fs::write(&unknown, b"").unwrap();
 
         let roots = [
-            crate::walker_roots::ResolvedRoot { path: live.clone(), from_archive: false },
-            crate::walker_roots::ResolvedRoot { path: unknown.clone(), from_archive: false },
+            crate::walker_roots::ResolvedRoot {
+                path: live.clone(),
+                from_archive: false,
+            },
+            crate::walker_roots::ResolvedRoot {
+                path: unknown.clone(),
+                from_archive: false,
+            },
         ];
         let result = resolve_latest(&roots, "sid1", &beacon_re());
 
@@ -1430,7 +1490,10 @@ mod tests {
         let (b, _) = res.unwrap();
         assert_eq!(b.summary, "tail-hit");
         assert_eq!(opened, vec![target], "only target parent may be opened");
-        assert!(bytes_read < target_len, "should read only tail, not full file");
+        assert!(
+            bytes_read < target_len,
+            "should read only tail, not full file"
+        );
         assert!(min_offset > 0, "prefix of target file must never be read");
 
         let _ = fs::remove_dir_all(&root);
