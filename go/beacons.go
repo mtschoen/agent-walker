@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -152,6 +154,45 @@ type event struct {
 	isRealUser bool
 }
 
+const tailChunkSize = 64 * 1024
+
+func parseLatestLine(raw []byte) (*beaconWithTimestamp, bool) {
+	line := bytes.TrimSpace(raw)
+	if len(line) == 0 {
+		return nil, false
+	}
+	var entry beaconEntry
+	if err := sonic.Unmarshal(line, &entry); err != nil {
+		return nil, false
+	}
+	if entry.Message == nil || entry.Message.Role != "assistant" {
+		return nil, false
+	}
+	if len(entry.Message.Content) == 0 || entry.Timestamp == "" {
+		return nil, false
+	}
+	ts, ok := parseISO8601(entry.Timestamp)
+	if !ok {
+		return nil, false
+	}
+	combined := extractText(entry.Message.Content)
+	matches := beaconRegex.FindAllStringSubmatch(combined, -1)
+	var entryBeacon *beacon
+	for _, m := range matches {
+		var rb rawBeacon
+		if err := sonic.Unmarshal([]byte(m[1]), &rb); err != nil {
+			continue
+		}
+		if b, ok := rb.toBeacon(); ok {
+			entryBeacon = b
+		}
+	}
+	if entryBeacon == nil {
+		return nil, false
+	}
+	return &beaconWithTimestamp{beacon: *entryBeacon, timestamp: ts}, true
+}
+
 func findLatestInPath(path string) (*beaconWithTimestamp, bool) {
 	file, err := openTranscript(path)
 	if err != nil {
@@ -165,54 +206,95 @@ func findLatestInPath(path string) (*beaconWithTimestamp, bool) {
 
 	var latest *beaconWithTimestamp
 	for scanner.Scan() {
-		// scanner.Bytes() aliases the buffer; entry.Message.Content (the only
-		// RawMessage) is consumed before the next Scan(), so aliasing is safe.
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var entry beaconEntry
-		if err := sonic.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-		if entry.Message == nil || entry.Message.Role != "assistant" {
-			continue
-		}
-		if len(entry.Message.Content) == 0 {
-			continue
-		}
-		if entry.Timestamp == "" {
-			continue
-		}
-		ts, ok := parseISO8601(entry.Timestamp)
-		if !ok {
-			continue
-		}
-		combined := extractText(entry.Message.Content)
-		matches := beaconRegex.FindAllStringSubmatch(combined, -1)
-		var entryBeacon *beacon
-		for _, m := range matches {
-			// beaconRegex has exactly one capture group, so every match
-			// row has len 2; index m[1] directly.
-			var rb rawBeacon
-			if err := sonic.Unmarshal([]byte(m[1]), &rb); err != nil {
-				continue
+		if hit, ok := parseLatestLine(scanner.Bytes()); ok {
+			if latest == nil || hit.timestamp >= latest.timestamp {
+				latest = hit
 			}
-			if b, ok := rb.toBeacon(); ok {
-				entryBeacon = b
-			}
-		}
-		if entryBeacon == nil {
-			continue
-		}
-		if latest == nil || ts >= latest.timestamp {
-			latest = &beaconWithTimestamp{beacon: *entryBeacon, timestamp: ts}
 		}
 	}
 	if latest == nil {
 		return nil, false
 	}
 	return latest, true
+}
+
+func assembleTailLine(suffix []byte, fragments [][]byte) []byte {
+	totalLen := len(suffix)
+	for _, fragment := range fragments {
+		totalLen += len(fragment)
+	}
+	line := make([]byte, 0, totalLen)
+	line = append(line, suffix...)
+	for index := len(fragments) - 1; index >= 0; index-- {
+		line = append(line, fragments[index]...)
+	}
+	return line
+}
+
+func findLatestFromTailReaderAt(r io.ReaderAt, fileLen int64, chunkSize int) (*beaconWithTimestamp, bool) {
+	if fileLen <= 0 {
+		return nil, false
+	}
+	pos := fileLen
+	buf := make([]byte, chunkSize)
+	var fragments [][]byte
+
+	for pos > 0 {
+		readLen := int64(chunkSize)
+		if pos < readLen {
+			readLen = pos
+		}
+		pos -= readLen
+		slice := buf[:readLen]
+		readOff := int64(0)
+		for readOff < readLen {
+			n, err := r.ReadAt(slice[readOff:], pos+readOff)
+			readOff += int64(n)
+			if err != nil && (err != io.EOF || readOff < readLen) {
+				return nil, false
+			}
+		}
+
+		nl := bytes.LastIndexByte(slice, '\n')
+		if nl < 0 {
+			fragments = append(fragments, bytes.Clone(slice))
+			continue
+		}
+		assembled := assembleTailLine(slice[nl+1:], fragments)
+		fragments = fragments[:0]
+		if hit, ok := parseLatestLine(assembled); ok {
+			return hit, true
+		}
+		for {
+			prev := bytes.LastIndexByte(slice[:nl], '\n')
+			if prev < 0 {
+				break
+			}
+			if hit, ok := parseLatestLine(slice[prev+1 : nl]); ok {
+				return hit, true
+			}
+			nl = prev
+		}
+		fragments = append(fragments, bytes.Clone(slice[:nl]))
+	}
+
+	if len(fragments) > 0 {
+		return parseLatestLine(assembleTailLine(nil, fragments))
+	}
+	return nil, false
+}
+
+func findLatestFromTail(path string, chunkSize int) (*beaconWithTimestamp, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	return findLatestFromTailReaderAt(file, info.Size(), chunkSize)
 }
 
 type sessionEvents struct {
@@ -430,6 +512,65 @@ func discoverLatestPaths(roots []resolvedRoot, sessionID string) []string {
 	return paths
 }
 
+func findUniqueLivePlainParent(roots []resolvedRoot, sessionID string) (string, bool) {
+	parentName := sessionID + ".jsonl"
+	matchedPath := ""
+	matchedArchive := false
+	for _, resolved := range roots {
+		slugEntries, err := os.ReadDir(resolved.Path)
+		if err != nil {
+			return "", false
+		}
+		for _, slugEntry := range slugEntries {
+			if !slugEntry.IsDir() {
+				continue
+			}
+			candidate := filepath.Join(resolved.Path, slugEntry.Name(), parentName)
+			info, err := os.Stat(candidate)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					return "", false
+				}
+				continue
+			}
+			if info.Mode().IsRegular() {
+				if matchedPath != "" {
+					return "", false
+				}
+				matchedPath = candidate
+				matchedArchive = resolved.FromArchive
+			}
+		}
+	}
+	if matchedPath == "" || matchedArchive {
+		return "", false
+	}
+	return matchedPath, true
+}
+
+func resolveBeaconsLatestWith(
+	roots []resolvedRoot,
+	sessionID string,
+	readTail func(string) (*beaconWithTimestamp, bool),
+	readFallback func(string) (*beaconWithTimestamp, bool),
+) *beaconWithTimestamp {
+	if parentPath, ok := findUniqueLivePlainParent(roots, sessionID); ok {
+		if hit, ok := readTail(parentPath); ok {
+			return hit
+		}
+	}
+	paths := discoverLatestPaths(roots, sessionID)
+	var best *beaconWithTimestamp
+	for _, path := range paths {
+		if found, ok := readFallback(path); ok {
+			if best == nil || found.timestamp > best.timestamp {
+				best = found
+			}
+		}
+	}
+	return best
+}
+
 func runBeaconsLatest(args []string) {
 	started := time.Now()
 	parsed, err := parseLatestArguments(args)
@@ -449,16 +590,12 @@ func runBeaconsLatest(args []string) {
 
 	roots := ResolveRoots(primary, primaryExplicit, parsed.extraProjectsRoots,
 		parsed.archiveRoots, parsed.readConfig)
-	paths := discoverLatestPaths(roots, parsed.sessionID)
-
-	var best *beaconWithTimestamp
-	for _, path := range paths {
-		if found, ok := findLatestInPath(path); ok {
-			if best == nil || found.timestamp > best.timestamp {
-				best = found
-			}
-		}
-	}
+	best := resolveBeaconsLatestWith(
+		roots,
+		parsed.sessionID,
+		func(p string) (*beaconWithTimestamp, bool) { return findLatestFromTail(p, tailChunkSize) },
+		findLatestInPath,
+	)
 
 	elapsedMS := uint64(time.Since(started).Milliseconds())
 

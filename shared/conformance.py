@@ -3145,6 +3145,94 @@ def check_beacons_extra_root(lang: str, binary: Path) -> bool:
     else:
         all_ok = False
 
+    # Multi-parent fallback across primary + extra root: two plain parents for
+    # the same session_id disable the unique-parent fast path, so highest
+    # timestamp wins across all matches rather than physical tail.
+    label_multi = "beacons-latest: multi-parent fallback"
+    with tempfile.TemporaryDirectory(prefix="walker-bl-multi-") as tmp:
+        primary = Path(tmp) / "primary"
+        extra = Path(tmp) / "extra"
+        shutil.copytree(
+            BEACON_CORPUS / "parent_fast_path_latest",
+            primary / "proj-a",
+        )
+        (extra / "proj-b").mkdir(parents=True)
+        shutil.copy2(
+            BEACON_CORPUS / "parent_fast_path_latest" / "fastpath.jsonl",
+            extra / "proj-b" / "fastpath.jsonl",
+        )
+        try:
+            got_multi = run_walker_subcommand(
+                lang,
+                binary,
+                "beacons-latest",
+                [
+                    "--session-id",
+                    "fastpath",
+                    "--projects-root",
+                    str(primary),
+                    "--extra-projects-root",
+                    str(extra),
+                    "--now",
+                    repr(now_unix),
+                ],
+            )
+        except Exception as e:
+            print(f"  [{lang:>4s}] {label_multi:38s} FAIL  {e}")
+            got_multi = None
+            all_ok = False
+    if got_multi is not None:
+        ok_multi = (
+            isinstance(got_multi.get("beacon"), dict)
+            and got_multi["beacon"].get("summary") == "nested newest"
+        )
+        print(f"  [{lang:>4s}] {label_multi:38s} {' OK ' if ok_multi else 'FAIL'}")
+        if not ok_multi:
+            print(f"        got: {got_multi}")
+            all_ok = False
+
+    if os.name == "posix":
+        label_probe = "beacons-latest: probe-error fallback"
+        with tempfile.TemporaryDirectory(prefix="walker-bl-probe-") as tmp:
+            primary = Path(tmp) / "primary"
+            unknown = Path(tmp) / "unknown"
+            shutil.copytree(
+                BEACON_CORPUS / "parent_fast_path_latest",
+                primary / "proj-a",
+            )
+            locked = unknown / "locked"
+            locked.mkdir(parents=True)
+            (locked / "fastpath.jsonl").symlink_to("fastpath.jsonl")
+            try:
+                got_probe = run_walker_subcommand(
+                    lang,
+                    binary,
+                    "beacons-latest",
+                    [
+                        "--session-id",
+                        "fastpath",
+                        "--projects-root",
+                        str(primary),
+                        "--extra-projects-root",
+                        str(unknown),
+                        "--now",
+                        repr(now_unix),
+                    ],
+                )
+            except Exception as e:
+                print(f"  [{lang:>4s}] {label_probe:38s} FAIL  {e}")
+                got_probe = None
+                all_ok = False
+        if got_probe is not None:
+            ok_probe = (
+                isinstance(got_probe.get("beacon"), dict)
+                and got_probe["beacon"].get("summary") == "nested newest"
+            )
+            print(f"  [{lang:>4s}] {label_probe:38s} {' OK ' if ok_probe else 'FAIL'}")
+            if not ok_probe:
+                print(f"        got: {got_probe}")
+                all_ok = False
+
     scenario = "cross_session_pairs"
     target = expected_history["fixtures"][scenario]
     label = "beacons-history: extra root"
@@ -3200,6 +3288,7 @@ def check_beacons_extra_root(lang: str, binary: Path) -> bool:
             all_ok = False
     else:
         all_ok = False
+
     return all_ok
 
 

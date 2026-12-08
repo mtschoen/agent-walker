@@ -151,6 +151,17 @@
       "emitted_at": 1778414300.0,
       "age_seconds": 100.0
     },
+    "parent_fast_path_latest": {
+      "session_id": "fastpath",
+      "beacon": {
+        "kind": "report",
+        "eta_seconds": 30,
+        "summary": "tail lower ts",
+        "drift": "nominal"
+      },
+      "emitted_at": 1778414310.0,
+      "age_seconds": 90.0
+    },
     "dirty_ladder_latest": {
       "session_id": "session",
       "beacon": {

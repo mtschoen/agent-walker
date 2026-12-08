@@ -912,6 +912,55 @@ def scenario_subagent_latest():
     return "subagent_latest", files, expected
 
 
+def scenario_parent_fast_path_latest():
+    """Unique live plain-parent fast path contract (#146):
+    A unique live plain parent has an earlier physical line at higher timestamp
+    and a later valid physical tail line at lower timestamp, alongside a newer
+    same-ID nested subagent transcript. Under the fast-path contract, the
+    physical tail beacon in the unique live plain parent wins.
+    """
+    sid = "fastpath"
+    other_parent = "enclosing"
+    t_earlier_high = NOW_UNIX - 80
+    t_tail_low = NOW_UNIX - 90
+    t_nested_newest = NOW_UNIX - 70
+    parent_lines = [
+        assistant_with_text(
+            t_earlier_high,
+            "msg_fp_001",
+            beacon_text(beacon_json("report", 60, "earlier higher ts")),
+        ),
+        assistant_with_text(
+            t_tail_low,
+            "msg_fp_002",
+            beacon_text(beacon_json("report", 30, "tail lower ts")),
+        ),
+    ]
+    subagent_lines = [
+        assistant_with_text(
+            t_nested_newest,
+            "msg_fp_sub",
+            beacon_text(beacon_json("report", 15, "nested newest")),
+        ),
+    ]
+    files = {
+        f"{sid}.jsonl": parent_lines,
+        f"{other_parent}/subagents/agent-{sid}.jsonl": subagent_lines,
+    }
+    expected = {
+        "session_id": sid,
+        "beacon": {
+            "kind": "report",
+            "eta_seconds": 30,
+            "summary": "tail lower ts",
+            "drift": "nominal",
+        },
+        "emitted_at": t_tail_low,
+        "age_seconds": NOW_UNIX - t_tail_low,
+    }
+    return "parent_fast_path_latest", files, expected
+
+
 def scenario_int_numeric_forms():
     """A10: `eta_seconds` is a JSON integer (30, not 30.0), and `beats_left`
     is present. Walker must parse int-typed numeric fields without rejecting
@@ -1347,9 +1396,12 @@ LATEST_SCENARIOS = (
     scenario_malformed_bodies,
 )
 
-# scenario_subagent_latest is multi-file; scenario_dirty_ladder_latest needs
-# raw-line injection. Both are handled out-of-band in main().
-LATEST_SCENARIOS_MULTIFILE = (scenario_subagent_latest,)
+# scenario_subagent_latest and scenario_parent_fast_path_latest are multi-file;
+# scenario_dirty_ladder_latest needs raw-line injection. Handled out-of-band in main().
+LATEST_SCENARIOS_MULTIFILE = (
+    scenario_subagent_latest,
+    scenario_parent_fast_path_latest,
+)
 LATEST_SCENARIOS_WITH_DIRTY = (scenario_dirty_ladder_latest,)
 
 HISTORY_SCENARIOS = (

@@ -1239,6 +1239,293 @@ void test_group_walk_order() {
   fs::remove_all(root);
 }
 
+std::string make_beacon_line_cpp(const std::string &ts, const std::string &kind,
+                                 std::optional<double> eta,
+                                 const std::string &summary) {
+  std::ostringstream b;
+  b << "{\\\"kind\\\":\\\"" << kind << "\\\"";
+  if (eta.has_value()) {
+    b << ",\\\"eta_seconds\\\":" << *eta;
+  }
+  b << ",\\\"summary\\\":\\\"" << summary << "\\\"}";
+  return "{\"timestamp\":\"" + ts +
+         "\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":"
+         "\"text\",\"text\":\"<progress-beacon>" +
+         b.str() + "</progress-beacon>\"}]}}";
+}
+
+void write_zst_file(const fs::path &p, const std::string &body) {
+  fs::create_directories(p.parent_path());
+  std::vector<char> encoded(ZSTD_compressBound(body.size()));
+  size_t written = ZSTD_compress(encoded.data(), encoded.size(), body.data(),
+                                 body.size(), 1);
+  expect(!ZSTD_isError(written), "zst fixture compresses");
+  std::ofstream out(p, std::ios::binary);
+  out.write(encoded.data(), static_cast<std::streamsize>(written));
+}
+
+void test_beacons_tail_edges() {
+  fs::path root = make_temp_dir("beacons-tail-edges");
+  expect(!walker::beacons::find_latest_from_tail(root / "missing.jsonl", 64)
+              .has_value(),
+         "tail reader returns nullopt for missing file");
+  expect(!walker::beacons::find_latest_from_tail_with(
+              0, 64, [](uint64_t, char *, size_t) { return true; })
+              .has_value(),
+         "tail reader returns nullopt for empty length");
+  expect(!walker::beacons::find_latest_from_tail_with(
+              16, 8, [](uint64_t, char *, size_t) { return false; })
+              .has_value(),
+         "tail reader returns nullopt on read failure");
+
+  fs::path empty = root / "empty.jsonl";
+  write_file(empty, "");
+  expect(!walker::beacons::find_latest_from_tail(empty, 64).has_value(),
+         "tail reader returns nullopt for empty file");
+
+  // Single line without trailing LF + end-without-eta normalization
+  fs::path single = root / "single.jsonl";
+  write_file(single, make_beacon_line_cpp("2025-01-01T00:00:10Z", "end",
+                                          std::nullopt, "end-no-eta"));
+  auto single_hit = walker::beacons::find_latest_from_tail(single, 64);
+  expect(single_hit.has_value() && single_hit->first.kind == "end" &&
+             near(single_hit->first.eta_seconds, 0.0) &&
+             single_hit->first.summary == "end-no-eta",
+         "tail reader handles single line without LF and end without eta");
+
+  // CRLF + earlier higher ts + later lower ts + malformed trailing record,
+  // crossing small chunks
+  fs::path crlf = root / "crlf.jsonl";
+  std::string earlier =
+      make_beacon_line_cpp("2025-01-01T00:00:20Z", "report", 20.0, "earlier");
+  std::string tail =
+      make_beacon_line_cpp("2025-01-01T00:00:10Z", "report", 10.0, "tail-low");
+  write_file(crlf, earlier + "\r\n" + tail + "\r\n{\"truncated\":");
+  auto crlf_hit = walker::beacons::find_latest_from_tail(crlf, 48);
+  expect(crlf_hit.has_value() && crlf_hit->first.summary == "tail-low",
+         "tail reader handles CRLF, malformed tail, and block-crossing line");
+
+  // Beacon-free file -> nullopt
+  fs::path no_beacon = root / "nobeacon.jsonl";
+  write_file(no_beacon,
+             "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{\"role\":"
+             "\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}"
+             "\n");
+  expect(!walker::beacons::find_latest_from_tail(no_beacon, 32).has_value(),
+         "tail reader returns nullopt when no valid beacon exists");
+
+  std::string long_record =
+      "{\"timestamp\":\"2025-01-01T00:00:30Z\",\"message\":{\"role\":"
+      "\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"" +
+      std::string(1024 * 1024, 'x') + "\"}]}}";
+  fs::path long_line = root / "long-line.jsonl";
+  write_file(long_line, tail + "\n" + long_record + "\n");
+  auto long_hit = walker::beacons::find_latest_from_tail(long_line, 1024);
+  expect(long_hit.has_value() && long_hit->first.summary == "tail-low",
+         "tail reader assembles a multi-block line and finds the prior beacon");
+  fs::remove_all(root);
+}
+
+void test_beacons_fast_path_and_fallbacks() {
+  fs::path root1 = make_temp_dir("beacons-fp-r1");
+  fs::path root2 = make_temp_dir("beacons-fp-r2");
+  fs::path arch = make_temp_dir("beacons-fp-arch");
+
+  fs::path slug1 = root1 / "proj-a";
+  fs::path parent = slug1 / "sid1.jsonl";
+  std::string l_high =
+      make_beacon_line_cpp("2025-01-01T00:00:20Z", "report", 20.0, "earlier");
+  std::string l_tail =
+      make_beacon_line_cpp("2025-01-01T00:00:10Z", "report", 10.0, "tail-win");
+  write_file(parent, l_high + "\n" + l_tail + "\n");
+  write_file(slug1 / "other" / "subagents" / "agent-sid1.jsonl",
+             make_beacon_line_cpp("2025-01-01T00:00:30Z", "report", 5.0,
+                                  "nested") +
+                 "\n");
+
+  fs::path arch_slug = arch / "proj-a";
+  std::string zst_body = make_beacon_line_cpp("2025-01-01T00:00:40Z", "report",
+                                              1.0, "archive-zst") +
+                         "\n";
+  write_zst_file(arch_slug / "sid1.jsonl.zst", zst_body);
+
+  auto resolve = [](const std::vector<walker::ResolvedRoot> &roots,
+                    const std::string &sid) {
+    return walker::beacons::resolve_latest_with(
+        roots, sid,
+        [](const fs::path &p) {
+          return walker::beacons::find_latest_from_tail(p);
+        },
+        [](const fs::path &p) {
+          return walker::beacons::find_latest_in_path(p);
+        });
+  };
+
+  std::vector<walker::ResolvedRoot> live_and_arch = {{root1, false},
+                                                     {arch, true}};
+  auto hit = resolve(live_and_arch, "sid1");
+  expect(hit.has_value() && hit->first.summary == "tail-win",
+         "unique live plain parent overrides nested subagent and archive zst");
+
+  // Append visible immediately on next lookup
+  std::string l_next =
+      make_beacon_line_cpp("2025-01-01T00:00:25Z", "report", 5.0, "appended");
+  write_file(parent, l_high + "\n" + l_tail + "\n" + l_next + "\n");
+  auto hit_app = resolve(live_and_arch, "sid1");
+  expect(hit_app.has_value() && hit_app->first.summary == "appended",
+         "appended beacon is visible on next lookup");
+
+  // Multiple plain parents across roots -> fallback
+  write_file(root2 / "proj-b" / "sid1.jsonl",
+             make_beacon_line_cpp("2025-01-01T00:00:05Z", "report", 9.0,
+                                  "second") +
+                 "\n");
+  std::vector<walker::ResolvedRoot> multi = {
+      {root1, false}, {root2, false}, {arch, true}};
+  auto hit_multi = resolve(multi, "sid1");
+  expect(hit_multi.has_value() && hit_multi->first.summary == "archive-zst",
+         "multiple plain parents fall back to highest timestamp");
+
+  // Archive-only plain parent -> fallback (highest ts wins, not physical tail)
+  write_file(arch_slug / "archonly.jsonl", l_high + "\n" + l_tail + "\n");
+  std::vector<walker::ResolvedRoot> arch_only = {{arch, true}};
+  auto hit_arch = resolve(arch_only, "archonly");
+  expect(hit_arch.has_value() && hit_arch->first.summary == "earlier",
+         "archive-only plain parent falls back to highest timestamp");
+
+  // Compressed-only fallback
+  write_zst_file(arch_slug / "zstonly.jsonl.zst", zst_body);
+  auto hit_zst = resolve(arch_only, "zstonly");
+  expect(hit_zst.has_value() && hit_zst->first.summary == "archive-zst",
+         "compressed-only transcript falls back cleanly");
+
+  // Parent without valid beacon -> subagent fallback
+  write_file(slug1 / "empty-parent.jsonl", "not a beacon\n");
+  write_file(slug1 / "other" / "subagents" / "agent-empty-parent.jsonl",
+             make_beacon_line_cpp("2025-01-01T00:00:50Z", "end", std::nullopt,
+                                  "sub-fallback") +
+                 "\n");
+  std::vector<walker::ResolvedRoot> live_only = {{root1, false}};
+  auto hit_sub = resolve(live_only, "empty-parent");
+  expect(hit_sub.has_value() && hit_sub->first.summary == "sub-fallback",
+         "beacon-free parent falls back to subagent");
+
+  // Unreadable/missing root returns nullopt from unique-parent probe
+  expect(!walker::beacons::find_unique_live_plain_parent(
+              {{root1 / "missing", false}}, "sid1")
+              .has_value(),
+         "missing root returns nullopt from unique-parent probe");
+
+  fs::remove_all(root1);
+  fs::remove_all(root2);
+  fs::remove_all(arch);
+}
+
+#ifndef _WIN32
+void test_beacons_probe_error_falls_back() {
+  if (running_as_root()) {
+    std::fprintf(stderr, "  skip: running as root\n");
+    return;
+  }
+  fs::path live = make_temp_dir("beacons-probe-live");
+  fs::path unknown = make_temp_dir("beacons-probe-unknown");
+  fs::path slug = live / "proj";
+  write_file(slug / "sid1.jsonl",
+             make_beacon_line_cpp("2025-01-01T00:00:10Z", "report", 10.0,
+                                  "parent-tail") +
+                 "\n");
+  write_file(slug / "nested" / "subagents" / "agent-sid1.jsonl",
+             make_beacon_line_cpp("2025-01-01T00:00:30Z", "report", 5.0,
+                                  "nested") +
+                 "\n");
+  fs::path locked = unknown / "locked";
+  fs::create_directories(locked);
+  ::chmod(locked.c_str(), 0000);
+
+  auto hit = walker::beacons::resolve_latest_with(
+      {{live, false}, {unknown, false}}, "sid1",
+      [](const fs::path &p) {
+        return walker::beacons::find_latest_from_tail(p);
+      },
+      [](const fs::path &p) {
+        return walker::beacons::find_latest_in_path(p);
+      });
+
+  ::chmod(locked.c_str(), 0755);
+  fs::remove_all(live);
+  fs::remove_all(unknown);
+  expect(hit.has_value() && hit->first.summary == "nested",
+         "probe permission error falls back to accessible transcripts");
+}
+#endif
+
+void test_beacons_fast_path_decoy_counts() {
+  fs::path root = make_temp_dir("beacons-fp-decoys");
+  fs::path slug = root / "proj";
+  fs::create_directories(slug / "nested" / "subagents");
+  write_file(root / "stray.txt", "ignored");
+#ifndef _WIN32
+  fs::create_directory_symlink(root / "missing-project", root / "stale-project");
+#endif
+
+  std::string filler =
+      "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{\"role\":"
+      "\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"" +
+      std::string(500, 'x') + "\"}]}}\n";
+  std::string decoy_body;
+  for (int i = 0; i < 50; ++i)
+    decoy_body += filler;
+  for (int i = 0; i < 20; ++i) {
+    write_file(slug / ("decoy-" + std::to_string(i) + ".jsonl"), decoy_body);
+  }
+  std::string target_body;
+  for (int i = 0; i < 400; ++i)
+    target_body += filler;
+  target_body +=
+      make_beacon_line_cpp("2025-01-01T00:01:00Z", "report", 30.0, "tail-hit") +
+      "\n";
+  fs::path target = slug / "target-sid.jsonl";
+  write_file(target, target_body);
+
+  std::vector<fs::path> opened;
+  size_t fallback_opens = 0;
+  uint64_t bytes_read = 0;
+  uint64_t min_offset = UINT64_MAX;
+
+  std::vector<walker::ResolvedRoot> resolved = {{root, false}};
+  auto hit = walker::beacons::resolve_latest_with(
+      resolved, "target-sid",
+      [&](const fs::path &p) {
+        opened.push_back(p);
+        std::ifstream in(p, std::ios::binary | std::ios::ate);
+        auto end_pos = static_cast<uint64_t>(in.tellg());
+        return walker::beacons::find_latest_from_tail_with(
+            end_pos, 4096, [&](uint64_t off, char *dst, size_t len) -> bool {
+              in.seekg(static_cast<std::streamoff>(off), std::ios::beg);
+              in.read(dst, static_cast<std::streamsize>(len));
+              if (!in || static_cast<size_t>(in.gcount()) != len)
+                return false;
+              bytes_read += len;
+              if (off < min_offset)
+                min_offset = off;
+              return true;
+            });
+      },
+      [&](const fs::path &) -> std::optional<std::pair<walker::beacons::Beacon, double>> {
+        ++fallback_opens;
+        return std::nullopt;
+      });
+
+  expect(hit.has_value() && hit->first.summary == "tail-hit",
+         "fast path finds tail-hit among decoys");
+  expect(opened.size() == 1 && opened[0] == target,
+         "fast path opens only target parent (zero decoys)");
+  expect(fallback_opens == 0, "fast path does not invoke fallback");
+  expect(bytes_read < target_body.size() && min_offset > 0,
+         "fast path reads only target tail, never prefix");
+  fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -1272,7 +1559,11 @@ int main() {
   test_archive_name_classification();
   test_archive_root_expansion_is_sorted();
   test_load_transcript_inflates_and_rejects();
+  test_beacons_tail_edges();
+  test_beacons_fast_path_and_fallbacks();
+  test_beacons_fast_path_decoy_counts();
 #ifndef _WIN32
+  test_beacons_probe_error_falls_back();
   test_entry_mtime_before_dangling_symlink();
   test_discover_groups_unreadable_dirs();
   test_unreadable_transcripts();

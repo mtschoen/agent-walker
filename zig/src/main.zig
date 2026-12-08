@@ -84,6 +84,7 @@ pub const platform = if (is_windows) struct {
     extern "kernel32" fn QueryPerformanceFrequency(*LARGE_INTEGER) callconv(.winapi) BOOL;
     pub extern "kernel32" fn GetFullPathNameW(lpFileName: [*:0]const u16, nBufferLength: u32, lpBuffer: ?[*]u16, lpFilePart: ?*?[*:0]u16) callconv(.winapi) u32;
     pub extern "kernel32" fn GetFileAttributesExW([*:0]const u16, u32, *WIN32_FILE_ATTRIBUTE_DATA) callconv(.winapi) BOOL;
+    pub extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     extern "kernel32" fn GetCommandLineW() callconv(.winapi) [*:0]const u16;
     extern "kernel32" fn GetEnvironmentVariableW([*:0]const u16, [*]u16, u32) callconv(.winapi) u32;
     extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?HANDLE;
@@ -380,6 +381,7 @@ test "first-line reader stops near metadata newline" {
 
 // Tests in imported files only run when something references the file.
 test {
+    _ = beacons;
     _ = pricing;
     _ = turn_reader;
     _ = pace_hourly;

@@ -244,6 +244,184 @@ const Event = struct {
     is_real_user: bool,
 };
 
+const TAIL_CHUNK_SIZE: usize = 64 * 1024;
+
+const TailReader = struct {
+    context: *anyopaque,
+    readAtFn: *const fn (context: *anyopaque, offset: u64, dst: []u8) bool,
+};
+
+fn assembleTailLine(alloc: Allocator, suffix: []const u8, fragments: []const []u8) ![]u8 {
+    var total_len = suffix.len;
+    for (fragments) |fragment| total_len += fragment.len;
+    const line = try alloc.alloc(u8, total_len);
+    var offset = suffix.len;
+    @memcpy(line[0..offset], suffix);
+    var index = fragments.len;
+    while (index > 0) {
+        index -= 1;
+        const fragment = fragments[index];
+        @memcpy(line[offset .. offset + fragment.len], fragment);
+        offset += fragment.len;
+    }
+    return line;
+}
+
+fn findLatestFromTailWith(
+    alloc: Allocator,
+    reader: TailReader,
+    file_len: u64,
+    chunk_size: usize,
+) ?Found {
+    if (file_len == 0) return null;
+
+    const chunk = alloc.alloc(u8, chunk_size) catch return null;
+    defer alloc.free(chunk);
+
+    var fragments: std.ArrayList([]u8) = .empty;
+    defer {
+        for (fragments.items) |fragment| alloc.free(fragment);
+        fragments.deinit(alloc);
+    }
+
+    var pos: u64 = file_len;
+    while (pos > 0) {
+        const read_len: usize = @intCast(@min(pos, @as(u64, chunk_size)));
+        pos -= @as(u64, read_len);
+        const slice = chunk[0..read_len];
+        if (!reader.readAtFn(reader.context, pos, slice)) return null;
+
+        var end: usize = slice.len;
+        var first_nl = true;
+        while (std.mem.lastIndexOfScalar(u8, slice[0..end], '\n')) |nl| {
+            if (first_nl) {
+                first_nl = false;
+                const assembled = assembleTailLine(alloc, slice[nl + 1 .. end], fragments.items) catch return null;
+                defer alloc.free(assembled);
+                for (fragments.items) |fragment| alloc.free(fragment);
+                fragments.clearRetainingCapacity();
+                if (parseEntryBeacon(alloc, assembled)) |hit| return hit;
+            } else {
+                if (parseEntryBeacon(alloc, slice[nl + 1 .. end])) |hit| return hit;
+            }
+            end = nl;
+        }
+        if (end > 0) {
+            fragments.ensureUnusedCapacity(alloc, 1) catch return null;
+            const fragment = alloc.dupe(u8, slice[0..end]) catch return null;
+            fragments.appendAssumeCapacity(fragment);
+        }
+    }
+
+    if (fragments.items.len == 0) return null;
+    const assembled = assembleTailLine(alloc, "", fragments.items) catch return null;
+    defer alloc.free(assembled);
+    return parseEntryBeacon(alloc, assembled);
+}
+
+const WinTailApi = if (is_windows) struct {
+    const HANDLE = main.platform.HANDLE;
+    const LARGE_INTEGER = main.platform.LARGE_INTEGER;
+    const FILE_BEGIN: u32 = 0;
+    extern "kernel32" fn CreateFileW(
+        lpFileName: [*:0]const u16,
+        dwDesiredAccess: u32,
+        dwShareMode: u32,
+        lpSecurityAttributes: ?*const anyopaque,
+        dwCreationDisposition: u32,
+        dwFlagsAndAttributes: u32,
+        hTemplateFile: ?HANDLE,
+    ) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn CloseHandle(hObject: HANDLE) callconv(.winapi) i32;
+    extern "kernel32" fn GetFileSizeEx(hFile: HANDLE, lpFileSize: *LARGE_INTEGER) callconv(.winapi) i32;
+    extern "kernel32" fn SetFilePointerEx(hFile: HANDLE, liDistanceToMove: LARGE_INTEGER, lpNewFilePointer: ?*LARGE_INTEGER, dwMoveMethod: u32) callconv(.winapi) i32;
+    extern "kernel32" fn ReadFile(hFile: HANDLE, lpBuffer: *anyopaque, nNumberOfBytesToRead: u32, lpNumberOfBytesRead: *u32, lpOverlapped: ?*anyopaque) callconv(.winapi) i32;
+} else struct {};
+
+const FileTailSource = struct {
+    fd: if (is_windows) main.platform.HANDLE else i32,
+
+    fn readAt(context: *anyopaque, offset: u64, dst: []u8) bool {
+        const self: *FileTailSource = @ptrCast(@alignCast(context));
+        if (is_windows) {
+            const dist: WinTailApi.LARGE_INTEGER = .{ .quad = @intCast(offset) };
+            if (WinTailApi.SetFilePointerEx(self.fd, dist, null, WinTailApi.FILE_BEGIN) == 0) return false;
+            var got: usize = 0;
+            while (got < dst.len) {
+                var n: u32 = 0;
+                const rem: u32 = @intCast(dst.len - got);
+                if (WinTailApi.ReadFile(self.fd, dst.ptr + got, rem, &n, null) == 0 or n == 0) return false;
+                got += n;
+            }
+            return true;
+        } else if (is_darwin) {
+            var got: usize = 0;
+            while (got < dst.len) {
+                const n = std.c.pread(self.fd, dst.ptr + got, dst.len - got, @intCast(offset + got));
+                if (n <= 0) return false;
+                got += @intCast(n);
+            }
+            return true;
+        } else {
+            const linux = main.platform.linux;
+            var got: usize = 0;
+            while (got < dst.len) {
+                const ret = linux.pread(self.fd, dst.ptr + got, dst.len - got, @intCast(offset + got));
+                const signed: isize = @bitCast(ret);
+                if (signed <= 0) return false;
+                got += @intCast(signed);
+            }
+            return true;
+        }
+    }
+};
+
+fn findLatestFromTail(alloc: Allocator, path: []const u8, chunk_size: usize) ?Found {
+    if (is_windows) {
+        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return null;
+        defer alloc.free(wpath);
+        const h = WinTailApi.CreateFileW(
+            wpath.ptr,
+            main.platform.GENERIC_READ,
+            main.platform.FILE_SHARE_READ,
+            null,
+            main.platform.OPEN_EXISTING,
+            main.platform.FILE_ATTRIBUTE_NORMAL,
+            null,
+        ) orelse return null;
+        if (h == main.platform.INVALID_HANDLE_VALUE) return null;
+        defer _ = WinTailApi.CloseHandle(h);
+        var sz: WinTailApi.LARGE_INTEGER = undefined;
+        if (WinTailApi.GetFileSizeEx(h, &sz) == 0 or sz.quad <= 0) return null;
+        var src: FileTailSource = .{ .fd = h };
+        return findLatestFromTailWith(alloc, .{ .context = &src, .readAtFn = FileTailSource.readAt }, @intCast(sz.quad), chunk_size);
+    } else if (is_darwin) {
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return null;
+        defer alloc.free(zpath);
+        const fd = std.c.openat(std.c.AT.FDCWD, zpath, .{});
+        if (fd < 0) return null;
+        defer _ = std.c.close(fd);
+        var st: std.c.Stat = undefined;
+        if (std.c.fstat(fd, &st) != 0 or st.size <= 0) return null;
+        var src: FileTailSource = .{ .fd = fd };
+        return findLatestFromTailWith(alloc, .{ .context = &src, .readAtFn = FileTailSource.readAt }, @intCast(st.size), chunk_size);
+    } else {
+        const linux = main.platform.linux;
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return null;
+        defer alloc.free(zpath);
+        const ret = linux.openat(linux.AT.FDCWD, zpath, .{}, 0);
+        const fd: i32 = @bitCast(@as(u32, @truncate(ret)));
+        if (fd < 0) return null;
+        defer _ = linux.close(fd);
+        var st: linux.Statx = std.mem.zeroes(linux.Statx);
+        const sret = linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st);
+        const ssigned: isize = @bitCast(sret);
+        if (ssigned < 0 or st.size == 0) return null;
+        var src: FileTailSource = .{ .fd = fd };
+        return findLatestFromTailWith(alloc, .{ .context = &src, .readAtFn = FileTailSource.readAt }, st.size, chunk_size);
+    }
+}
+
 fn findLatestInPath(alloc: Allocator, path: []const u8) ?Found {
     const data = main.readEntireFile(alloc, path) catch return null;
     defer alloc.free(data);
@@ -536,6 +714,43 @@ fn parseLatestArgs(alloc: Allocator, args: [][]const u8) !LatestArgs {
     return out;
 }
 
+const LatestReadOps = struct {
+    context: *anyopaque,
+    readTailFn: *const fn (context: *anyopaque, alloc: Allocator, path: []const u8) ?Found,
+    readFallbackFn: *const fn (context: *anyopaque, alloc: Allocator, path: []const u8) ?Found,
+};
+
+fn defaultReadTail(_: *anyopaque, alloc: Allocator, path: []const u8) ?Found {
+    return findLatestFromTail(alloc, path, TAIL_CHUNK_SIZE);
+}
+
+fn defaultReadFallback(_: *anyopaque, alloc: Allocator, path: []const u8) ?Found {
+    return findLatestInPath(alloc, path);
+}
+
+fn resolveLatestWith(
+    alloc: Allocator,
+    roots: []const main.ResolvedRoot,
+    sid: []const u8,
+    ops: LatestReadOps,
+) !?Found {
+    if (try findUniqueLivePlainParent(alloc, roots, sid)) |parent_path| {
+        if (ops.readTailFn(ops.context, alloc, parent_path)) |hit| {
+            return hit;
+        }
+    }
+    var best: ?Found = null;
+    for (roots) |root| {
+        const paths = try findSessionPaths(alloc, root.path, sid);
+        for (paths.items) |p| {
+            if (ops.readFallbackFn(ops.context, alloc, p)) |f| {
+                if (best == null or f.ts >= best.?.ts) best = f;
+            }
+        }
+    }
+    return best;
+}
+
 pub fn runLatest(gpa: Allocator, args: [][]const u8) !void {
     const t0 = main.perfNow();
     const frq = main.perfFreq();
@@ -549,15 +764,12 @@ pub fn runLatest(gpa: Allocator, args: [][]const u8) !void {
     const roots = try walker_roots.resolveRoots(alloc, primary, parsed.projects_root != null, parsed.extra_roots, parsed.archive_roots, parsed.read_config);
     const now_unix: f64 = parsed.now_unix orelse main.nowUnix();
 
-    var best: ?Found = null;
-    for (roots) |root| {
-        const paths = try findSessionPaths(alloc, root.path, parsed.session_id);
-        for (paths.items) |p| {
-            if (findLatestInPath(alloc, p)) |f| {
-                if (best == null or f.ts >= best.?.ts) best = f;
-            }
-        }
-    }
+    var dummy_ctx: u8 = 0;
+    const best = try resolveLatestWith(alloc, roots, parsed.session_id, .{
+        .context = &dummy_ctx,
+        .readTailFn = defaultReadTail,
+        .readFallbackFn = defaultReadFallback,
+    });
 
     const elapsed_ms: u64 = @intCast(@divTrunc((main.perfNow() - t0) * 1000, frq));
 
@@ -791,6 +1003,189 @@ fn biasFactor(alloc: Allocator, pairs: []const Pair) ?f64 {
 
 // --- session-id path discovery (beacons-latest) ----------------------------
 
+const PlainParentProbe = struct {
+    matched_path: ?[]const u8 = null,
+    matched_archive: bool = false,
+    ambiguous: bool = false,
+
+    fn record(self: *PlainParentProbe, path: []const u8, from_archive: bool) bool {
+        if (self.matched_path != null) {
+            self.ambiguous = true;
+            return false;
+        }
+        self.matched_path = path;
+        self.matched_archive = from_archive;
+        return true;
+    }
+};
+
+fn findUniqueLivePlainParent(
+    alloc: Allocator,
+    roots: []const main.ResolvedRoot,
+    sid: []const u8,
+) !?[]const u8 {
+    var probe: PlainParentProbe = .{};
+    for (roots) |root| {
+        const ok = if (is_windows)
+            try probePlainParentsWindows(alloc, root, sid, &probe)
+        else if (is_darwin)
+            try probePlainParentsDarwin(alloc, root, sid, &probe)
+        else
+            try probePlainParentsLinux(alloc, root, sid, &probe);
+        if (!ok or probe.ambiguous) return null;
+    }
+    if (probe.matched_path) |p| {
+        if (!probe.matched_archive) return p;
+    }
+    return null;
+}
+
+fn probePlainParentsDarwin(alloc: Allocator, root: main.ResolvedRoot, sid: []const u8, probe: *PlainParentProbe) !bool {
+    const root_z = try alloc.dupeSentinel(u8, root.path, 0);
+    defer alloc.free(root_z);
+    const root_dir = std.c.opendir(root_z) orelse return false;
+    defer _ = std.c.closedir(root_dir);
+
+    while (true) {
+        std.c._errno().* = 0;
+        const ent = std.c.readdir(root_dir) orelse return std.c._errno().* == 0;
+        if (ent.type != std.c.DT.DIR) continue;
+        const name_ptr: [*:0]const u8 = @ptrCast(&ent.name);
+        const slug = std.mem.span(name_ptr);
+        if (slug.len == 0) continue;
+        if (slug[0] == '.' and (slug.len == 1 or (slug.len == 2 and slug[1] == '.'))) continue;
+
+        const parent_path = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}.jsonl", .{ root.path, slug, sid });
+        switch (probeRegularFile(alloc, parent_path)) {
+            .regular => if (!probe.record(parent_path, root.from_archive)) return false,
+            .other, .absent => alloc.free(parent_path),
+            .unknown => {
+                alloc.free(parent_path);
+                return false;
+            },
+        }
+    }
+}
+
+fn probePlainParentsWindows(alloc: Allocator, root: main.ResolvedRoot, sid: []const u8, probe: *PlainParentProbe) !bool {
+    const platform = main.platform;
+    const slug_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{root.path});
+    var fd: platform.WIN32_FIND_DATAW = undefined;
+    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, slug_pattern);
+    const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return false;
+    if (h == platform.INVALID_HANDLE_VALUE) return false;
+    defer _ = platform.FindClose(h);
+
+    while (true) {
+        const is_dir = (fd.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (is_dir) {
+            const name_w = std.mem.span(@as([*:0]const u16, @ptrCast(&fd.cFileName)));
+            if (!(name_w.len == 0 or
+                (name_w.len == 1 and name_w[0] == '.') or
+                (name_w.len == 2 and name_w[0] == '.' and name_w[1] == '.')))
+            {
+                const slug = try std.unicode.utf16LeToUtf8Alloc(alloc, name_w);
+                const parent_path = try std.fmt.allocPrint(alloc, "{s}\\{s}\\{s}.jsonl", .{ root.path, slug, sid });
+                switch (probeRegularFile(alloc, parent_path)) {
+                    .regular => if (!probe.record(parent_path, root.from_archive)) return false,
+                    .other, .absent => alloc.free(parent_path),
+                    .unknown => {
+                        alloc.free(parent_path);
+                        return false;
+                    },
+                }
+            }
+        }
+        if (platform.FindNextFileW(h, &fd) == 0) {
+            return platform.GetLastError() == 18;
+        }
+    }
+}
+
+fn probePlainParentsLinux(alloc: Allocator, root: main.ResolvedRoot, sid: []const u8, probe: *PlainParentProbe) !bool {
+    const linux = main.platform.linux;
+    const root_z = try alloc.dupeSentinel(u8, root.path, 0);
+    defer alloc.free(root_z);
+    const root_fd_ret = linux.openat(linux.AT.FDCWD, root_z, .{ .DIRECTORY = true }, 0);
+    const root_fd: i32 = @bitCast(@as(u32, @truncate(root_fd_ret)));
+    if (root_fd < 0) return false;
+    defer _ = linux.close(root_fd);
+
+    var dent_buf: [8192]u8 = undefined;
+    while (true) {
+        const n = linux.getdents64(root_fd, &dent_buf, dent_buf.len);
+        const signed: isize = @bitCast(n);
+        if (signed < 0) return false;
+        if (signed == 0) return true;
+
+        var offset: usize = 0;
+        while (offset < n) {
+            const entry = @as(*align(1) const linux.dirent64, @ptrCast(&dent_buf[offset]));
+            offset += entry.reclen;
+
+            if (entry.type != linux.DT.DIR) continue;
+            const name_ptr: [*:0]const u8 = @ptrCast(&entry.name);
+            const slug = std.mem.span(name_ptr);
+            if (slug.len == 0) continue;
+            if (slug[0] == '.' and (slug.len == 1 or (slug.len == 2 and slug[1] == '.'))) continue;
+
+            const parent_path = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}.jsonl", .{ root.path, slug, sid });
+            switch (probeRegularFile(alloc, parent_path)) {
+                .regular => if (!probe.record(parent_path, root.from_archive)) return false,
+                .other, .absent => alloc.free(parent_path),
+                .unknown => {
+                    alloc.free(parent_path);
+                    return false;
+                },
+            }
+        }
+    }
+}
+
+const RegularFileProbe = enum { regular, other, absent, unknown };
+
+fn probeRegularFile(alloc: Allocator, path: []const u8) RegularFileProbe {
+    if (is_windows) {
+        const platform = main.platform;
+        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return .unknown;
+        defer alloc.free(wpath);
+        var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
+        if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) {
+            return switch (platform.GetLastError()) {
+                2, 3 => .absent,
+                else => .unknown,
+            };
+        }
+        return if ((info.dwFileAttributes & platform.FILE_ATTRIBUTE_DIRECTORY) == 0) .regular else .other;
+    } else if (is_darwin) {
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return .unknown;
+        defer alloc.free(zpath);
+        var st: std.c.Stat = undefined;
+        const result = std.c.fstatat(std.c.AT.FDCWD, zpath, &st, 0);
+        if (result != 0) {
+            return switch (std.posix.errno(result)) {
+                .NOENT, .NOTDIR => .absent,
+                else => .unknown,
+            };
+        }
+        return if ((st.mode & 0o170000) == 0o100000) .regular else .other;
+    } else {
+        const linux = main.platform.linux;
+        const zpath = alloc.dupeSentinel(u8, path, 0) catch return .unknown;
+        defer alloc.free(zpath);
+        var statx_buf: linux.Statx = std.mem.zeroes(linux.Statx);
+        const ret = linux.statx(linux.AT.FDCWD, zpath, 0, .{ .TYPE = true }, &statx_buf);
+        const signed: isize = @bitCast(ret);
+        if (signed < 0) {
+            return switch (std.posix.errno(ret)) {
+                .NOENT, .NOTDIR => .absent,
+                else => .unknown,
+            };
+        }
+        return if ((statx_buf.mode & 0o170000) == 0o100000) .regular else .other;
+    }
+}
+
 fn findSessionPaths(alloc: Allocator, root: []const u8, sid: []const u8) !std.ArrayList([]const u8) {
     var out: std.ArrayList([]const u8) = .empty;
     if (is_windows) {
@@ -1015,4 +1410,196 @@ fn fileExists(alloc: Allocator, path: []const u8) bool {
         if (signed < 0) return false;
         return (statx_buf.mode & 0o170000) != 0o040000;
     }
+}
+
+// --- unit tests ------------------------------------------------------------
+
+const SliceTailSource = struct {
+    data: []const u8,
+    fail: bool = false,
+    bytes_read: u64 = 0,
+    min_offset: u64 = std.math.maxInt(u64),
+
+    fn readAt(context: *anyopaque, offset: u64, dst: []u8) bool {
+        const self: *SliceTailSource = @ptrCast(@alignCast(context));
+        if (self.fail) return false;
+        const start: usize = @intCast(offset);
+        if (start + dst.len > self.data.len) return false;
+        @memcpy(dst, self.data[start .. start + dst.len]);
+        self.bytes_read += dst.len;
+        if (offset < self.min_offset) self.min_offset = offset;
+        return true;
+    }
+};
+
+test "findLatestFromTailWith handles LF, CRLF, no trailing LF, malformed tail, and block crossings" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Empty
+    var empty_src: SliceTailSource = .{ .data = "" };
+    try std.testing.expect(findLatestFromTailWith(alloc, .{ .context = &empty_src, .readAtFn = SliceTailSource.readAt }, 0, 64) == null);
+
+    // Read failure
+    var fail_src: SliceTailSource = .{ .data = "abcdef", .fail = true };
+    try std.testing.expect(findLatestFromTailWith(alloc, .{ .context = &fail_src, .readAtFn = SliceTailSource.readAt }, 6, 4) == null);
+
+    // Single line without LF + end without eta
+    const single = "{\"timestamp\":\"2025-01-01T00:00:10Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"end\\\",\\\"summary\\\":\\\"end-no-eta\\\"}</progress-beacon>\"}]}}";
+    var single_src: SliceTailSource = .{ .data = single };
+    const single_hit = findLatestFromTailWith(alloc, .{ .context = &single_src, .readAtFn = SliceTailSource.readAt }, single.len, 48).?;
+    try std.testing.expectEqualStrings("end", single_hit.beacon.kind);
+    try std.testing.expectEqual(@as(f64, 0.0), single_hit.beacon.eta_seconds);
+    try std.testing.expectEqualStrings("end-no-eta", single_hit.beacon.summary);
+
+    // CRLF + earlier higher ts + later lower ts + malformed trailing record, crossing 48-byte chunks
+    const crlf =
+        "{\"timestamp\":\"2025-01-01T00:00:20Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":20,\\\"summary\\\":\\\"earlier-high\\\"}</progress-beacon>\"}]}}\r\n" ++
+        "{\"timestamp\":\"2025-01-01T00:00:10Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":10,\\\"summary\\\":\\\"tail-low\\\"}</progress-beacon>\"}]}}\r\n" ++
+        "{\"truncated\":";
+    var crlf_src: SliceTailSource = .{ .data = crlf };
+    const crlf_hit = findLatestFromTailWith(alloc, .{ .context = &crlf_src, .readAtFn = SliceTailSource.readAt }, crlf.len, 48).?;
+    try std.testing.expectEqualStrings("tail-low", crlf_hit.beacon.summary);
+
+    // Beacon-free file -> null
+    const no_b = "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n";
+    var nob_src: SliceTailSource = .{ .data = no_b };
+    try std.testing.expect(findLatestFromTailWith(alloc, .{ .context = &nob_src, .readAtFn = SliceTailSource.readAt }, no_b.len, 32) == null);
+
+    const long_text: [1048576]u8 = @splat('x');
+    const long_record = try std.fmt.allocPrint(alloc, "{{\"timestamp\":\"2025-01-01T00:00:30Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}]}}}}", .{long_text});
+    const long_body = try std.fmt.allocPrint(alloc, "{s}\n{s}\n", .{ single, long_record });
+    var long_src: SliceTailSource = .{ .data = long_body };
+    const long_hit = findLatestFromTailWith(alloc, .{ .context = &long_src, .readAtFn = SliceTailSource.readAt }, long_body.len, 1024).?;
+    try std.testing.expectEqualStrings("end-no-eta", long_hit.beacon.summary);
+}
+
+test "fast path stops before reading target prefix" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var buf: std.ArrayList(u8) = .empty;
+    const filler = "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}}\n";
+    for (0..400) |_| try buf.appendSlice(alloc, filler);
+    try buf.appendSlice(alloc, "{\"timestamp\":\"2025-01-01T00:01:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":30,\\\"summary\\\":\\\"tail-hit\\\"}</progress-beacon>\"}]}}\n");
+
+    var src: SliceTailSource = .{ .data = buf.items };
+    const hit = findLatestFromTailWith(alloc, .{ .context = &src, .readAtFn = SliceTailSource.readAt }, buf.items.len, 4096).?;
+    try std.testing.expectEqualStrings("tail-hit", hit.beacon.summary);
+    try std.testing.expect(src.bytes_read < buf.items.len);
+    try std.testing.expect(src.min_offset > 0);
+}
+
+test "probe error falls back to accessible transcripts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var live_tmp = std.testing.tmpDir(.{});
+    defer live_tmp.cleanup();
+    var unknown_tmp = std.testing.tmpDir(.{});
+    defer unknown_tmp.cleanup();
+    const io = std.testing.io;
+    const live = try live_tmp.dir.realPathFileAlloc(io, ".", alloc);
+    try unknown_tmp.dir.writeFile(io, .{ .sub_path = "locked", .data = "" });
+    const unknown = try unknown_tmp.dir.realPathFileAlloc(io, "locked", alloc);
+    try live_tmp.dir.createDirPath(io, "proj/nested/subagents");
+    const parent = "{\"timestamp\":\"2025-01-01T00:00:10Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":10,\\\"summary\\\":\\\"parent-tail\\\"}</progress-beacon>\"}]}}\n";
+    const nested = "{\"timestamp\":\"2025-01-01T00:00:30Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":5,\\\"summary\\\":\\\"nested\\\"}</progress-beacon>\"}]}}\n";
+    try live_tmp.dir.writeFile(io, .{ .sub_path = "proj/sid1.jsonl", .data = parent });
+    try live_tmp.dir.writeFile(io, .{ .sub_path = "proj/nested/subagents/agent-sid1.jsonl", .data = nested });
+
+    var dummy_ctx: u8 = 0;
+    const hit = (try resolveLatestWith(alloc, &.{ .{ .path = live }, .{ .path = unknown } }, "sid1", .{
+        .context = &dummy_ctx,
+        .readTailFn = defaultReadTail,
+        .readFallbackFn = defaultReadFallback,
+    })).?;
+    try std.testing.expectEqualStrings("nested", hit.beacon.summary);
+}
+
+test "resolveLatestWith fast path, decoys, and fallbacks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var tmp1 = std.testing.tmpDir(.{});
+    defer tmp1.cleanup();
+    var tmp2 = std.testing.tmpDir(.{});
+    defer tmp2.cleanup();
+    var tmp_arch = std.testing.tmpDir(.{});
+    defer tmp_arch.cleanup();
+
+    const io = std.testing.io;
+    const root1 = try tmp1.dir.realPathFileAlloc(io, ".", alloc);
+    const root2 = try tmp2.dir.realPathFileAlloc(io, ".", alloc);
+    const arch = try tmp_arch.dir.realPathFileAlloc(io, ".", alloc);
+
+    try tmp1.dir.createDirPath(io, "proj-a/other/subagents");
+    const l_high = "{\"timestamp\":\"2025-01-01T00:00:20Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":20,\\\"summary\\\":\\\"earlier\\\"}</progress-beacon>\"}]}}\n";
+    const l_tail = "{\"timestamp\":\"2025-01-01T00:00:10Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":10,\\\"summary\\\":\\\"tail-win\\\"}</progress-beacon>\"}]}}\n";
+    const l_nested = "{\"timestamp\":\"2025-01-01T00:00:30Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":5,\\\"summary\\\":\\\"nested\\\"}</progress-beacon>\"}]}}\n";
+
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/sid1.jsonl", .data = l_high ++ l_tail });
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/decoy1.jsonl", .data = l_nested });
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/other/subagents/agent-sid1.jsonl", .data = l_nested });
+
+    const Ctx = struct {
+        tail_opens: usize = 0,
+        fallback_opens: usize = 0,
+        last_tail_path: []const u8 = "",
+        fn tail(raw: *anyopaque, a: Allocator, p: []const u8) ?Found {
+            const c: *@This() = @ptrCast(@alignCast(raw));
+            c.tail_opens += 1;
+            c.last_tail_path = p;
+            return findLatestFromTail(a, p, TAIL_CHUNK_SIZE);
+        }
+        fn fallback(raw: *anyopaque, a: Allocator, p: []const u8) ?Found {
+            const c: *@This() = @ptrCast(@alignCast(raw));
+            c.fallback_opens += 1;
+            return findLatestInPath(a, p);
+        }
+    };
+
+    var ctx: Ctx = .{};
+    const ops: LatestReadOps = .{ .context = &ctx, .readTailFn = Ctx.tail, .readFallbackFn = Ctx.fallback };
+
+    // 1. Unique live plain parent wins; zero fallback opens, one target open
+    const live_roots = [_]main.ResolvedRoot{.{ .path = root1, .from_archive = false }};
+    const hit1 = (try resolveLatestWith(alloc, &live_roots, "sid1", ops)).?;
+    try std.testing.expectEqualStrings("tail-win", hit1.beacon.summary);
+    try std.testing.expectEqual(@as(usize, 1), ctx.tail_opens);
+    try std.testing.expectEqual(@as(usize, 0), ctx.fallback_opens);
+    try std.testing.expect(std.mem.endsWith(u8, ctx.last_tail_path, "sid1.jsonl"));
+
+    // 2. Subsequent append is immediately visible
+    const l_app = "{\"timestamp\":\"2025-01-01T00:00:25Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"<progress-beacon>{\\\"kind\\\":\\\"report\\\",\\\"eta_seconds\\\":5,\\\"summary\\\":\\\"appended\\\"}</progress-beacon>\"}]}}\n";
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/sid1.jsonl", .data = l_high ++ l_tail ++ l_app });
+    const hit_app = (try resolveLatestWith(alloc, &live_roots, "sid1", ops)).?;
+    try std.testing.expectEqualStrings("appended", hit_app.beacon.summary);
+
+    // 3. Multiple plain parents across roots -> fallback (nested newest wins)
+    try tmp2.dir.createDirPath(io, "proj-b");
+    try tmp2.dir.writeFile(io, .{ .sub_path = "proj-b/sid1.jsonl", .data = l_tail });
+    const multi_roots = [_]main.ResolvedRoot{
+        .{ .path = root1, .from_archive = false },
+        .{ .path = root2, .from_archive = false },
+    };
+    const hit_multi = (try resolveLatestWith(alloc, &multi_roots, "sid1", ops)).?;
+    try std.testing.expectEqualStrings("nested", hit_multi.beacon.summary);
+    try std.testing.expect(ctx.fallback_opens > 0);
+
+    // 4. Archive-only plain parent -> fallback (highest ts wins, not physical tail)
+    try tmp_arch.dir.createDirPath(io, "proj-a");
+    try tmp_arch.dir.writeFile(io, .{ .sub_path = "proj-a/archonly.jsonl", .data = l_high ++ l_tail });
+    const arch_roots = [_]main.ResolvedRoot{.{ .path = arch, .from_archive = true }};
+    const hit_arch = (try resolveLatestWith(alloc, &arch_roots, "archonly", ops)).?;
+    try std.testing.expectEqualStrings("earlier", hit_arch.beacon.summary);
+
+    // 5. Beacon-free parent -> subagent fallback
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/empty-parent.jsonl", .data = "not a beacon\n" });
+    try tmp1.dir.writeFile(io, .{ .sub_path = "proj-a/other/subagents/agent-empty-parent.jsonl", .data = l_nested });
+    const hit_sub = (try resolveLatestWith(alloc, &live_roots, "empty-parent", ops)).?;
+    try std.testing.expectEqualStrings("nested", hit_sub.beacon.summary);
 }

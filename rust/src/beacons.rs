@@ -5,7 +5,8 @@ use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::BufRead;
+use std::fs::File;
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -81,6 +82,33 @@ fn beacon_re() -> Regex {
         .expect("static regex compiles")
 }
 
+const TAIL_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Decode one JSONL line for `beacons-latest`: return the last well-formed
+/// beacon in an assistant entry along with its parsed timestamp.
+fn parse_latest_line(raw: &str, re: &Regex) -> Option<(Beacon, f64)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let entry: Entry = serde_json::from_str(trimmed).ok()?;
+    let msg = entry.message?;
+    if msg.role.as_deref() != Some("assistant") {
+        return None;
+    }
+    let content = msg.content?;
+    let ts_str = entry.timestamp.filter(|s| !s.is_empty())?;
+    let ts = parse_iso8601(&ts_str)?;
+    let combined = extract_text(&content, false);
+    let mut entry_beacon: Option<Beacon> = None;
+    for caps in re.captures_iter(&combined) {
+        if let Some(b) = parse_beacon(&caps[1]) {
+            entry_beacon = Some(b);
+        }
+    }
+    entry_beacon.map(|b| (b, ts))
+}
+
 /// Walk one transcript file. For each assistant entry, parse the latest
 /// well-formed beacon embedded in its text content. Return the (beacon,
 /// entry-timestamp) pair from the entry with the highest timestamp.
@@ -96,50 +124,83 @@ fn find_latest_in_path(path: &Path, re: &Regex) -> Option<(Beacon, f64)> {
             Ok(_) => {}
             Err(_) => continue,
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let entry: Entry = match serde_json::from_str(trimmed) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let msg = match entry.message {
-            Some(m) => m,
-            None => continue,
-        };
-        if msg.role.as_deref() != Some("assistant") {
-            continue;
-        }
-        let content = match msg.content {
-            Some(c) => c,
-            None => continue,
-        };
-        let ts_str = match entry.timestamp {
-            Some(s) if !s.is_empty() => s,
-            _ => continue,
-        };
-        let ts = match parse_iso8601(&ts_str) {
-            Some(t) => t,
-            None => continue,
-        };
-        let combined = extract_text(&content, false);
-        // Pick the last well-formed beacon in this entry, then update
-        // `latest` if this entry's timestamp is the highest seen.
-        let mut entry_beacon: Option<Beacon> = None;
-        for caps in re.captures_iter(&combined) {
-            // Group 1 is non-optional in the beacon regex, so index directly.
-            if let Some(b) = parse_beacon(&caps[1]) {
-                entry_beacon = Some(b);
-            }
-        }
-        if let Some(b) = entry_beacon {
+        if let Some((b, ts)) = parse_latest_line(&line, re) {
             if latest.as_ref().is_none_or(|(_, t)| ts >= *t) {
                 latest = Some((b, ts));
             }
         }
     }
     latest
+}
+
+fn try_parse_latest_bytes(raw: &[u8], re: &Regex) -> Option<(Beacon, f64)> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|s| parse_latest_line(s, re))
+}
+
+fn assemble_tail_line(suffix: &[u8], fragments: &[Vec<u8>]) -> Vec<u8> {
+    let total_len = suffix.len() + fragments.iter().map(Vec::len).sum::<usize>();
+    let mut line = Vec::with_capacity(total_len);
+    line.extend_from_slice(suffix);
+    for fragment in fragments.iter().rev() {
+        line.extend_from_slice(fragment);
+    }
+    line
+}
+
+/// Read a plain transcript backwards from EOF in `chunk_size`-byte blocks and
+/// return the first valid beacon-bearing assistant entry encountered.
+fn find_latest_from_tail_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    chunk_size: usize,
+    re: &Regex,
+) -> Option<(Beacon, f64)> {
+    if file_len == 0 {
+        return None;
+    }
+    let mut pos = file_len;
+    let mut buf = vec![0u8; chunk_size];
+    let mut fragments: Vec<Vec<u8>> = Vec::new();
+
+    while pos > 0 {
+        let read_len = std::cmp::min(pos, chunk_size as u64) as usize;
+        pos -= read_len as u64;
+        reader.seek(SeekFrom::Start(pos)).ok()?;
+        reader.read_exact(&mut buf[..read_len]).ok()?;
+        let slice = &buf[..read_len];
+
+        match slice.iter().rposition(|&b| b == b'\n') {
+            None => fragments.push(slice.to_vec()),
+            Some(mut nl) => {
+                let assembled = assemble_tail_line(&slice[nl + 1..], &fragments);
+                fragments.clear();
+                if let Some(hit) = try_parse_latest_bytes(&assembled, re) {
+                    return Some(hit);
+                }
+                while let Some(prev_nl) = slice[..nl].iter().rposition(|&b| b == b'\n') {
+                    if let Some(hit) = try_parse_latest_bytes(&slice[prev_nl + 1..nl], re) {
+                        return Some(hit);
+                    }
+                    nl = prev_nl;
+                }
+                fragments.push(slice[..nl].to_vec());
+            }
+        }
+    }
+
+    if !fragments.is_empty() {
+        let assembled = assemble_tail_line(&[], &fragments);
+        return try_parse_latest_bytes(&assembled, re);
+    }
+    None
+}
+
+fn find_latest_from_tail(path: &Path, chunk_size: usize, re: &Regex) -> Option<(Beacon, f64)> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    find_latest_from_tail_reader(&mut file, file_len, chunk_size, re)
 }
 
 struct SessionEvents {
@@ -394,16 +455,75 @@ fn latest_paths_in_slug(slug: &Path, names: &LatestNames) -> Vec<PathBuf> {
     paths
 }
 
+/// Fast-path probe: enumerate each root's immediate project directories once and
+/// stat `<slug>/<session_id>.jsonl` without listing slug subdirectories or
+/// probing `.jsonl.zst`. Returns `Some(path)` only when there is exactly one
+/// matching plain parent across all effective roots and it lives in a non-archive
+/// root. Any ambiguity, unreadable root, or archive-only match returns `None` so
+/// the caller falls back to full discovery.
+fn find_unique_live_plain_parent(
+    roots: &[crate::walker_roots::ResolvedRoot],
+    session_id: &str,
+) -> Option<PathBuf> {
+    let parent_name = format!("{session_id}.jsonl");
+    let mut matched: Option<(PathBuf, bool)> = None;
+    for root in roots {
+        let slug_entries = std::fs::read_dir(&root.path).ok()?;
+        for slug in slug_entries {
+            let slug = slug.ok()?;
+            if !slug.file_type().ok()?.is_dir() {
+                continue;
+            }
+            let candidate = slug.path().join(&parent_name);
+            match std::fs::metadata(&candidate) {
+                Ok(metadata) if metadata.is_file() => {
+                    if matched.is_some() {
+                        return None;
+                    }
+                    matched = Some((candidate, root.from_archive));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+    }
+    match matched {
+        Some((path, false)) => Some(path),
+        _ => None,
+    }
+}
+
+fn read_unique_live_parent_tail<F>(
+    roots: &[crate::walker_roots::ResolvedRoot],
+    session_id: &str,
+    mut read_tail: F,
+) -> Option<(Beacon, f64)>
+where
+    F: FnMut(&Path) -> Option<(Beacon, f64)>,
+{
+    let parent_path = find_unique_live_plain_parent(roots, session_id)?;
+    read_tail(&parent_path)
+}
+
+fn resolve_latest(
+    roots: &[crate::walker_roots::ResolvedRoot],
+    session_id: &str,
+    re: &Regex,
+) -> Option<(Beacon, f64)> {
+    if let Some(hit) = read_unique_live_parent_tail(roots, session_id, |path| {
+        find_latest_from_tail(path, TAIL_CHUNK_SIZE, re)
+    }) {
+        return Some(hit);
+    }
+    find_latest_in_roots(roots, session_id)
+}
+
 fn find_latest_in_roots(
     roots: &[walker_roots::ResolvedRoot],
     session_id: &str,
 ) -> Option<(Beacon, f64)> {
-    // Try parent transcript first, then any subagent transcript, across
-    // every resolved root.
     let paths = discover_latest_paths(roots, session_id);
-
-    // Scan the matches in parallel, then reduce serially in discovery order
-    // so `max_by` keeps its last-of-equals tie-break.
     let re = beacon_re();
     let per_path: Vec<Option<(Beacon, f64)>> = paths
         .par_iter()
@@ -432,7 +552,9 @@ pub fn run_latest(args: &[String]) {
         parsed.read_config,
     );
     let now_unix = parsed.now_unix.unwrap_or_else(current_unix);
-    let result = find_latest_in_roots(&roots, &parsed.session_id);
+
+    let re = beacon_re();
+    let result = resolve_latest(&roots, &parsed.session_id, &re);
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let (beacon_v, emitted_at, age_seconds) = match result {
@@ -1036,39 +1158,281 @@ mod tests {
         );
     }
 
-    /// discover_latest_paths silently skips a slug directory that is unreadable
-    /// when listing session entries within it.
-    #[cfg(unix)]
     #[test]
-    fn discover_latest_paths_unreadable_slug_dir_skipped() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempdir_path("latest-unreadable-slug");
-
-        // Bad slug: a directory we can see from the root but cannot read.
+    fn latest_paths_non_directory_slug_returns_empty() {
+        let root = tempdir_path("latest-non-directory-slug");
         let bad_slug = root.join("bad-slug");
-        fs::create_dir_all(&bad_slug).unwrap();
-        fs::set_permissions(&bad_slug, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(&bad_slug, b"").unwrap();
+        let names = LatestNames {
+            parents: ["target-session.jsonl".into(), "target-session.jsonl.zst".into()],
+            subagents: [
+                "agent-target-session.jsonl".into(),
+                "agent-target-session.jsonl.zst".into(),
+            ],
+        };
 
-        // Good slug: has a matching parent transcript.
-        let good_slug = root.join("good-slug");
-        fs::create_dir_all(&good_slug).unwrap();
-        fs::write(good_slug.join("target-session.jsonl"), b"").unwrap();
+        let paths = latest_paths_in_slug(&bad_slug, &names);
+
+        let _ = fs::remove_dir_all(&root);
+        assert!(paths.is_empty());
+    }
+
+    fn beacon_line(ts: &str, kind: &str, eta: Option<f64>, summary: &str) -> String {
+        let b = match eta {
+            Some(e) => format!(
+                r#"{{"kind":"{kind}","eta_seconds":{e},"summary":"{summary}"}}"#
+            ),
+            None => format!(r#"{{"kind":"{kind}","summary":"{summary}"}}"#),
+        };
+        let escaped = b.replace('"', "\\\"");
+        format!(
+            r#"{{"timestamp":"{ts}","message":{{"role":"assistant","content":[{{"type":"text","text":"<progress-beacon>{escaped}</progress-beacon>"}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn find_latest_from_tail_handles_lf_crlf_no_trailing_lf_and_malformed_tail() {
+        let dir = tempdir_path("tail-edges");
+        let re = beacon_re();
+
+        // Empty file -> None
+        let empty = dir.join("empty.jsonl");
+        fs::write(&empty, b"").unwrap();
+        assert!(find_latest_from_tail(&empty, 64, &re).is_none());
+
+        // Single line without trailing LF
+        let single = dir.join("single.jsonl");
+        let l1 = beacon_line("2025-01-01T00:00:10Z", "end", None, "end-no-eta");
+        fs::write(&single, &l1).unwrap();
+        let (b, _) = find_latest_from_tail(&single, 64, &re).unwrap();
+        assert_eq!(b.kind, "end");
+        assert_eq!(b.eta_seconds, 0.0);
+        assert_eq!(b.summary, "end-no-eta");
+
+        // CRLF + earlier higher ts + later lower ts + malformed trailing record
+        let crlf = dir.join("crlf.jsonl");
+        let earlier = beacon_line("2025-01-01T00:00:20Z", "report", Some(20.0), "earlier-high");
+        let tail = beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "tail-low");
+        let body = format!("{earlier}\r\n{tail}\r\n{{\"truncated\":");
+        fs::write(&crlf, body).unwrap();
+        // Use small chunk size (48 bytes) so lines cross multiple block boundaries
+        let (b2, ts2) = find_latest_from_tail(&crlf, 48, &re).unwrap();
+        assert_eq!(b2.summary, "tail-low");
+        assert_eq!(ts2, parse_iso8601("2025-01-01T00:00:10Z").unwrap());
+
+        // No valid beacon in file -> None
+        let no_beacon = dir.join("nobeacon.jsonl");
+        fs::write(&no_beacon, "{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n").unwrap();
+        assert!(find_latest_from_tail(&no_beacon, 32, &re).is_none());
+
+        let long_line = dir.join("long-line.jsonl");
+        let long_record = format!(
+            "{{\"timestamp\":\"2025-01-01T00:00:30Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}}}",
+            "x".repeat(1024 * 1024)
+        );
+        fs::write(&long_line, format!("{tail}\n{long_record}\n")).unwrap();
+        let (long_hit, _) = find_latest_from_tail(&long_line, 1024, &re).unwrap();
+        assert_eq!(long_hit.summary, "tail-low");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_latest_fast_path_and_fallbacks() {
+        let root1 = tempdir_path("fp-root1");
+        let root2 = tempdir_path("fp-root2");
+        let arch = tempdir_path("fp-arch");
+        let re = beacon_re();
+
+        // 1. Unique live plain parent overrides newer nested subagent and newer archive .zst twin
+        let slug1 = root1.join("proj-a");
+        fs::create_dir_all(slug1.join("other").join("subagents")).unwrap();
+        let parent_path = slug1.join("sid1.jsonl");
+        let l_high = beacon_line("2025-01-01T00:00:20Z", "report", Some(20.0), "earlier");
+        let l_tail = beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "tail-win");
+        fs::write(&parent_path, format!("{l_high}\n{l_tail}\n")).unwrap();
+        fs::write(
+            slug1.join("other").join("subagents").join("agent-sid1.jsonl"),
+            format!("{}\n", beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")),
+        )
+        .unwrap();
+
+        let arch_slug = arch.join("proj-a");
+        fs::create_dir_all(&arch_slug).unwrap();
+        let zst_body = format!("{}\n", beacon_line("2025-01-01T00:00:40Z", "report", Some(1.0), "archive-zst"));
+        let compressed = zstd::encode_all(zst_body.as_bytes(), 1).unwrap();
+        fs::write(arch_slug.join("sid1.jsonl.zst"), &compressed).unwrap();
+
+        let roots_live_and_arch = [
+            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
+            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
+        ];
+        let (b, _) = resolve_latest(&roots_live_and_arch, "sid1", &re).unwrap();
+        assert_eq!(b.summary, "tail-win");
+
+        // 2. Subsequent append is visible on next lookup immediately
+        let l_next = beacon_line("2025-01-01T00:00:25Z", "report", Some(5.0), "appended");
+        fs::write(&parent_path, format!("{l_high}\n{l_tail}\n{l_next}\n")).unwrap();
+        let (b_appended, _) = resolve_latest(&roots_live_and_arch, "sid1", &re).unwrap();
+        assert_eq!(b_appended.summary, "appended");
+
+        // 3. Multiple plain parents across roots -> fallback (highest ts wins, including archive zst)
+        let slug2 = root2.join("proj-b");
+        fs::create_dir_all(&slug2).unwrap();
+        fs::write(
+            slug2.join("sid1.jsonl"),
+            format!("{}\n", beacon_line("2025-01-01T00:00:05Z", "report", Some(9.0), "second-plain")),
+        )
+        .unwrap();
+        let roots_multi = [
+            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
+            crate::walker_roots::ResolvedRoot { path: root2.clone(), from_archive: false },
+            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
+        ];
+        let (b_multi, _) = resolve_latest(&roots_multi, "sid1", &re).unwrap();
+        assert_eq!(b_multi.summary, "archive-zst");
+
+        // 4. Archive-only plain parent -> fallback (highest ts wins, not physical tail)
+        fs::write(arch_slug.join("archonly.jsonl"), format!("{l_high}\n{l_tail}\n")).unwrap();
+        let roots_arch_only = [
+            crate::walker_roots::ResolvedRoot { path: arch.clone(), from_archive: true },
+        ];
+        let (b_arch, _) = resolve_latest(&roots_arch_only, "archonly", &re).unwrap();
+        assert_eq!(b_arch.summary, "earlier");
+
+        // 5. Compressed-only fallback
+        fs::write(arch_slug.join("zstonly.jsonl.zst"), &compressed).unwrap();
+        let (b_zst, _) = resolve_latest(&roots_arch_only, "zstonly", &re).unwrap();
+        assert_eq!(b_zst.summary, "archive-zst");
+
+        // 6. Subagent-only fallback + parent with no valid beacon fallback
+        fs::write(slug1.join("empty-parent.jsonl"), "not a beacon\n").unwrap();
+        fs::write(
+            slug1.join("other").join("subagents").join("agent-empty-parent.jsonl"),
+            format!("{}\n", beacon_line("2025-01-01T00:00:50Z", "end", None, "sub-fallback")),
+        )
+        .unwrap();
+        let roots_live_only = [
+            crate::walker_roots::ResolvedRoot { path: root1.clone(), from_archive: false },
+        ];
+        let (b_sub, _) = resolve_latest(&roots_live_only, "empty-parent", &re).unwrap();
+        assert_eq!(b_sub.summary, "sub-fallback");
+
+        // 7. No parent at all -> None
+        assert!(resolve_latest(&roots_live_only, "does-not-exist", &re).is_none());
+
+        let _ = fs::remove_dir_all(&root1);
+        let _ = fs::remove_dir_all(&root2);
+        let _ = fs::remove_dir_all(&arch);
+    }
+
+    #[test]
+    fn probe_error_falls_back_to_accessible_transcripts() {
+        let live = tempdir_path("fp-probe-error-live");
+        let unknown = tempdir_path("fp-probe-error-unknown");
+        let slug = live.join("proj");
+        fs::create_dir_all(slug.join("nested").join("subagents")).unwrap();
+        fs::write(
+            slug.join("sid1.jsonl"),
+            format!("{}\n", beacon_line("2025-01-01T00:00:10Z", "report", Some(10.0), "parent-tail")),
+        )
+        .unwrap();
+        fs::write(
+            slug.join("nested").join("subagents").join("agent-sid1.jsonl"),
+            format!("{}\n", beacon_line("2025-01-01T00:00:30Z", "report", Some(5.0), "nested")),
+        )
+        .unwrap();
+        fs::remove_dir(&unknown).unwrap();
+        fs::write(&unknown, b"").unwrap();
+
+        let roots = [
+            crate::walker_roots::ResolvedRoot { path: live.clone(), from_archive: false },
+            crate::walker_roots::ResolvedRoot { path: unknown.clone(), from_archive: false },
+        ];
+        let result = resolve_latest(&roots, "sid1", &beacon_re());
+
+        let _ = fs::remove_dir_all(&live);
+        let _ = fs::remove_file(&unknown);
+        assert_eq!(result.unwrap().0.summary, "nested");
+    }
+
+    #[test]
+    fn fast_path_never_opens_decoys_or_reads_target_prefix() {
+        struct CountingReader {
+            inner: File,
+            bytes_read: u64,
+            min_offset: u64,
+        }
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let off = self.inner.stream_position()?;
+                let n = self.inner.read(buf)?;
+                if n > 0 {
+                    self.bytes_read += n as u64;
+                    if off < self.min_offset {
+                        self.min_offset = off;
+                    }
+                }
+                Ok(n)
+            }
+        }
+        impl Seek for CountingReader {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        let root = tempdir_path("fp-decoy-counts");
+        let slug = root.join("proj");
+        fs::create_dir_all(slug.join("nested").join("subagents")).unwrap();
+
+        // Create many decoys
+        let filler = format!(
+            "{{\"timestamp\":\"2025-01-01T00:00:00Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}}}\n",
+            "x".repeat(500)
+        );
+        for i in 0..20 {
+            fs::write(slug.join(format!("decoy-{i}.jsonl")), filler.repeat(50)).unwrap();
+        }
+        let target = slug.join("target-sid.jsonl");
+        let target_body = format!(
+            "{}{}\n",
+            filler.repeat(400),
+            beacon_line("2025-01-01T00:01:00Z", "report", Some(30.0), "tail-hit")
+        );
+        fs::write(&target, &target_body).unwrap();
+        let target_len = target_body.len() as u64;
 
         let resolved = [crate::walker_roots::ResolvedRoot {
             path: root.clone(),
             from_archive: false,
         }];
-        let paths = discover_latest_paths(&resolved, "target-session");
+        let re = beacon_re();
+        let mut opened: Vec<PathBuf> = Vec::new();
+        let mut bytes_read: u64 = 0;
+        let mut min_offset: u64 = u64::MAX;
 
-        fs::set_permissions(&bad_slug, fs::Permissions::from_mode(0o755)).unwrap();
+        let res = read_unique_live_parent_tail(&resolved, "target-sid", |p| {
+            opened.push(p.to_path_buf());
+            let file = File::open(p).ok()?;
+            let len = file.metadata().ok()?.len();
+            let mut cr = CountingReader {
+                inner: file,
+                bytes_read: 0,
+                min_offset: u64::MAX,
+            };
+            let hit = find_latest_from_tail_reader(&mut cr, len, 4096, &re);
+            bytes_read = cr.bytes_read;
+            min_offset = cr.min_offset;
+            hit
+        });
+
+        let (b, _) = res.unwrap();
+        assert_eq!(b.summary, "tail-hit");
+        assert_eq!(opened, vec![target], "only target parent may be opened");
+        assert!(bytes_read < target_len, "should read only tail, not full file");
+        assert!(min_offset > 0, "prefix of target file must never be read");
+
         let _ = fs::remove_dir_all(&root);
-
-        // The bad slug is skipped; the good slug's transcript is found.
-        assert_eq!(paths.len(), 1, "expected exactly one path from the good slug");
-        assert!(
-            paths[0].ends_with("target-session.jsonl"),
-            "unexpected path: {:?}",
-            paths[0]
-        );
     }
 }

@@ -239,7 +239,10 @@ emits one stderr line per root,
 `N > 0`. A live `claude-code` root ignores stray files silently, as it always
 has: the status line runs cost mode on every tick against the live tree, and a
 stray file there must not add stderr to every invocation. `beacons-latest`
-probes exact filenames instead of enumerating and emits no such line at all.
+probes exact filenames (first `<slug>/<session_id>.jsonl` across immediate
+project directories on its live-parent fast path, and exact parent/subagent
+`.jsonl`/`.jsonl.zst` names on fallback) instead of scanning stray files, and
+emits no such line at all.
 
 Group by `(parent_dir_name, session_id)` where `session_id` is the parent
 file's stem or the subagent's grandparent dir name.
@@ -508,9 +511,8 @@ a known name; otherwise the bare-flag invocation is treated as `cost`.
 
 ### `beacons-latest --session-id <id> [--projects-root <path>] [--now <unix>]`
 
-Walks the matching transcript (parent or `subagents/agent-<id>.jsonl`)
-backwards, finds the most recent assistant message containing a
-`<progress-beacon>...</progress-beacon>` block. The JSON inside must
+Finds the latest assistant message containing a
+`<progress-beacon>...</progress-beacon>` block for `<id>`. The JSON inside must
 parse and contain the required fields `kind` and `summary`.
 `eta_seconds` is required for `begin`/`report` but **optional when
 `kind` is `"end"`**, defaulting to `0`: an end beacon carries no
@@ -523,15 +525,34 @@ through when present, but its absence no longer rejects the beacon
 `drift`, the returned `beacon` object omits it too; an omitted
 `eta_seconds` on an end beacon IS normalized to `0` in the output.
 
+**Unique live plain-parent fast path.** Before full discovery, the walker
+enumerates each effective root's immediate project directories once and probes
+`<slug>/<id>.jsonl` as a regular plain file without listing project, session,
+or `subagents/` directories and without probing `.jsonl.zst` files. When across
+all effective roots there is **exactly one** matching plain parent file and it
+belongs to a live root (not an archive root), the walker reads that file
+backwards from EOF and returns the **first valid beacon-bearing assistant
+record** encountered (taking the last valid beacon block within that entry). On
+a hit, that physical tail record wins even if an earlier physical line in the
+same file has a higher `timestamp` or a same-ID nested subagent or compressed
+archive file has a newer `timestamp`.
+
+**Fallback lookup.** If no plain parent matches, more than one plain parent
+matches across the effective roots, the only plain parent belongs to an archive
+root, root enumeration or tail reading cannot establish a hit, or the unique
+live plain parent contains no valid beacon, the walker falls back to searching
+all matching parent (`<slug>/<id>.jsonl[.zst]`) and subagent
+(`<slug>/<session>/subagents/agent-<id>.jsonl[.zst]`) transcripts across
+effective roots and returns the valid beacon with the highest `timestamp`.
+
 Output:
 
 ```json
 {"beacon": {...} | null, "emitted_at": <unix> | null, "age_seconds": <num> | null, "elapsed_ms": <u64>}
 ```
 
-If multiple beacons exist in the matching transcript, return the one
-with the highest `timestamp`. Malformed JSON or missing required
-fields → silently skip (treated as no beacon).
+Malformed JSON or missing required fields → silently skip (treated as no
+beacon).
 
 `--now` exists for conformance determinism (otherwise `age_seconds`
 varies per wall clock); production callers omit it.

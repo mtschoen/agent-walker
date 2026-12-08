@@ -33,6 +33,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <optional>
@@ -186,6 +187,101 @@ std::optional<Beacon> parse_beacon_body(std::string_view body) {
   return b;
 }
 
+constexpr size_t kTailChunkSize = 64 * 1024;
+
+// Parse one padded JSONL line as an assistant entry for beacons-latest.
+// Populates `ts_str` and `combined_text` on success; reuses caller buffers.
+bool parse_assistant_entry(sj::ondemand::parser &parser,
+                           sj::padded_string_view view, std::string &ts_str,
+                           std::string &combined_text,
+                           std::string &text_value) {
+  sj::ondemand::document doc;
+  if (parser.iterate(view).get(doc) != sj::SUCCESS)
+    return false;
+  sj::ondemand::object root;
+  if (doc.get_object().get(root) != sj::SUCCESS)
+    return false;
+
+  ts_str.clear();
+  combined_text.clear();
+  bool has_ts = false;
+  bool is_assistant = false;
+  bool has_content = false;
+
+  for (auto root_field : root) {
+    std::string_view key;
+    if (root_field.unescaped_key().get(key) != sj::SUCCESS)
+      continue;
+
+    if (key == "timestamp") {
+      std::string_view v;
+      if (root_field.value().get_string().get(v) == sj::SUCCESS) {
+        if (!v.empty()) {
+          ts_str.assign(v.data(), v.size());
+          has_ts = true;
+        }
+      }
+    } else if (key == "message") {
+      sj::ondemand::object msg_obj;
+      if (root_field.value().get_object().get(msg_obj) != sj::SUCCESS)
+        continue;
+
+      for (auto msg_field : msg_obj) {
+        std::string_view msg_key;
+        if (msg_field.unescaped_key().get(msg_key) != sj::SUCCESS)
+          continue;
+
+        if (msg_key == "role") {
+          std::string_view role_view;
+          if (msg_field.value().get_string().get(role_view) == sj::SUCCESS) {
+            is_assistant = (role_view == "assistant");
+          }
+        } else if (msg_key == "content") {
+          sj::ondemand::array arr;
+          if (msg_field.value().get_array().get(arr) != sj::SUCCESS)
+            continue;
+          has_content = true;
+
+          bool first_text = true;
+          for (auto block_val : arr) {
+            sj::ondemand::object block;
+            if (block_val.get_object().get(block) != sj::SUCCESS)
+              continue;
+
+            bool is_text = false;
+            bool has_text = false;
+            for (auto block_field : block) {
+              std::string_view bk;
+              if (block_field.unescaped_key().get(bk) != sj::SUCCESS)
+                continue;
+              if (bk == "type") {
+                std::string_view tv;
+                if (block_field.value().get_string().get(tv) == sj::SUCCESS) {
+                  is_text = (tv == "text");
+                }
+              } else if (bk == "text") {
+                std::string_view tv;
+                if (block_field.value().get_string().get(tv) == sj::SUCCESS) {
+                  text_value.assign(tv.data(), tv.size());
+                  has_text = true;
+                }
+              }
+            }
+            if (is_text && has_text) {
+              if (!first_text)
+                combined_text.push_back('\n');
+              combined_text.append(text_value);
+              first_text = false;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return is_assistant && has_ts && has_content;
+}
+
 // Walk one transcript file and call `cb` for each parseable assistant entry
 // with its (combined_text, timestamp_string). Skips silently on JSON or
 // other errors. Used by beacons-latest (no need for user events).
@@ -231,91 +327,7 @@ void walk_assistant_entries(const fs::path &path, Callback &&cb) {
     sj::padded_string_view view(line.data(), line.size(),
                                 buffer.size() - line_off +
                                     sj::SIMDJSON_PADDING);
-    sj::ondemand::document doc;
-    if (parser.iterate(view).get(doc) != sj::SUCCESS)
-      continue;
-    sj::ondemand::object root;
-    if (doc.get_object().get(root) != sj::SUCCESS)
-      continue;
-
-    ts_str.clear();
-    combined_text.clear();
-    bool has_ts = false;
-    bool is_assistant = false;
-    bool has_content = false;
-
-    for (auto root_field : root) {
-      std::string_view key;
-      if (root_field.unescaped_key().get(key) != sj::SUCCESS)
-        continue;
-
-      if (key == "timestamp") {
-        std::string_view v;
-        if (root_field.value().get_string().get(v) == sj::SUCCESS) {
-          if (!v.empty()) {
-            ts_str.assign(v.data(), v.size());
-            has_ts = true;
-          }
-        }
-      } else if (key == "message") {
-        sj::ondemand::object msg_obj;
-        if (root_field.value().get_object().get(msg_obj) != sj::SUCCESS)
-          continue;
-
-        for (auto msg_field : msg_obj) {
-          std::string_view msg_key;
-          if (msg_field.unescaped_key().get(msg_key) != sj::SUCCESS)
-            continue;
-
-          if (msg_key == "role") {
-            std::string_view role_view;
-            if (msg_field.value().get_string().get(role_view) == sj::SUCCESS) {
-              is_assistant = (role_view == "assistant");
-            }
-          } else if (msg_key == "content") {
-            sj::ondemand::array arr;
-            if (msg_field.value().get_array().get(arr) != sj::SUCCESS)
-              continue;
-            has_content = true;
-
-            bool first_text = true;
-            for (auto block_val : arr) {
-              sj::ondemand::object block;
-              if (block_val.get_object().get(block) != sj::SUCCESS)
-                continue;
-
-              bool is_text = false;
-              bool has_text = false;
-              for (auto block_field : block) {
-                std::string_view bk;
-                if (block_field.unescaped_key().get(bk) != sj::SUCCESS)
-                  continue;
-                if (bk == "type") {
-                  std::string_view tv;
-                  if (block_field.value().get_string().get(tv) == sj::SUCCESS) {
-                    is_text = (tv == "text");
-                  }
-                } else if (bk == "text") {
-                  std::string_view tv;
-                  if (block_field.value().get_string().get(tv) == sj::SUCCESS) {
-                    text_value.assign(tv.data(), tv.size());
-                    has_text = true;
-                  }
-                }
-              }
-              if (is_text && has_text) {
-                if (!first_text)
-                  combined_text.push_back('\n');
-                combined_text.append(text_value);
-                first_text = false;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (!is_assistant || !has_ts || !has_content)
+    if (!parse_assistant_entry(parser, view, ts_str, combined_text, text_value))
       continue;
     cb(combined_text, ts_str);
   }
@@ -796,28 +808,180 @@ find_latest_in_path(const fs::path &path) {
   return latest;
 }
 
-} // namespace
+std::optional<std::pair<Beacon, double>>
+parse_latest_line(sj::ondemand::parser &parser, std::string_view raw,
+                  std::string &padded_scratch, std::string &ts_str,
+                  std::string &combined_text, std::string &text_value) {
+  size_t lo = 0;
+  size_t hi = raw.size();
+  while (lo < hi && std::isspace(static_cast<unsigned char>(raw[lo])))
+    ++lo;
+  while (hi > lo && std::isspace(static_cast<unsigned char>(raw[hi - 1])))
+    --hi;
+  if (lo == hi)
+    return std::nullopt;
 
-int run_latest(const std::vector<std::string> &args) {
-  auto started = std::chrono::steady_clock::now();
-  std::string err;
-  auto parsed_opt = parse_latest_args(args, err);
-  if (!parsed_opt) {
-    std::cerr << "walker: beacons-latest: " << err << "\n";
-    return 2;
+  size_t len = hi - lo;
+  padded_scratch.assign(raw.data() + lo, len);
+  padded_scratch.append(sj::SIMDJSON_PADDING, '\0');
+  sj::padded_string_view view(padded_scratch.data(), len,
+                              padded_scratch.size());
+  if (!parse_assistant_entry(parser, view, ts_str, combined_text, text_value))
+    return std::nullopt;
+  auto ts_opt = walker::parse_iso8601(ts_str);
+  if (!ts_opt)
+    return std::nullopt;
+  auto entry_beacon = last_beacon_in(combined_text);
+  if (!entry_beacon)
+    return std::nullopt;
+  return std::make_pair(std::move(*entry_beacon), *ts_opt);
+}
+
+std::string assemble_tail_line(std::string_view suffix,
+                               const std::vector<std::string> &fragments) {
+  size_t total_len = suffix.size();
+  for (const std::string &fragment : fragments)
+    total_len += fragment.size();
+  std::string line;
+  line.reserve(total_len);
+  line.append(suffix);
+  for (auto it = fragments.rbegin(); it != fragments.rend(); ++it)
+    line.append(*it);
+  return line;
+}
+
+template <typename ReadAtFn>
+std::optional<std::pair<Beacon, double>>
+find_latest_from_tail_with(uint64_t file_len, size_t chunk_size,
+                           ReadAtFn &&read_at) {
+  if (file_len == 0)
+    return std::nullopt;
+
+  sj::ondemand::parser parser;
+  std::string padded_scratch;
+  std::string ts_str;
+  std::string combined_text;
+  std::string text_value;
+
+  std::string chunk(chunk_size, '\0');
+  std::vector<std::string> fragments;
+  uint64_t pos = file_len;
+
+  while (pos > 0) {
+    size_t read_len =
+        static_cast<size_t>(std::min<uint64_t>(pos, chunk_size));
+    pos -= read_len;
+    if (!read_at(pos, chunk.data(), read_len))
+      return std::nullopt;
+
+    std::string_view slice(chunk.data(), read_len);
+    size_t nl = slice.rfind('\n');
+    if (nl == std::string_view::npos) {
+      fragments.emplace_back(slice);
+      continue;
+    }
+
+    std::string assembled = assemble_tail_line(slice.substr(nl + 1), fragments);
+    fragments.clear();
+    if (auto hit = parse_latest_line(parser, assembled, padded_scratch, ts_str,
+                                     combined_text, text_value)) {
+      return hit;
+    }
+    while (nl > 0) {
+      size_t prev_nl = slice.rfind('\n', nl - 1);
+      if (prev_nl == std::string_view::npos)
+        break;
+      std::string_view line = slice.substr(prev_nl + 1, nl - (prev_nl + 1));
+      if (auto hit = parse_latest_line(parser, line, padded_scratch, ts_str,
+                                       combined_text, text_value)) {
+        return hit;
+      }
+      nl = prev_nl;
+    }
+    fragments.emplace_back(slice.substr(0, nl));
   }
-  LatestArgs parsed = std::move(*parsed_opt);
-  std::vector<walker::ResolvedRoot> roots = walker::resolve_roots(
-      parsed.projects_root, parsed.extra_projects_roots, parsed.archive_roots,
-      parsed.read_config);
-  double now_unix = parsed.now_unix.value_or(walker::current_unix());
 
+  if (!fragments.empty()) {
+    std::string assembled = assemble_tail_line({}, fragments);
+    return parse_latest_line(parser, assembled, padded_scratch, ts_str,
+                             combined_text, text_value);
+  }
+  return std::nullopt;
+}
+
+std::optional<std::pair<Beacon, double>>
+find_latest_from_tail(const fs::path &path, size_t chunk_size = kTailChunkSize) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in.is_open())
+    return std::nullopt;
+  std::streamoff end_pos = in.tellg();
+  if (end_pos <= 0)
+    return std::nullopt;
+  return find_latest_from_tail_with(
+      static_cast<uint64_t>(end_pos), chunk_size,
+      [&](uint64_t offset, char *dst, size_t len) -> bool {
+        in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+        in.read(dst, static_cast<std::streamsize>(len));
+        return static_cast<bool>(in) &&
+               static_cast<size_t>(in.gcount()) == len;
+      });
+}
+
+bool probe_status_unknown(const std::error_code &error) {
+  return error && error != std::errc::no_such_file_or_directory &&
+         error != std::errc::not_a_directory;
+}
+
+std::optional<fs::path>
+find_unique_live_plain_parent(const std::vector<walker::ResolvedRoot> &roots,
+                              const std::string &session_id) {
+  const std::string parent_filename = session_id + ".jsonl";
+  std::optional<fs::path> matched_path;
+  bool matched_archive = false;
+  for (const walker::ResolvedRoot &resolved : roots) {
+    std::error_code ec;
+    fs::directory_iterator it(resolved.path, ec);
+    if (ec)
+      return std::nullopt;
+    const fs::directory_iterator end;
+    while (it != end) {
+      const auto &slug_entry = *it;
+      std::error_code type_ec;
+      bool directory = slug_entry.is_directory(type_ec);
+      if (probe_status_unknown(type_ec))
+        return std::nullopt;
+      if (directory) {
+        fs::path candidate = slug_entry.path() / parent_filename;
+        std::error_code stat_ec;
+        bool regular = fs::is_regular_file(candidate, stat_ec);
+        if (probe_status_unknown(stat_ec))
+          return std::nullopt;
+        if (regular) {
+          if (matched_path.has_value())
+            return std::nullopt;
+          matched_path = std::move(candidate);
+          matched_archive = resolved.from_archive;
+        }
+      }
+      it.increment(ec);
+      if (ec)
+        return std::nullopt;
+    }
+  }
+  if (!matched_path.has_value() || matched_archive)
+    return std::nullopt;
+  return matched_path;
+}
+
+std::vector<fs::path>
+discover_latest_paths(const std::vector<walker::ResolvedRoot> &roots,
+                      const std::string &session_id) {
   std::vector<fs::path> paths;
   const std::array<std::string, 2> parent_filenames = {
-      parsed.session_id + ".jsonl", parsed.session_id + ".jsonl.zst"};
+      session_id + ".jsonl", session_id + ".jsonl.zst"};
   const std::array<std::string, 2> subagent_filenames = {
-      "agent-" + parsed.session_id + ".jsonl",
-      "agent-" + parsed.session_id + ".jsonl.zst"};
+      "agent-" + session_id + ".jsonl",
+      "agent-" + session_id + ".jsonl.zst"};
 
   for (const walker::ResolvedRoot &resolved : roots) {
     // resolve_roots only returns existing directories; if one vanishes in a
@@ -834,7 +998,7 @@ int run_latest(const std::vector<std::string> &args) {
 
       for (auto &session_entry :
            fs::directory_iterator(slug_entry.path(), ec)) {
-        if (!session_entry.is_directory())
+        if (!session_entry.is_directory(ec))
           continue;
         fs::path subdir = session_entry.path() / "subagents";
         if (!fs::is_directory(subdir, ec))
@@ -847,16 +1011,51 @@ int run_latest(const std::vector<std::string> &args) {
       }
     }
   }
+  return paths;
+}
 
+template <typename TailFn, typename FallbackFn>
+std::optional<std::pair<Beacon, double>>
+resolve_latest_with(const std::vector<walker::ResolvedRoot> &roots,
+                    const std::string &session_id, TailFn &&read_tail,
+                    FallbackFn &&read_fallback) {
+  if (auto parent = find_unique_live_plain_parent(roots, session_id)) {
+    if (auto hit = read_tail(*parent))
+      return hit;
+  }
+  std::vector<fs::path> paths = discover_latest_paths(roots, session_id);
   std::optional<std::pair<Beacon, double>> best;
   for (const auto &p : paths) {
-    auto found = find_latest_in_path(p);
+    auto found = read_fallback(p);
     if (!found)
       continue;
     if (!best.has_value() || found->second > best->second) {
       best = std::move(found);
     }
   }
+  return best;
+}
+
+} // namespace
+
+int run_latest(const std::vector<std::string> &args) {
+  auto started = std::chrono::steady_clock::now();
+  std::string err;
+  auto parsed_opt = parse_latest_args(args, err);
+  if (!parsed_opt) {
+    std::cerr << "walker: beacons-latest: " << err << "\n";
+    return 2;
+  }
+  LatestArgs parsed = std::move(*parsed_opt);
+  std::vector<walker::ResolvedRoot> roots = walker::resolve_roots(
+      parsed.projects_root, parsed.extra_projects_roots, parsed.archive_roots,
+      parsed.read_config);
+  double now_unix = parsed.now_unix.value_or(walker::current_unix());
+
+  auto best = resolve_latest_with(
+      roots, parsed.session_id,
+      [](const fs::path &p) { return find_latest_from_tail(p); },
+      [](const fs::path &p) { return find_latest_in_path(p); });
 
   auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - started)
