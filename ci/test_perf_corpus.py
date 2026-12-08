@@ -272,7 +272,7 @@ class EmptyExtraRootsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "corpus-perf"
             extra = Path(directory) / "corpus-perf-extra"
-            generate_small(Path(directory), archive_bytes=1, codex_bytes=1)
+            generate_small(Path(directory), archive_bytes=0, codex_bytes=1)
             before = tree_sha256(extra)
             manifest = generate_perf_corpus.generate(
                 out,
@@ -290,7 +290,7 @@ class EmptyExtraRootsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "corpus-perf"
             extra = Path(directory) / "corpus-perf-extra"
-            generate_small(Path(directory), archive_bytes=1, codex_bytes=1)
+            generate_small(Path(directory), archive_bytes=0, codex_bytes=1)
             shutil.rmtree(extra)
             extra.mkdir()
             notes = extra / "notes.txt"
@@ -302,12 +302,78 @@ class EmptyExtraRootsTest(unittest.TestCase):
                     256 * 1024,
                     1234,
                     beacon_session_bytes=64 * 1024,
-                    archive_bytes=1,
+                    archive_bytes=0,
                     codex_bytes=1,
                     replace_extra=True,
                 )
             self.assertEqual(notes.read_text(encoding="utf-8"), "keep extra")
             self.assertEqual(tree_sha256(out), base_before)
+
+    def run_main(self, out: Path, *extra_args: str) -> None:
+        argv = [
+            "gen",
+            "--out",
+            str(out),
+            "--target-mb",
+            "0.25",
+            "--beacon-session-mb",
+            "0.0625",
+            *extra_args,
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch("builtins.print"),
+        ):
+            generate_perf_corpus.main()
+
+    def test_unrelated_out_directory_is_refused_without_force(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "corpus-perf"
+            out.mkdir()
+            sentinel = out / "notes.txt"
+            sentinel.write_text("keep me", encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                self.run_main(out)
+            self.assertIn("--force", str(raised.exception.code))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me")
+            self.assertFalse((out / "manifest.json").exists())
+
+    def test_unrelated_beacon_sibling_is_refused_without_force(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "corpus-perf"
+            beacons = Path(directory) / "corpus-perf-beacons"
+            beacons.mkdir()
+            sentinel = beacons / "notes.txt"
+            sentinel.write_text("keep me", encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                self.run_main(out)
+            self.assertIn("--force", str(raised.exception.code))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me")
+            self.assertFalse(out.exists())
+            with self.assertRaisesRegex(ValueError, "beacons.*--force"):
+                generate_perf_corpus.generate(
+                    out, 256 * 1024, 1234, beacon_session_bytes=64 * 1024
+                )
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me")
+
+    def test_force_replaces_unrelated_out_and_beacon_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "corpus-perf"
+            beacons = Path(directory) / "corpus-perf-beacons"
+            for root in (out, beacons):
+                root.mkdir()
+                (root / "notes.txt").write_text("old", encoding="utf-8")
+            self.run_main(out, "--force")
+            self.assertFalse((out / "notes.txt").exists())
+            self.assertFalse((beacons / "notes.txt").exists())
+            self.assertTrue((out / "manifest.json").is_file())
+
+    def test_empty_out_directory_is_accepted_without_force(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "corpus-perf"
+            out.mkdir()
+            self.run_main(out)
+            self.assertTrue((out / "manifest.json").is_file())
 
     def test_existing_manifest_rerun_is_read_only(self):
         with tempfile.TemporaryDirectory() as directory:

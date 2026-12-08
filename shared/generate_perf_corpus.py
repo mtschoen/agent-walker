@@ -373,9 +373,17 @@ def write_jsonl(path: Path, lines: list[dict]) -> int:
     return len(encoded)
 
 
-def check_generation(out_dir: Path, archive_bytes: int, codex_bytes: int) -> None:
+def check_generation(
+    out_dir: Path, archive_bytes: int, codex_bytes: int, *, force: bool = False
+) -> None:
     if archive_bytes > 0:
         import_module("zstandard")  # Check before creating or replacing any tree.
+    beacon_dir = out_dir.with_name(out_dir.name + "-beacons")
+    if beacon_dir.exists() and not force:
+        raise ValueError(
+            f"Refusing to replace existing {beacon_dir}: it is not known to be "
+            "generator output. Use --force to replace it, or a fresh --out path."
+        )
     extra_dir = out_dir.with_name(out_dir.name + "-extra")
     if (archive_bytes > 0 or codex_bytes > 0) and extra_dir.exists():
         raise ValueError(
@@ -396,7 +404,7 @@ def generate(
     codex_bytes: int = 0,
     replace_extra: bool = False,
 ) -> dict:
-    check_generation(out_dir, archive_bytes, codex_bytes)
+    check_generation(out_dir, archive_bytes, codex_bytes, force=replace_extra)
     if replace_extra and out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -566,9 +574,16 @@ def main() -> None:
 
     archive_bytes = int(args.archive_mb * 1024 * 1024)
     codex_bytes = int(args.codex_mb * 1024 * 1024)
-    if not args.force and out_dir.exists():
-        check_generation(out_dir, archive_bytes, codex_bytes)
-        shutil.rmtree(out_dir)
+    try:
+        check_generation(out_dir, archive_bytes, codex_bytes, force=args.force)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    if not args.force and out_dir.exists() and any(out_dir.iterdir()):
+        raise SystemExit(
+            f"Refusing to replace existing {out_dir}: it has no manifest.json, "
+            "so it is not known to be generator output. Use --force to replace "
+            "it, or a fresh --out path."
+        )
 
     target_bytes = int(args.target_mb * 1024 * 1024)
     print(
