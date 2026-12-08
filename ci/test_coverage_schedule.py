@@ -117,7 +117,9 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(
             block_lines, ["[rust] start", "[rust] end", "[cpp] start", "[cpp] end"]
         )
-        self.assertEqual(err.getvalue().splitlines(), ["[rust] warning", "[cpp] warning"])
+        self.assertEqual(
+            err.getvalue().splitlines(), ["[rust] warning", "[cpp] warning"]
+        )
         self.assertIn("[coverage] cpp: finished in", out.getvalue())
 
     def test_concurrent_error_replays_every_block_then_raises(self) -> None:
@@ -163,7 +165,9 @@ class SchedulingTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    def test_duplicate_languages_are_collected_once_in_first_occurrence_order(self) -> None:
+    def test_duplicate_languages_are_collected_once_in_first_occurrence_order(
+        self,
+    ) -> None:
         selected = []
 
         def fake_run_collectors(names, work, *, jobs):
@@ -178,10 +182,14 @@ class MainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 mock.patch.object(
-                    walker_coverage, "sys", mock.Mock(argv=["coverage.py", "go", "rust", "go"])
+                    walker_coverage,
+                    "sys",
+                    mock.Mock(argv=["coverage.py", "go", "rust", "go"]),
                 ),
                 mock.patch.object(walker_coverage, "COVERAGE_DIR", Path(tmp)),
-                mock.patch.object(walker_coverage, "run_collectors", fake_run_collectors),
+                mock.patch.object(
+                    walker_coverage, "run_collectors", fake_run_collectors
+                ),
                 mock.patch.object(walker_coverage, "write_report"),
                 captured(),
             ):
@@ -196,7 +204,10 @@ class FetchContentSourceArgumentsTests(unittest.TestCase):
         )
         self.assertEqual(
             arguments,
-            ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=/z", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON=/s"],
+            [
+                "-DFETCHCONTENT_SOURCE_DIR_ZSTD=/z",
+                "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON=/s",
+            ],
         )
 
     def test_unset_or_empty_variables_clear_stale_cmake_overrides(self) -> None:
@@ -209,13 +220,17 @@ class FetchContentSourceArgumentsTests(unittest.TestCase):
             ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON="],
         )
         self.assertEqual(
-            walker_coverage.fetchcontent_source_arguments({"WALKER_ZSTD_SOURCE_DIR": ""}),
+            walker_coverage.fetchcontent_source_arguments(
+                {"WALKER_ZSTD_SOURCE_DIR": ""}
+            ),
             ["-DFETCHCONTENT_SOURCE_DIR_ZSTD=", "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON="],
         )
 
 
 class VendoredSourcePatternTests(unittest.TestCase):
-    def test_provisioned_trees_are_excluded_beside_downloaded_dependencies(self) -> None:
+    def test_provisioned_trees_are_excluded_beside_downloaded_dependencies(
+        self,
+    ) -> None:
         import re
 
         pattern = re.compile(
@@ -226,9 +241,15 @@ class VendoredSourcePatternTests(unittest.TestCase):
                 }
             )
         )
-        self.assertTrue(pattern.search("/opt/fleet/zstd-source-1.5.7/lib/common/entropy_common.c"))
-        self.assertTrue(pattern.search("/opt/fleet/simdjson-source-4.6.4/src/simdjson.cpp"))
-        self.assertTrue(pattern.search("/workspace/cpp/build/_deps/zstd-src/lib/zstd.h"))
+        self.assertTrue(
+            pattern.search("/opt/fleet/zstd-source-1.5.7/lib/common/entropy_common.c")
+        )
+        self.assertTrue(
+            pattern.search("/opt/fleet/simdjson-source-4.6.4/src/simdjson.cpp")
+        )
+        self.assertTrue(
+            pattern.search("/workspace/cpp/build/_deps/zstd-src/lib/zstd.h")
+        )
         self.assertFalse(pattern.search("/workspace/cpp/src/main.cpp"))
         self.assertFalse(pattern.search("/opt/fleet/zstd-source-1x5x7/lib/zstd.h"))
 

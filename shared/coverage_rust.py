@@ -9,6 +9,7 @@ from coverage_common import RUST_DIR, Result, have, run, run_conformance
 from coverage_llvm import llvm_lines_excluding_tests
 from coverage_schedule import phase, say, warn
 
+
 def _rust_test_module_starts() -> dict[str, int]:
     """Map of source file path -> first line of its `#[cfg(test)] mod tests {`
     block, or sys.maxsize when the file has no inline tests. Used to exclude

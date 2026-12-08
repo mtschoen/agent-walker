@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+
 def accumulate_region_lines(
     export_json: str,
     per_file_lines: dict[str, dict[int, bool]],

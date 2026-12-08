@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from coverage_common import REPORT, SUMMARY, Result, git_describe
 
+
 def cumulative_percent(measured: list[Result]) -> tuple[float, int, int]:
     """Pool covered/total across measured impls and return (percent, covered,
     total). Mirrors projdash/ci/post-coverage-status.py's cobertura-merge

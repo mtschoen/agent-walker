@@ -37,7 +37,9 @@ class BakedToolchainTests(unittest.TestCase):
             github_environment_path.touch()
 
             effective_runner_temp = (
-                runner_temp if runner_temp is not None else temporary_path / "runner_temp"
+                runner_temp
+                if runner_temp is not None
+                else temporary_path / "runner_temp"
             )
             effective_runner_temp.mkdir(parents=True, exist_ok=True)
 
@@ -65,7 +67,9 @@ class BakedToolchainTests(unittest.TestCase):
 
             output_content = github_output_path.read_text(encoding="utf-8")
             path_content = github_path_path.read_text(encoding="utf-8")
-            self.last_environment_content = github_environment_path.read_text(encoding="utf-8")
+            self.last_environment_content = github_environment_path.read_text(
+                encoding="utf-8"
+            )
 
             return (
                 completed_process.returncode,
@@ -76,13 +80,17 @@ class BakedToolchainTests(unittest.TestCase):
             )
 
     def test_requires_arguments(self) -> None:
-        returncode, _stdout, stderr, _output_content, _path_content = self.run_script([])
+        returncode, _stdout, stderr, _output_content, _path_content = self.run_script(
+            []
+        )
         self.assertEqual(returncode, 2)
         self.assertIn("usage: ", stderr)
         self.assertIn("TOOL...", stderr)
 
     def test_rejects_unknown_toolchain(self) -> None:
-        returncode, _stdout, stderr, _output_content, _path_content = self.run_script(["bogus"])
+        returncode, _stdout, stderr, _output_content, _path_content = self.run_script(
+            ["bogus"]
+        )
         self.assertEqual(returncode, 2)
         self.assertIn("unknown toolchain: bogus", stderr)
 
@@ -91,7 +99,9 @@ class BakedToolchainTests(unittest.TestCase):
             ["go", "rust", "zig", "kcov"]
         )
         self.assertEqual(returncode, 0)
-        self.assertEqual(output_content, "go=false\nrust=false\nzig=false\nkcov=false\n")
+        self.assertEqual(
+            output_content, "go=false\nrust=false\nzig=false\nkcov=false\n"
+        )
         self.assertEqual(path_content, "")
 
     def test_reports_false_outside_fleet_image(self) -> None:
@@ -153,10 +163,14 @@ class BakedToolchainTests(unittest.TestCase):
 
             for case_name, environment_content, expected_output, expected_path in cases:
                 with self.subTest(case_name=case_name):
-                    image_environment_path.write_text(environment_content, encoding="utf-8")
-                    returncode, _stdout, _stderr, output_content, path_content = self.run_script(
-                        ["node"],
-                        image_environment=image_environment_path,
+                    image_environment_path.write_text(
+                        environment_content, encoding="utf-8"
+                    )
+                    returncode, _stdout, _stderr, output_content, path_content = (
+                        self.run_script(
+                            ["node"],
+                            image_environment=image_environment_path,
+                        )
                     )
                     self.assertEqual(returncode, 0)
                     self.assertEqual(output_content, expected_output)
@@ -239,22 +253,32 @@ class BakedToolchainTests(unittest.TestCase):
                         )
                     runner_temp_path = temporary_path / f"runner_temp_{case_name}"
                     runner_temp_path.mkdir(parents=True, exist_ok=True)
-                    image_environment_path.write_text(environment_content, encoding="utf-8")
+                    image_environment_path.write_text(
+                        environment_content, encoding="utf-8"
+                    )
 
-                    returncode, _stdout, _stderr, output_content, path_content = self.run_script(
-                        ["python"],
-                        image_environment=image_environment_path,
-                        runner_temp=runner_temp_path,
+                    returncode, _stdout, _stderr, output_content, path_content = (
+                        self.run_script(
+                            ["python"],
+                            image_environment=image_environment_path,
+                            runner_temp=runner_temp_path,
+                        )
                     )
                     self.assertEqual(returncode, 0)
                     self.assertEqual(output_content, expected_output)
 
                     if is_successful:
-                        expected_bin_directory = runner_temp_path / "baked-python" / "bin"
+                        expected_bin_directory = (
+                            runner_temp_path / "baked-python" / "bin"
+                        )
                         self.assertEqual(path_content, f"{expected_bin_directory}\n")
-                        virtual_environment_interpreter = expected_bin_directory / "python"
+                        virtual_environment_interpreter = (
+                            expected_bin_directory / "python"
+                        )
                         self.assertTrue(virtual_environment_interpreter.is_file())
-                        self.assertTrue(os.access(virtual_environment_interpreter, os.X_OK))
+                        self.assertTrue(
+                            os.access(virtual_environment_interpreter, os.X_OK)
+                        )
 
                         probe_process = run_captured(
                             [
@@ -283,7 +307,7 @@ class BakedToolchainTests(unittest.TestCase):
             fake_bin_directory.mkdir()
             fake_shellcheck = fake_bin_directory / "shellcheck"
             fake_shellcheck.write_text(
-                '#!/bin/sh\n'
+                "#!/bin/sh\n"
                 'echo "version: 0.10.0"\n'
                 'exit "${FAKE_SHELLCHECK_EXIT:-0}"\n',
                 encoding="utf-8",
@@ -296,13 +320,15 @@ class BakedToolchainTests(unittest.TestCase):
                         f"SHELLCHECK_MAJOR={major_version}\n",
                         encoding="utf-8",
                     )
-                    returncode, _stdout, _stderr, output_content, path_content = self.run_script(
-                        ["shellcheck"],
-                        image_environment=image_environment_path,
-                        extra_environment={
-                            "PATH": f"{fake_bin_directory}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                            "FAKE_SHELLCHECK_EXIT": str(exit_code),
-                        },
+                    returncode, _stdout, _stderr, output_content, path_content = (
+                        self.run_script(
+                            ["shellcheck"],
+                            image_environment=image_environment_path,
+                            extra_environment={
+                                "PATH": f"{fake_bin_directory}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                                "FAKE_SHELLCHECK_EXIT": str(exit_code),
+                            },
+                        )
                     )
                     self.assertEqual(returncode, 0)
                     self.assertEqual(output_content, expected_output)
@@ -312,7 +338,9 @@ class BakedToolchainTests(unittest.TestCase):
         cmake_text = (REPO_ROOT / "cpp" / "CMakeLists.txt").read_text(encoding="utf-8")
         pins = dict(
             re.findall(
-                r"FetchContent_Declare\(\s*(\w+)\s.*?GIT_TAG v([0-9.]+)", cmake_text, re.S
+                r"FetchContent_Declare\(\s*(\w+)\s.*?GIT_TAG v([0-9.]+)",
+                cmake_text,
+                re.S,
             )
         )
         zstd, simdjson = pins["zstd"], pins["simdjson"]
@@ -320,21 +348,56 @@ class BakedToolchainTests(unittest.TestCase):
         good_header = f'#define SIMDJSON_VERSION "{simdjson}"\n'
         cases = [
             ("matching", zstd, good_changelog, simdjson, good_header, True, True),
-            ("zstd_version_not_first_line", zstd, f"V9.9.9 (date)\nV{zstd} (old)\n", simdjson, good_header, False, True),
-            ("simdjson_header_wrong", zstd, good_changelog, simdjson, '#define SIMDJSON_VERSION "0.0.1"\n', True, False),
-            ("image_version_differs_from_cmake_pin", "0.0.1", "V0.0.1 (date)\n", "0.0.1", '#define SIMDJSON_VERSION "0.0.1"\n', False, False),
+            (
+                "zstd_version_not_first_line",
+                zstd,
+                f"V9.9.9 (date)\nV{zstd} (old)\n",
+                simdjson,
+                good_header,
+                False,
+                True,
+            ),
+            (
+                "simdjson_header_wrong",
+                zstd,
+                good_changelog,
+                simdjson,
+                '#define SIMDJSON_VERSION "0.0.1"\n',
+                True,
+                False,
+            ),
+            (
+                "image_version_differs_from_cmake_pin",
+                "0.0.1",
+                "V0.0.1 (date)\n",
+                "0.0.1",
+                '#define SIMDJSON_VERSION "0.0.1"\n',
+                False,
+                False,
+            ),
         ]
-        for case_name, zstd_tree, changelog, simdjson_tree, header, zstd_ok, simdjson_ok in cases:
-            with self.subTest(case_name=case_name), tempfile.TemporaryDirectory() as temporary_directory:
+        for (
+            case_name,
+            zstd_tree,
+            changelog,
+            simdjson_tree,
+            header,
+            zstd_ok,
+            simdjson_ok,
+        ) in cases:
+            with (
+                self.subTest(case_name=case_name),
+                tempfile.TemporaryDirectory() as temporary_directory,
+            ):
                 root = Path(temporary_directory)
                 zstd_root = root / f"zstd-source-{zstd_tree}"
                 simdjson_root = root / f"simdjson-source-{simdjson_tree}"
                 (simdjson_root / "include" / "simdjson").mkdir(parents=True)
                 zstd_root.mkdir()
                 (zstd_root / "CHANGELOG").write_text(changelog, encoding="utf-8")
-                (simdjson_root / "include" / "simdjson" / "simdjson_version.h").write_text(
-                    header, encoding="utf-8"
-                )
+                (
+                    simdjson_root / "include" / "simdjson" / "simdjson_version.h"
+                ).write_text(header, encoding="utf-8")
                 image_environment_path = root / "image.env"
                 image_environment_path.write_text(
                     f"FLEET_ZSTD_SOURCE_VERSION={zstd_tree}\n"
@@ -353,7 +416,9 @@ class BakedToolchainTests(unittest.TestCase):
                 )
                 expected_environment = ""
                 if zstd_ok:
-                    expected_environment += f"WALKER_ZSTD_SOURCE_DIR={root.as_posix()}/{zstd_root.name}\n"
+                    expected_environment += (
+                        f"WALKER_ZSTD_SOURCE_DIR={root.as_posix()}/{zstd_root.name}\n"
+                    )
                 if simdjson_ok:
                     expected_environment += f"WALKER_SIMDJSON_SOURCE_DIR={root.as_posix()}/{simdjson_root.name}\n"
                 self.assertEqual(self.last_environment_content, expected_environment)

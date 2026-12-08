@@ -48,10 +48,7 @@ def vendored_source_pattern(environ: dict[str, str]) -> str:
 
 def cov_cpp() -> Result | None:
     if not (
-        have("clang++")
-        and have("llvm-profdata")
-        and have("llvm-cov")
-        and have("cmake")
+        have("clang++") and have("llvm-profdata") and have("llvm-cov") and have("cmake")
     ):
         return Result(
             "cpp", "lines", 0, 0, note="need clang++, cmake, llvm-profdata, llvm-cov"

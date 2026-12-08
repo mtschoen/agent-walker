@@ -9,6 +9,7 @@ from pathlib import Path
 from coverage_common import GO_DIR, Result, have, run, run_conformance
 from coverage_schedule import phase, say, warn
 
+
 def cov_go() -> Result | None:
     if not have("go") or not (GO_DIR / "go.mod").exists():
         return None

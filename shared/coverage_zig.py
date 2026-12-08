@@ -10,6 +10,7 @@ from pathlib import Path
 from coverage_common import COVERAGE_DIR, ZIG_DIR, Result, have, run, run_conformance
 from coverage_schedule import phase, say
 
+
 def find_kcov() -> str | None:
     """Locate a DWARF5-capable kcov.
 
@@ -29,6 +30,7 @@ def find_kcov() -> str | None:
         if c.is_file():
             return str(c)
     return shutil.which("kcov")
+
 
 def cov_zig() -> Result | None:
     if not have("zig") or not (ZIG_DIR / "build.zig").exists():

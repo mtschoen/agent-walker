@@ -275,7 +275,9 @@ class InstallScriptTests(unittest.TestCase):
                 timeout=HANG_GUARD_SECONDS,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
-            self.assertEqual(sentinel.read_text(encoding="utf-8"), "not an installer-owned file")
+            self.assertEqual(
+                sentinel.read_text(encoding="utf-8"), "not an installer-owned file"
+            )
 
     def test_session_search_skill_teaches_the_cli(self) -> None:
         skill_path = ROOT / "skills" / "session-search" / "SKILL.md"

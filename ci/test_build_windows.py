@@ -27,7 +27,9 @@ FIXED_NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 def _read_cmake_pins(cmake: Path) -> dict[str, str]:
     text = cmake.read_text(encoding="utf-8")
     found = {}
-    for name, body in re.findall(r"FetchContent_Declare\(\s*(\w+)\s(.*?)\n\)", text, re.S):
+    for name, body in re.findall(
+        r"FetchContent_Declare\(\s*(\w+)\s(.*?)\n\)", text, re.S
+    ):
         tag = re.search(r"GIT_TAG\s+v?(\S+)", body)
         if tag:
             found[name.lower()] = tag.group(1)
@@ -62,7 +64,11 @@ class BuildWindowsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             environment = {
-                **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in PROVISIONED_VARIABLES
+                },
                 "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
                 "RUN_RUST": "true",
                 "RUN_CPP": "false",
@@ -91,7 +97,10 @@ class BuildWindowsTests(unittest.TestCase):
             self.assertIn("Go: exit 0", output)
             self.assertIn("fixture cargo failed", output)
             self.assertIn("fixture go succeeded", output)
-            self.assertIn("Rust target cache: not used, SCHOEN_LAB_BUILD_CACHE_ROOT is not set", output)
+            self.assertIn(
+                "Rust target cache: not used, SCHOEN_LAB_BUILD_CACHE_ROOT is not set",
+                output,
+            )
 
     def test_cache_root_sets_cargo_target_and_copies_binary_back(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -105,12 +114,16 @@ class BuildWindowsTests(unittest.TestCase):
             (fixtures / "cargo.cmd").write_text(
                 "@echo off\r\necho target is %CARGO_TARGET_DIR%\r\n"
                 "echo cargo arguments: %*\r\n"
-                "mkdir \"%CARGO_TARGET_DIR%\\release\"\r\n"
-                "echo built> \"%CARGO_TARGET_DIR%\\release\\walker.exe\"\r\n",
+                'mkdir "%CARGO_TARGET_DIR%\\release"\r\n'
+                'echo built> "%CARGO_TARGET_DIR%\\release\\walker.exe"\r\n',
                 encoding="utf-8",
             )
             environment = {
-                **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in PROVISIONED_VARIABLES
+                },
                 "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
                 "SCHOEN_LAB_BUILD_CACHE_ROOT": str(cache_root),
                 "RUN_RUST": "true",
@@ -163,7 +176,11 @@ class BuildWindowsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             environment = {
-                **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in PROVISIONED_VARIABLES
+                },
                 "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
                 "SCHOEN_LAB_BUILD_CACHE_ROOT": str(cache_root),
                 "RUN_RUST": "false",
@@ -180,7 +197,11 @@ class BuildWindowsTests(unittest.TestCase):
             )
             output = completed.stdout + completed.stderr
             self.assertEqual(completed.returncode, 0, output)
-            keys = [entry for entry in (cache_root / "agent-walker" / "zig-cache").iterdir() if entry.is_dir()]
+            keys = [
+                entry
+                for entry in (cache_root / "agent-walker" / "zig-cache").iterdir()
+                if entry.is_dir()
+            ]
             self.assertEqual(len(keys), 1, output)
             self.assertIn(f"Zig cache: using {keys[0]}", output)
             self.assertIn(f"cache is {keys[0]}", output)
@@ -210,7 +231,11 @@ class BuildWindowsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             environment = {
-                **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in PROVISIONED_VARIABLES
+                },
                 "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
                 "SCHOEN_LAB_TOOL_STORE_ROOT": str(store),
                 "CMAKE_ARGS_LOG": str(cmake_log),
@@ -346,7 +371,9 @@ class ProvisionedToolchainTests(unittest.TestCase):
         def zstd_tree(name: str, version: str) -> Path:
             root = base / name
             root.mkdir()
-            (root / "CHANGELOG").write_text(f"V{version} (fixture)\nnotes\n", encoding="utf-8")
+            (root / "CHANGELOG").write_text(
+                f"V{version} (fixture)\nnotes\n", encoding="utf-8"
+            )
             return root
 
         def simdjson_tree(name: str, version: str) -> Path:
@@ -395,7 +422,11 @@ class ProvisionedToolchainTests(unittest.TestCase):
             _set_time(folder, moment)
 
         zig_parent = base / "zig-cleanup" / "agent-walker" / "zig-cache"
-        for name, moment in (("old", old_moment), ("recent", recent_moment), ("current", old_moment)):
+        for name, moment in (
+            ("old", old_moment),
+            ("recent", recent_moment),
+            ("current", old_moment),
+        ):
             folder = zig_parent / name / "o"
             folder.mkdir(parents=True)
             _set_time(folder, moment)
@@ -409,24 +440,42 @@ class ProvisionedToolchainTests(unittest.TestCase):
 
         output = base / "results.json"
         config = {
-            "cmake": str(cmake), "store": str(store), "emptyStore": str(empty_store),
-            "zstdRoot": str(zstd_root), "staleZstdRoot": str(stale_zstd),
-            "simdjsonRoot": str(simdjson_root), "staleSimdjsonRoot": str(stale_simdjson),
+            "cmake": str(cmake),
+            "store": str(store),
+            "emptyStore": str(empty_store),
+            "zstdRoot": str(zstd_root),
+            "staleZstdRoot": str(stale_zstd),
+            "simdjsonRoot": str(simdjson_root),
+            "staleSimdjsonRoot": str(stale_simdjson),
             "missingRoot": str(base / "does-not-exist"),
-            "cacheRoot": str(cache_root), "lockA": str(lock_a), "lockB": str(lock_b),
+            "cacheRoot": str(cache_root),
+            "lockA": str(lock_a),
+            "lockB": str(lock_b),
             "blockedCacheRoot": str(blocked_cache_root),
-            "unwritableCacheRoot": str(unwritable_cache_root), "zigUnwritable": str(zig_unwritable),
-            "now": FIXED_NOW.isoformat(), "cleanupParent": str(parent),
+            "unwritableCacheRoot": str(unwritable_cache_root),
+            "zigUnwritable": str(zig_unwritable),
+            "now": FIXED_NOW.isoformat(),
+            "cleanupParent": str(parent),
             "cleanupCurrent": str(parent / "current"),
-            "zigCleanupParent": str(zig_parent), "zigCleanupCurrent": str(zig_parent / "current"),
-            "goRoot": str(go_root), "goMod": str(go_mod), "goDirectory": str(base),
+            "zigCleanupParent": str(zig_parent),
+            "zigCleanupCurrent": str(zig_parent / "current"),
+            "goRoot": str(go_root),
+            "goMod": str(go_mod),
+            "goDirectory": str(base),
             "output": str(output),
         }
         (base / "config.json").write_text(json.dumps(config), encoding="utf-8")
         driver = base / "driver.ps1"
         driver.write_text(SCENARIO_DRIVER, encoding="utf-8")
         completed = run_captured(
-            ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(driver), str(base / "config.json")],
+            [
+                "pwsh",
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(driver),
+                str(base / "config.json"),
+            ],
             check=False,
             encoding="utf-8",
             env={**os.environ, "LIBRARY_PATH": str(LIBRARY)},
@@ -458,11 +507,16 @@ class ProvisionedToolchainTests(unittest.TestCase):
         self.assertIn("provisioned sources used", result["Message"])
 
     def test_cpp_marker_mismatch_falls_back_with_reason(self) -> None:
-        for key, name in (("cppZstdMismatch", "zstd"), ("cppSimdjsonMismatch", "simdjson")):
+        for key, name in (
+            ("cppZstdMismatch", "zstd"),
+            ("cppSimdjsonMismatch", "simdjson"),
+        ):
             with self.subTest(name):
                 result = self.results[key]
                 self.assertEqual(result["Arguments"], [])
-                self.assertIn(f"provisioned {name} does not match pin", result["Message"])
+                self.assertIn(
+                    f"provisioned {name} does not match pin", result["Message"]
+                )
 
     def test_cpp_absent_inputs_fall_back_with_reason(self) -> None:
         cases = {
@@ -497,7 +551,9 @@ class ProvisionedToolchainTests(unittest.TestCase):
         self.assertNotEqual(first, self.results["cacheOtherRustc"]["Directory"])
         self.assertTrue(Path(first).is_dir())
         self.assertEqual(Path(first).parent, Path(self.results["cacheA"]["Parent"]))
-        self.assertEqual(Path(first).parent.parts[-2:], ("agent-walker", "cargo-target"))
+        self.assertEqual(
+            Path(first).parent.parts[-2:], ("agent-walker", "cargo-target")
+        )
 
     def test_stale_target_cleanup_uses_injected_time(self) -> None:
         self.assertEqual(sorted(self.results["removed"]), ["old"])
@@ -562,7 +618,9 @@ class BuildWindowsWorkflowTests(unittest.TestCase):
 class ProvisionedGoWorkflowTests(unittest.TestCase):
     @staticmethod
     def _extract_probe_step() -> str:
-        workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
         after_probe = workflow.split("- name: Probe provisioned Go", 1)[1]
         return after_probe.split("\n      - ", 1)[0]
 
@@ -572,7 +630,9 @@ class ProvisionedGoWorkflowTests(unittest.TestCase):
         return textwrap.dedent(run_block)
 
     def test_workflow_has_no_setup_go_fallback_and_probe_is_go_gated(self) -> None:
-        workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".gitea" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
         windows_job = workflow.split("test-windows:", 1)[1]
         self.assertNotIn("actions/setup-go", windows_job.split("\n  test-", 1)[0])
         probe_step = self._extract_probe_step()
@@ -580,7 +640,9 @@ class ProvisionedGoWorkflowTests(unittest.TestCase):
         self.assertIn("if: needs.detect-changes.outputs.go == 'true'", probe_step)
         self.assertNotIn("exit 0", probe_step)
 
-    @unittest.skipUnless(os.name == "nt", "exercises the Windows Go probe workflow step")
+    @unittest.skipUnless(
+        os.name == "nt", "exercises the Windows Go probe workflow step"
+    )
     def test_probe_accepts_provisioned_go_and_fails_the_job_otherwise(self) -> None:
         go_exe = shutil.which("go")
         if not go_exe:
@@ -618,21 +680,33 @@ class ProvisionedGoWorkflowTests(unittest.TestCase):
                 "exit 1\n", encoding="utf-8"
             )
 
-            def run_probe(store: Path, label: str) -> tuple[int, str, list[str], list[str], list[str]]:
+            def run_probe(
+                store: Path, label: str
+            ) -> tuple[int, str, list[str], list[str], list[str]]:
                 path_file = base / f"{label}-path.txt"
                 env_file = base / f"{label}-env.txt"
                 output_file = base / f"{label}-output.txt"
                 for handle in (path_file, env_file, output_file):
                     handle.write_text("", encoding="utf-8")
                 environment = {
-                    **{k: v for k, v in os.environ.items() if k not in PROVISIONED_VARIABLES},
+                    **{
+                        k: v
+                        for k, v in os.environ.items()
+                        if k not in PROVISIONED_VARIABLES
+                    },
                     "SCHOEN_LAB_TOOL_STORE_ROOT": str(store),
                     "GITHUB_PATH": str(path_file),
                     "GITHUB_ENV": str(env_file),
                     "GITHUB_OUTPUT": str(output_file),
                 }
                 completed = run_captured(
-                    ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script_file)],
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-File",
+                        str(script_file),
+                    ],
                     check=False,
                     cwd=str(base),
                     encoding="utf-8",
