@@ -345,20 +345,20 @@ test "model ids longer than the stack buffer still price" {
 
 test "opus 4 matcher mirrors the regex" {
     const accepted = [_][]const u8{
-        "claude-opus-4",                   "claude-opus-4-1",
-        "claude-opus-4-20250514",          "claude-opus-4-1-20250805",
-        "claude-opus-4-1-v1:0",            "claude-opus-4@20250514",
-        "claude-opus-4[1m]",               "anthropic.claude-opus-4-20250514-v1:0",
-        "claude-opus-4-v2",                "claude-opus-4-5 claude-opus-4",
+        "claude-opus-4",          "claude-opus-4-1",
+        "claude-opus-4-20250514", "claude-opus-4-1-20250805",
+        "claude-opus-4-1-v1:0",   "claude-opus-4@20250514",
+        "claude-opus-4[1m]",      "anthropic.claude-opus-4-20250514-v1:0",
+        "claude-opus-4-v2",       "claude-opus-4-5 claude-opus-4",
         "claude-opus-4\n",
     };
     for (accepted) |model| try std.testing.expect(isOpus4Exact(model));
     const rejected = [_][]const u8{
-        "claude-opus-4-5",       "claude-opus-4-6",
-        "claude-opus-4-1-5",     "claude-opus-40",
-        "claude-opus-4-",        "claude-opus-4-2025",
-        "claude-opus-4-202505141", "claude-opus-4-v",
-        "claude-opus-4-v1:",     "claude-opus-4-1x",
+        "claude-opus-4-5",                 "claude-opus-4-6",
+        "claude-opus-4-1-5",               "claude-opus-40",
+        "claude-opus-4-",                  "claude-opus-4-2025",
+        "claude-opus-4-202505141",         "claude-opus-4-v",
+        "claude-opus-4-v1:",               "claude-opus-4-1x",
         "claude-opus-4-5 claude-opus-4-5",
     };
     for (rejected) |model| try std.testing.expect(!isOpus4Exact(model));
@@ -367,15 +367,15 @@ test "opus 4 matcher mirrors the regex" {
 test "gemini pro matcher mirrors the regex" {
     // Row 10 and the sonnet default share a rate, so test the scanner itself.
     const accepted = [_][]const u8{
-        "gemini-pro",        "gemini pro",         "gemini-3-pro",
-        "gemini 3.5 pro",    "gemini-3.5-pro",     "gemini3pro",
-        "gemini--  3 -pro",  "gemini-x gemini-pro", "gemini-10.25pro",
+        "gemini-pro",       "gemini pro",          "gemini-3-pro",
+        "gemini 3.5 pro",   "gemini-3.5-pro",      "gemini3pro",
+        "gemini--  3 -pro", "gemini-x gemini-pro", "gemini-10.25pro",
     };
     for (accepted) |model| try std.testing.expect(isGeminiPro(model));
     const rejected = [_][]const u8{
-        "gemini",         "gemini-",        "gemini-3",
-        "gemini-3.",      "gemini-3.pro",   "gemini-3.5.pro",
-        "gemini-ultra",   "gemini-3-flash",
+        "gemini",       "gemini-",        "gemini-3",
+        "gemini-3.",    "gemini-3.pro",   "gemini-3.5.pro",
+        "gemini-ultra", "gemini-3-flash",
     };
     for (rejected) |model| try std.testing.expect(!isGeminiPro(model));
 }

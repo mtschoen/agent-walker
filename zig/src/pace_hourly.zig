@@ -317,8 +317,8 @@ test "parseArgs reads every flag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const args = try parseOk(&arena, &.{
-        "--win-start", "12.5", "--now", "99", "--pool", "gemini", "--projects-root", "p",
-        "--extra-projects-root", "e1", "--extra-projects-root", "e2", "--archive-root", "a", "--no-config",
+        "--win-start",           "12.5", "--now",                 "99", "--pool",         "gemini", "--projects-root", "p",
+        "--extra-projects-root", "e1",   "--extra-projects-root", "e2", "--archive-root", "a",      "--no-config",
     });
     try std.testing.expectEqual(@as(f64, 12.5), args.win_start);
     try std.testing.expectEqual(@as(f64, 99), args.now.?);
