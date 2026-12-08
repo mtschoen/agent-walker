@@ -141,6 +141,7 @@ func TestReadTaggedExtraRootsRejectsWrongExtraRootsShape(t *testing.T) {
 }
 
 func TestDefaultCodexRootFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
 	if got := defaultCodexRoot(); got != filepath.Join(".codex", "sessions") {
@@ -161,6 +162,7 @@ func TestResolveSearchRootsAddsCodexOnlyForDefaultPrimary(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 
 	defaults := ResolveSearchRoots(defaultProjectsRoot(), false, []string{cliRoot}, nil, false)
 	wantDefaults := []transcriptRoot{
