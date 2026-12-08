@@ -22,7 +22,8 @@ Per-language mechanism:
             covdata textfmt -> statement counts.
     zig  -> LLVM-backend Debug build (`-Dcoverage=true`; the default self-hosted
             backend emits DWARF kcov cannot parse), run under a DWARF5-capable
-            kcov (see find_kcov). Each invocation accumulates into one outdir.
+            kcov (see find_kcov). Each invocation writes coverage to its own
+            output directory; the collector merges them after conformance.
 
 Usage:
     python shared/coverage.py [rust cpp go zig] [--baseline rust=99.6,...]
