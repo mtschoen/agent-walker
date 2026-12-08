@@ -13,7 +13,7 @@ if str(SHARED_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(SHARED_DIRECTORY))
 
 import conformance
-import coverage
+import coverage_common
 import process_safe
 from process_safe import ProcessResult, ProcessTimeout
 
@@ -175,10 +175,10 @@ class CoverageConformanceTests(unittest.TestCase):
         result = ProcessResult(1, "\n".join(lines) + "\n", "")
         stderr = io.StringIO()
         with (
-            patch.object(coverage, "run", return_value=result),
+            patch.object(coverage_common, "run", return_value=result),
             redirect_stderr(stderr),
         ):
-            ok, passed, failed = coverage.run_conformance("go", {})
+            ok, passed, failed = coverage_common.run_conformance("go", {})
         self.assertFalse(ok)
         self.assertEqual(passed, 30)
         self.assertEqual(failed, 1)
@@ -197,10 +197,10 @@ class CoverageParentGuardTests(unittest.TestCase):
 
         stderr = io.StringIO()
         with (
-            patch.object(coverage, "run", timing_out_runner),
+            patch.object(coverage_common, "run", timing_out_runner),
             redirect_stderr(stderr),
         ):
-            ok, passed, failed = coverage.run_conformance("go", {})
+            ok, passed, failed = coverage_common.run_conformance("go", {})
         self.assertFalse(ok)
         self.assertEqual(passed, 2)
         log = stderr.getvalue()

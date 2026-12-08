@@ -1,0 +1,130 @@
+"""C++ collector: clang source-based coverage."""
+
+from __future__ import annotations
+
+import os
+import re
+
+from coverage_common import CPP_DIR, Result, have, run, run_conformance
+from coverage_llvm import accumulate_region_lines, summarize_lines
+from coverage_schedule import phase, say, warn
+
+_FETCHCONTENT_SOURCE_VARIABLES = (
+    ("WALKER_ZSTD_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_ZSTD"),
+    ("WALKER_SIMDJSON_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_SIMDJSON"),
+)
+
+
+def fetchcontent_source_arguments(environ: dict[str, str]) -> list[str]:
+    """CMake flags that point FetchContent at pre-provisioned source trees.
+
+    ci/baked-toolchain.sh exports WALKER_ZSTD_SOURCE_DIR and
+    WALKER_SIMDJSON_SOURCE_DIR on a fleet runner whose image bakes the pinned
+    trees; with them set CMake never contacts github.com. Unset (a developer's
+    machine) FetchContent downloads as before, and an empty override clears any
+    provisioned path cached by an earlier configure; the CI workflow, not this
+    function, fails a runner that lacks the trees.
+    """
+    return [
+        f"-D{cmake_variable}={environ.get(variable, '')}"
+        for variable, cmake_variable in _FETCHCONTENT_SOURCE_VARIABLES
+    ]
+
+
+def vendored_source_pattern(environ: dict[str, str]) -> str:
+    """Regex alternation matching every vendored C++ source path.
+
+    A downloaded dependency lives under build/_deps. A pre-provisioned tree
+    (WALKER_*_SOURCE_DIR) is compiled from where the runner image put it, so
+    without its own entry its lines would join the coverage denominator.
+    """
+    patterns = ["_deps/"]
+    for variable, _cmake_variable in _FETCHCONTENT_SOURCE_VARIABLES:
+        directory = environ.get(variable, "").rstrip("/")
+        if directory:
+            patterns.append(re.escape(directory + "/"))
+    return "|".join(patterns)
+
+
+def cov_cpp() -> Result | None:
+    if not (
+        have("clang++")
+        and have("llvm-profdata")
+        and have("llvm-cov")
+        and have("cmake")
+    ):
+        return Result(
+            "cpp", "lines", 0, 0, note="need clang++, cmake, llvm-profdata, llvm-cov"
+        )
+    say("[coverage] cpp: configure WALKER_COVERAGE build + run conformance …")
+    build = CPP_DIR / "build-cov"
+    profraw_dir = build / "profraw"
+    profraw_dir.mkdir(parents=True, exist_ok=True)
+    for stale in profraw_dir.glob("*.profraw"):
+        stale.unlink()
+    cfg_env = dict(os.environ, CC="clang", CXX="clang++")
+    cmake_args = [
+        "cmake",
+        "-S",
+        str(CPP_DIR),
+        "-B",
+        str(build),
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DWALKER_COVERAGE=ON",
+        "-DWALKER_BUILD_TESTS=ON",
+    ]
+    cmake_args.extend(fetchcontent_source_arguments(os.environ))
+    # Reuse already-fetched simdjson if a normal build tree has it.
+    fetched = CPP_DIR / "build" / "_deps"
+    if fetched.is_dir():
+        cmake_args.append(f"-DFETCHCONTENT_BASE_DIR={fetched}")
+    with phase("cmake configure"):
+        run(cmake_args, env=cfg_env)
+    with phase("cmake build"):
+        run(["cmake", "--build", str(build), "-j"], env=cfg_env)
+    binary = build / "walker"
+    test_binary = build / "walker_unit_tests"
+    env = dict(os.environ)
+    env["LLVM_PROFILE_FILE"] = str(profraw_dir / "cpp-%p.profraw")
+    env["WALKER_BIN_CPP"] = str(binary)
+    ok, passed, failed = run_conformance("cpp", env)
+    # Native unit tests cover the error arms (unreadable files, the worker
+    # seam, lenient_count bounds) the harness cannot reach portably. The test
+    # TU #includes the production sources, so its profile merges into the
+    # same per-line counts via the extra -object below.
+    with phase("unit tests"):
+        test_proc = run([str(test_binary)], env=env, check=False)
+    if test_proc.returncode != 0:
+        ok = False
+        failed += 1
+        warn("[coverage] cpp: walker_unit_tests FAILED:")
+        warn((test_proc.stderr or "")[-2000:])
+    else:
+        passed += 1
+    profdata = build / "cpp.profdata"
+    raws = [str(p) for p in profraw_dir.glob("*.profraw")]
+    with phase("llvm-profdata merge"):
+        run(["llvm-profdata", "merge", "-sparse", *raws, "-o", str(profdata)])
+    # Export each binary separately and union per line. The two binaries
+    # compile the same production sources (the test TU #includes them), and
+    # llvm-cov's multi-object report counts each binary's copy of a function
+    # as its own instantiation: a line missed in just one copy reports as
+    # missed even when the other copy ran it.
+    per_file_lines: dict[str, dict[int, bool]] = {}
+    vendored = vendored_source_pattern(os.environ)
+    for obj in (binary, test_binary):
+        with phase(f"llvm-cov export {obj.name}"):
+            export_json = run(
+                [
+                    "llvm-cov",
+                    "export",
+                    str(obj),
+                    f"-instr-profile={profdata}",
+                    f"-ignore-filename-regex={vendored}|tests/",
+                ]
+            ).stdout
+            accumulate_region_lines(
+                export_json, per_file_lines, exclude=rf"{vendored}|/tests/"
+            )
+    covered, total, files = summarize_lines(per_file_lines)
+    return Result("cpp", "lines", covered, total, files, ok, passed, failed)
