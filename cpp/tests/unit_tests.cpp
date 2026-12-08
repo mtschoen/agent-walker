@@ -25,7 +25,9 @@
 #include <string>
 #include <zstd.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -45,10 +47,19 @@ void expect(bool condition, const char *what) {
   }
 }
 
+// The Windows CRT deprecates the POSIX getpid spelling in favor of _getpid.
+int current_process_id() {
+#ifdef _WIN32
+  return _getpid();
+#else
+  return static_cast<int>(::getpid());
+#endif
+}
+
 fs::path make_temp_dir(const char *tag) {
   fs::path dir = fs::temp_directory_path() /
                  (std::string("walker-cpp-tests-") + tag + "-" +
-                  std::to_string(::getpid()));
+                  std::to_string(current_process_id()));
   fs::create_directories(dir);
   return dir;
 }

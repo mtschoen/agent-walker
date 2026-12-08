@@ -232,7 +232,7 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
 // Off unless the env var is set; near-zero overhead in production.
 namespace {
 struct PhaseTimer {
-  bool enabled = std::getenv("WALKER_PROFILE") != nullptr;
+  bool enabled = read_environment_variable("WALKER_PROFILE").has_value();
   std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
   void mark(const char *phase) {
     if (!enabled)

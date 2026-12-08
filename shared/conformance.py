@@ -3352,13 +3352,9 @@ def check_events_archive_ids(lang: str, binary: Path) -> bool:
 
 
 def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
-    """events with --extra-projects-root, run under WALKER_PROFILE=1.
-
-    The extra-root flag was parsed but never exercised in events mode; the
-    profile env var (cpp prints per-phase timings to stderr, others ignore
-    it) was likewise never set. Output records must match the fixture's
-    expectation exactly; stdout must stay clean NDJSON.
-    """
+    """events with --extra-projects-root keeps stdout stable while C++ emits
+    phase markers for present WALKER_PROFILE values, including empty, and no
+    markers when the variable is unset."""
     if not EVENTS_EXPECTED.is_file() or lang not in IMPLS_WITH_EVENTS:
         return True
     expected_data = json.loads(EVENTS_EXPECTED.read_text(encoding="utf-8"))
@@ -3367,7 +3363,8 @@ def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
     if target_records is None:
         return True
     label = "events: extra root + profile env"
-    env = dict(os.environ, WALKER_PROFILE="1")
+    profile_values = [None, "1", ""] if lang == "cpp" else ["1"]
+    target_sorted = sorted(target_records, key=_events_sort_key)
     with tempfile.TemporaryDirectory(prefix="walker-ev-extra-") as tmp:
         primary = Path(tmp) / "primary"
         primary.mkdir()
@@ -3386,33 +3383,58 @@ def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
             repr(expected_data["pin_now"]),
             "--no-config",
         ]
-        result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
-    ok = result.returncode == 0
-    got_records: list[dict] = []
-    if ok:
-        try:
-            got_records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
-            ]
-        except Exception:
-            ok = False
-    if ok:
-        got_sorted = sorted(got_records, key=_events_sort_key)
-        target_sorted = sorted(target_records, key=_events_sort_key)
-        ok = len(got_sorted) == len(target_sorted) and all(
-            abs(g.get("ts", 0.0) - t.get("ts", 0.0)) <= EVENTS_TS_TOLERANCE
-            and abs(g.get("usd", 0.0) - t.get("usd", 0.0)) <= EVENTS_USD_TOLERANCE
-            and g.get("model") == t.get("model")
-            and g.get("session_id") == t.get("session_id")
-            and g.get("slug") == t.get("slug")
-            and g.get("id") == t.get("id")
-            for g, t in zip(got_sorted, target_sorted)
-        )
+        for profile_value in profile_values:
+            env = os.environ.copy()
+            if profile_value is None:
+                env.pop("WALKER_PROFILE", None)
+            else:
+                env["WALKER_PROFILE"] = profile_value
+            result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
+            ok = result.returncode == 0
+            got_records: list[dict] = []
+            if ok:
+                try:
+                    got_records = [
+                        json.loads(line)
+                        for line in result.stdout.splitlines()
+                        if line.strip()
+                    ]
+                except Exception:
+                    ok = False
+            got_sorted = sorted(got_records, key=_events_sort_key)
+            ok = (
+                ok
+                and len(got_sorted) == len(target_sorted)
+                and all(
+                    abs(g.get("ts", 0.0) - t.get("ts", 0.0)) <= EVENTS_TS_TOLERANCE
+                    and abs(g.get("usd", 0.0) - t.get("usd", 0.0))
+                    <= EVENTS_USD_TOLERANCE
+                    and g.get("model") == t.get("model")
+                    and g.get("session_id") == t.get("session_id")
+                    and g.get("slug") == t.get("slug")
+                    and g.get("id") == t.get("id")
+                    for g, t in zip(got_sorted, target_sorted)
+                )
+            )
+            if lang == "cpp":
+                phases = [
+                    line.removeprefix("walker-profile events ").split(":", 1)[0]
+                    for line in result.stderr.splitlines()
+                    if line.startswith("walker-profile events ")
+                ]
+                expected_phases = (
+                    ["discover", "walk+merge", "sort", "emit"]
+                    if profile_value is not None
+                    else []
+                )
+                ok = ok and phases == expected_phases
+            if not ok:
+                break
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
     if not ok:
         print(
-            f"        exit={result.returncode} stdout={result.stdout!r} "
-            f"stderr={result.stderr!r}"
+            f"        WALKER_PROFILE={profile_value!r} exit={result.returncode} "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}"
         )
     return ok
 
