@@ -406,8 +406,8 @@ class BenchCommandLineTest(unittest.TestCase):
 
     def test_board_rejects_invalid_options_before_corpus_setup(self):
         cases = (
-            (["--runs", "0"], "--runs must be positive"),
-            (["--runs", "-1"], "--runs must be positive"),
+            (["--runs", "0"], "argument --runs: must be at least 1"),
+            (["--runs", "-1"], "argument --runs: must be at least 1"),
             (["--cold", "--regen"], "--cold needs root"),
         )
         with tempfile.TemporaryDirectory() as directory:

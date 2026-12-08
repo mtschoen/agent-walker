@@ -346,11 +346,22 @@ def run_mode(mode: str, specs: list, ctx: dict, runs: int, interleave: bool):
     return medians
 
 
+def positive_integer(text: str) -> int:
+    """argparse type: an integer of at least 1."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def main():
     import bench_board  # lazy: bench_board imports this module
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--runs", type=positive_integer, default=5)
     parser.add_argument("--mode", choices=ALL_MODES, default="cost")
     parser.add_argument(
         "--all-modes",
