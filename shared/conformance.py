@@ -4789,7 +4789,7 @@ def run_check_live(check: Callable[..., bool], arguments: tuple) -> tuple[bool, 
     try:
         passed = check(*arguments)
     except _CheckHang as hang:
-        print(f"  HANG GUARD FAIL: {hang}")
+        print(f"  HANG GUARD FAIL: {hang}", file=sys.stderr, flush=True)
         passed = False
     except Exception as error:
         print(f"  CHECK CRASHED {check.__name__}: {error!r}")

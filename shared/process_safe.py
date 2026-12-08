@@ -36,6 +36,10 @@ import threading
 from dataclasses import dataclass
 
 
+# How long to wait for the reader to drain a killed child's pipes.
+KILLED_READER_GRACE_SECONDS = 5.0
+
+
 def _windows_hidden_kwargs() -> dict[str, object]:
     """creationflags + startupinfo that keep a child's console window hidden.
 
@@ -68,12 +72,22 @@ class ProcessResult:
 class ProcessTimeout(Exception):
     """Raised when a captured command does not finish within its timeout.
 
-    Carries ``command`` and ``timeout`` so callers can build their own messages.
+    Carries ``command`` and ``timeout`` so callers can build their own messages,
+    plus any ``stdout``/``stderr`` the killed child had written (empty when the
+    pipes stayed open, e.g. a grandchild still holds them).
     """
 
-    def __init__(self, command: list[str], timeout: float) -> None:
+    def __init__(
+        self,
+        command: list[str],
+        timeout: float,
+        stdout: str = "",
+        stderr: str = "",
+    ) -> None:
         self.command = command
         self.timeout = timeout
+        self.stdout = stdout
+        self.stderr = stderr
         super().__init__(f"command timed out after {timeout}s: {command}")
 
 
@@ -139,7 +153,16 @@ def run_captured(
             process.kill()
         except OSError:  # pragma: no cover - child already gone
             pass
-        raise ProcessTimeout(command, timeout)
+        # Killing the child normally closes its pipes, so the reader returns
+        # with whatever was written. Bounded wait: a grandchild holding the
+        # pipes must not bring the bpo-31935 wedge back.
+        thread.join(KILLED_READER_GRACE_SECONDS)
+        raise ProcessTimeout(
+            command,
+            timeout,
+            stdout=captured.get("out", ""),
+            stderr=captured.get("err", ""),
+        )
 
     result = ProcessResult(
         returncode=process.returncode,

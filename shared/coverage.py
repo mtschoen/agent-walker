@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from process_safe import ProcessResult, run_captured
+from process_safe import ProcessResult, ProcessTimeout, run_captured
 
 from coverage_schedule import phase, run_collectors, say, warn
 
@@ -118,12 +118,18 @@ def run(
 def run_conformance(lang: str, env: dict) -> tuple[bool, int, int]:
     """Run conformance.py for one language with `env`; return (ok, passed, failed)."""
     with phase("run conformance"):
-        proc = run(
-            [sys.executable, str(CONFORMANCE), lang],
-            cwd=ROOT,
-            env=env,
-            check=False,
-        )
+        try:
+            proc = run(
+                [sys.executable, str(CONFORMANCE), lang],
+                cwd=ROOT,
+                env=env,
+                check=False,
+            )
+        except ProcessTimeout as error:
+            # Keep the child's partial output (walker hang diagnostics).
+            proc = ProcessResult(
+                -1, error.stdout, f"{error.stderr}\nparent guard: {error}\n"
+            )
     out = proc.stdout + proc.stderr
     passed = out.count(" OK ") + out.count(" OK\n")
     failed = sum(out.count(tok) for tok in ("FAIL", "MISMATCH"))

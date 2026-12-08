@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import sys
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -13,6 +14,7 @@ if str(SHARED_DIRECTORY) not in sys.path:
 
 import conformance
 import coverage
+import process_safe
 from process_safe import ProcessResult, ProcessTimeout
 
 
@@ -185,6 +187,48 @@ class CoverageConformanceTests(unittest.TestCase):
         self.assertIn("check 29 OK", log)
 
 
+class CoverageParentGuardTests(unittest.TestCase):
+    def test_parent_guard_timeout_still_emits_partial_diagnostics(self) -> None:
+        hang = "HANG GUARD FAIL: no exit within 300s: ['walker']"
+        partial = f"check 1 OK\n{hang}\ncheck 2 OK\n"
+
+        def timing_out_runner(command, **keywords):
+            raise ProcessTimeout(command, 1800.0, stdout=partial, stderr="tail")
+
+        stderr = io.StringIO()
+        with (
+            patch.object(coverage, "run", timing_out_runner),
+            redirect_stderr(stderr),
+        ):
+            ok, passed, failed = coverage.run_conformance("go", {})
+        self.assertFalse(ok)
+        self.assertEqual(passed, 2)
+        log = stderr.getvalue()
+        self.assertIn(hang, log)
+        self.assertIn("parent guard", log)
+
+
+class KilledChildOutputTests(unittest.TestCase):
+    def test_timeout_carries_output_written_before_the_kill(self) -> None:
+        killed = threading.Event()
+
+        class FakeProcess:
+            returncode = None
+
+            def communicate(self):
+                killed.wait()
+                return "partial out", "partial err"
+
+            def kill(self):
+                killed.set()
+
+        with patch.object(process_safe.subprocess, "Popen", return_value=FakeProcess()):
+            with self.assertRaises(ProcessTimeout) as raised:
+                process_safe.run_captured(["walker"], timeout=0.01)
+        self.assertEqual(raised.exception.stdout, "partial out")
+        self.assertEqual(raised.exception.stderr, "partial err")
+
+
 class HangGuardTests(unittest.TestCase):
     def test_every_spawn_gets_the_named_guard_and_no_literal_timeout(self) -> None:
         seen = {}
@@ -223,13 +267,22 @@ class HangGuardTests(unittest.TestCase):
                 conformance.run_walker_process(["walker", "next check"]).returncode == 0
             )
 
+        class FlushTrackingOutput(io.StringIO):
+            flushed = False
+
+            def flush(self):
+                self.flushed = True
+                super().flush()
+
         for workers in (1, 2):
             with self.subTest(workers=workers):
                 launched.clear()
                 output = io.StringIO()
+                diagnostics = FlushTrackingOutput()
                 with (
                     patch.object(conformance, "run_captured", launch),
                     redirect_stdout(output),
+                    redirect_stderr(diagnostics),
                 ):
                     results = conformance.run_checks([(hangs, ()), (fine, ())], workers)
                 self.assertEqual([passed for passed, _ in results], [False, True])
@@ -237,8 +290,10 @@ class HangGuardTests(unittest.TestCase):
                     launched, [["walker", "first fixture"], ["walker", "next check"]]
                 )
                 text = output.getvalue() + results[0][1]
-                self.assertEqual(text.count("HANG GUARD FAIL"), 1)
-                self.assertIn("['walker', 'first fixture']", text)
+                self.assertNotIn("HANG GUARD FAIL", text)
+                self.assertEqual(diagnostics.getvalue().count("HANG GUARD FAIL"), 1)
+                self.assertIn("['walker', 'first fixture']", diagnostics.getvalue())
+                self.assertTrue(diagnostics.flushed)
                 self.assertNotIn("fixture mismatch", text)
 
 
