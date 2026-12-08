@@ -695,7 +695,7 @@ static bool roleMatches(const std::string &filter, const std::string &role) {
 // UTF-8 into the JSON `snippet` field. See SPEC.md "Snippet boundaries".
 static size_t nudgeCharBoundary(std::string_view text, size_t idx) {
   while (idx < text.size() &&
-         (static_cast<unsigned char>(text[idx]) & 0xC0) == 0x80) {
+         (static_cast<unsigned char>(text[idx]) & 0xC0U) == 0x80U) {
     ++idx;
   }
   return idx;

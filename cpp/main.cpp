@@ -28,6 +28,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // simdjson on-demand (built from source by CMake)
@@ -308,7 +309,7 @@ int main(int argc, char *argv[]) {
       subcommand = first;
       rest.assign(raw.begin() + 1, raw.end());
     } else if (!first.empty() && first.front() == '-') {
-      rest = raw; // bare-flag -> cost mode
+      rest = std::move(raw); // bare-flag -> cost mode
     } else {
       std::cerr << "walker: unknown subcommand: " << first << "\n";
       std::cerr << "Run 'agent-walker --help' for usage.\n";

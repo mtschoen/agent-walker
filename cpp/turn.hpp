@@ -194,7 +194,7 @@ inline bool read_turn(simdjson::ondemand::document &line, TurnFields &out,
 // Quota pool a model id belongs to, by case-insensitive substring (ASCII
 // folding only, per SPEC). The 3p list is tried before the gemini list.
 // Mirrors shared/pricing_model.py pool_for_model.
-enum class Pool { None, Gemini, ThirdParty };
+enum class Pool : std::uint8_t { None, Gemini, ThirdParty };
 
 namespace turn_detail {
 

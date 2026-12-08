@@ -124,7 +124,7 @@ static Args parse_args(const std::vector<std::string> &argv) {
       if (!value || !std::isfinite(*value))
         args.error = "--now: invalid number";
       else
-        args.now_unix = *value;
+        args.now_unix = value;
     } else if (flag == "--pool") {
       const std::string &value = argv[++i];
       if (value == "gemini")

@@ -187,7 +187,7 @@ std::optional<Beacon> parse_beacon_body(std::string_view body) {
   return b;
 }
 
-constexpr size_t kTailChunkSize = 64 * 1024;
+constexpr size_t kTailChunkSize = size_t{64} * 1024;
 
 // Parse one padded JSONL line as an assistant entry for beacons-latest.
 // Populates `ts_str` and `combined_text` on success; reuses caller buffers.
