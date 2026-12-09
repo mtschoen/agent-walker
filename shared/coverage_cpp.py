@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 
 from coverage_common import CPP_DIR, Result, have, run, run_conformance
 from coverage_llvm import accumulate_region_lines, summarize_lines
@@ -46,7 +47,18 @@ def vendored_source_pattern(environ: dict[str, str]) -> str:
     return "|".join(patterns)
 
 
+WINDOWS_UNSUPPORTED_NOTE = (
+    "not supported on Windows: the Visual Studio generator builds with MSVC, "
+    "which ignores the clang coverage flags; measure C++ coverage on Linux"
+)
+
+
 def cov_cpp() -> Result | None:
+    # Checked before configuring: a Visual Studio build succeeds with
+    # uninstrumented binaries in a per-configuration subdirectory, so going
+    # further only fails later for a reason unrelated to the code under test.
+    if sys.platform == "win32":
+        return Result("cpp", "lines", 0, 0, note=WINDOWS_UNSUPPORTED_NOTE)
     if not (
         have("clang++") and have("llvm-profdata") and have("llvm-cov") and have("cmake")
     ):

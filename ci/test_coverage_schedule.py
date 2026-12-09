@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -277,6 +278,41 @@ class CollectLanguageTests(unittest.TestCase):
         self.assertIn("collection error", result.note)
         self.assertIn("compile output", err.getvalue())
         self.assertIn("link error", err.getvalue())
+
+
+class CppCollectorPlatformTests(unittest.TestCase):
+    def test_windows_is_reported_unsupported_before_any_build(self) -> None:
+        # The Visual Studio generator builds with MSVC, which ignores the clang
+        # coverage flags; the collector must say so instead of building and
+        # then failing to launch a POSIX-named binary.
+        import coverage_cpp
+
+        def no_commands(*_arguments: object, **_keywords: object) -> None:
+            raise AssertionError("cov_cpp ran a command on Windows")
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            mock.patch.multiple(
+                coverage_cpp,
+                CPP_DIR=Path(scratch),
+                have=lambda _tool: True,
+                run=no_commands,
+                run_conformance=no_commands,
+            ),
+            mock.patch.object(
+                # Only this module's view of sys; create=True keeps the patch
+                # applicable to a collector that never consulted the platform.
+                coverage_cpp,
+                "sys",
+                types.SimpleNamespace(platform="win32"),
+                create=True,
+            ),
+        ):
+            result = coverage_cpp.cov_cpp()
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+        self.assertEqual(result.lang, "cpp")
+        self.assertEqual(result.total, 0)
+        self.assertIn("Windows", result.note)
 
 
 if __name__ == "__main__":

@@ -134,7 +134,9 @@ impl **instrumented**, drives the existing `conformance.py` fixtures
 through it (the harness runs the binary as a subprocess, so coverage env
 is inherited), collects per-language line/statement coverage, and writes
 `TEST-REPORT.md` at the repo root. Exits non-zero until every measured
-impl hits 100%. Roadmap + phase status: `COVERAGE-PLAN.md`.
+impl hits 100%. Roadmap + phase status: `COVERAGE-PLAN.md`. The C++ collector
+reports itself skipped on Windows before building: the Visual Studio
+generator compiles with MSVC, which ignores the clang coverage flags.
 
 All four impls sit at **100%** measured on llamabox (2026-06-10). CI
 temporarily runs `--baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00`:
