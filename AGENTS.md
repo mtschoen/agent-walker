@@ -98,8 +98,10 @@ CI runs `ruff check --no-cache .` and `aislop ci .` independently of the Linux
 and Windows test jobs, which wait only for implementation selection. The
 per-implementation commands below remain the deeper language-specific checks:
 
-- **C++** — `clang-tidy` against the compile DB, scoped to our TUs with
-  simdjson headers filtered out. **Windows caveat:** the Visual Studio CMake
+- **C++** - `clang-tidy` against the compile DB, scoped to our TUs; the
+  `\.hpp$` header filter admits our `.hpp` headers and drops most
+  diagnostics located in other headers, but it is not a vendor-path
+  exclusion (see below). **Windows caveat:** the Visual Studio CMake
   generator ignores `CMAKE_EXPORT_COMPILE_COMMANDS` (no compile DB is
   written), so this command spews bogus C++14 errors on chonkers - run tidy
   on Linux, or configure a separate `-G Ninja` build dir for it:
@@ -109,8 +111,16 @@ per-implementation commands below remain the deeper language-specific checks:
     -checks='-*,bugprone-*,performance-*,clang-analyzer-*' \
     cpp/main.cpp cpp/beacons.cpp cpp/events.cpp cpp/pace_hourly.cpp cpp/search.cpp
   ```
-  The `clang-analyzer-unix.Errno` finding originates in vendored simdjson
-  (`build/_deps/`) — not our code; ignore it.
+  The output can still include diagnostics located in vendored simdjson
+  (`cpp/build/_deps/simdjson-src/`): clang-tidy keeps a header diagnostic
+  when any note on it is in user code, and the path-sensitive
+  `clang-analyzer-*` findings carry path notes through our `.cpp` files.
+  On 2026-12-08 (clang-tidy 23.1.5, main at `11eec46`) the run emitted 11
+  project diagnostics plus two vendor ones, `clang-analyzer-unix.Errno` in
+  `padded_string-inl.h` and `clang-analyzer-security.ArrayBound` in
+  `dom/serialization.h`. Classify by the path on each `warning:` line
+  before counting: anything under `build/_deps/` is vendored, everything
+  else is ours and counts. The filter and check list stay as they are.
 - **Rust** — `cd rust && cargo clippy --all-targets`. Tree is clippy-clean
   with **zero `#[allow(clippy::…)]`** suppressions; keep it that way.
 - **Go** — `cd go && staticcheck ./... && go vet ./...` (`staticcheck` is at
