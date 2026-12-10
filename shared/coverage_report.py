@@ -50,6 +50,39 @@ def write_summary_json(results: list[Result]) -> None:
     print(f"[coverage] wrote {SUMMARY}")
 
 
+def _conformance_line(results: list[Result]) -> str:
+    executed = [r for r in results if r.note == ""]
+    total_tests = sum(r.conformance_passed for r in executed)
+    if executed:
+        if any(not r.conformance_ok for r in executed):
+            return f"Conformance:  FAIL ({total_tests} checks across measured impls)"
+        if total_tests > 0:
+            return f"Conformance:  PASS ({total_tests} checks across measured impls)"
+        langs = ", ".join(r.lang for r in executed)
+        return f"Conformance:  SKIPPED (0 checks executed; no checks ran for {langs})"
+
+    failed = [
+        r.lang
+        for r in results
+        if r.note.startswith("collection error") or r.conformance_failed > 0
+    ]
+    skipped = [
+        r.lang
+        for r in results
+        if not (r.note.startswith("collection error") or r.conformance_failed > 0)
+    ]
+    if failed:
+        parts = [f"collection error: {', '.join(failed)}"]
+        if skipped:
+            parts.append(f"skipped: {', '.join(skipped)}")
+        return f"Conformance:  FAIL (0 checks executed; {'; '.join(parts)})"
+    if skipped:
+        return (
+            f"Conformance:  SKIPPED (0 checks executed; skipped: {', '.join(skipped)})"
+        )
+    return "Conformance:  SKIPPED (0 checks executed; no collectors ran)"
+
+
 def write_report(results: list[Result]) -> None:
     short, branch = git_describe()
     ts = datetime.now(timezone.utc).isoformat(  # noqa: TID251 - report timestamp
@@ -57,8 +90,6 @@ def write_report(results: list[Result]) -> None:
     )
     measured = [r for r in results if r.total > 0]
     all_100 = bool(measured) and all(r.covered == r.total for r in measured)
-    conformance_ok = all(r.conformance_ok for r in results if r.note == "")
-    total_tests = sum(r.conformance_passed for r in results)
 
     lines: list[str] = []
     lines.append(f"agent-walker test report — {ts}")
@@ -68,9 +99,7 @@ def write_report(results: list[Result]) -> None:
         f"Status:       {'PASS' if all_100 else 'BASELINE'} "
         f"({'100% all impls' if all_100 else 'Phase 4 baseline-gated — CI rejects regression vs ci.yml thresholds'})"
     )
-    lines.append(
-        f"Conformance:  {'PASS' if conformance_ok else 'FAIL'} ({total_tests} checks across measured impls)"
-    )
+    lines.append(_conformance_line(results))
     if measured:
         cum_pct, cum_cov, cum_tot = cumulative_percent(measured)
         lines.append(

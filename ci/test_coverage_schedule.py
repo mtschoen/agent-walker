@@ -19,7 +19,9 @@ from unittest import mock
 SHARED = Path(__file__).resolve().parent.parent / "shared"
 sys.path.insert(0, str(SHARED))
 
-import coverage_schedule  # noqa: E402  (needs the sys.path entry above)
+import coverage_cpp  # noqa: E402  (needs the sys.path entry above)
+import coverage_report  # noqa: E402
+import coverage_schedule  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("walker_coverage", SHARED / "coverage.py")
 walker_coverage = importlib.util.module_from_spec(spec)
@@ -313,6 +315,166 @@ class CppCollectorPlatformTests(unittest.TestCase):
         self.assertEqual(result.lang, "cpp")
         self.assertEqual(result.total, 0)
         self.assertIn("Windows", result.note)
+
+
+class CoverageReportTests(unittest.TestCase):
+    def _render(self, results: list[walker_coverage.Result]) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "TEST-REPORT.md"
+            summary = root / "summary.json"
+            with (
+                mock.patch.multiple(
+                    coverage_report,
+                    REPORT=report,
+                    SUMMARY=summary,
+                    git_describe=lambda: ("deadbee", "main"),
+                ),
+                captured(),
+            ):
+                coverage_report.write_report(results)
+            return report.read_text()
+
+    def test_collection_error_only_reports_fail_not_pass(self) -> None:
+        text = self._render(
+            [
+                walker_coverage.Result(
+                    "go", "lines", 0, 0, note="collection error: build failed"
+                )
+            ]
+        )
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn(
+            "Conformance:  FAIL (0 checks executed; collection error: go)", text
+        )
+        self.assertIn("collection error: build failed", text)
+
+    def test_skipped_only_reports_skipped_not_pass(self) -> None:
+        note = coverage_cpp.WINDOWS_UNSUPPORTED_NOTE
+        text = self._render([walker_coverage.Result("cpp", "lines", 0, 0, note=note)])
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn("Conformance:  SKIPPED (0 checks executed; skipped: cpp)", text)
+        self.assertIn(note, text)
+
+    def test_mixed_collection_error_and_skipped_reports_fail_with_both(self) -> None:
+        text = self._render(
+            [
+                walker_coverage.Result(
+                    "go", "lines", 0, 0, note="collection error: build failed"
+                ),
+                walker_coverage.Result(
+                    "cpp", "lines", 0, 0, note=coverage_cpp.WINDOWS_UNSUPPORTED_NOTE
+                ),
+            ]
+        )
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn(
+            "Conformance:  FAIL (0 checks executed; collection error: go; skipped: cpp)",
+            text,
+        )
+
+    def test_empty_results_reports_skipped_not_pass(self) -> None:
+        text = self._render([])
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn(
+            "Conformance:  SKIPPED (0 checks executed; no collectors ran)", text
+        )
+
+    def test_executed_row_with_zero_checks_reports_skipped_not_pass(self) -> None:
+        text = self._render(
+            [
+                walker_coverage.Result(
+                    "go",
+                    "statements",
+                    10,
+                    10,
+                    conformance_ok=True,
+                    conformance_passed=0,
+                )
+            ]
+        )
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn(
+            "Conformance:  SKIPPED (0 checks executed; no checks ran for go)", text
+        )
+
+    def test_passing_run_with_nonzero_checks_reports_pass(self) -> None:
+        rust = walker_coverage.Result(
+            "rust",
+            "lines",
+            10,
+            10,
+            [("main.rs", 10, 10)],
+            conformance_ok=True,
+            conformance_passed=12,
+        )
+        skipped = walker_coverage.Result(
+            "cpp", "lines", 0, 0, note=coverage_cpp.WINDOWS_UNSUPPORTED_NOTE
+        )
+        for results in ([rust], [rust, skipped]):
+            with self.subTest(count=len(results)):
+                text = self._render(results)
+                self.assertIn(
+                    "Conformance:  PASS (12 checks across measured impls)", text
+                )
+
+    def test_failing_conformance_run_reports_fail(self) -> None:
+        text = self._render(
+            [
+                walker_coverage.Result(
+                    "rust",
+                    "lines",
+                    10,
+                    10,
+                    [("main.rs", 10, 10)],
+                    conformance_ok=False,
+                    conformance_passed=11,
+                    conformance_failed=1,
+                )
+            ]
+        )
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn("Conformance:  FAIL (11 checks across measured impls)", text)
+
+    def test_cli_baseline_exits_nonzero_and_report_marks_collection_error_fail(
+        self,
+    ) -> None:
+        def fake_run_collectors(_names, _work, *, jobs):
+            return [
+                walker_coverage.Result(
+                    "go", "lines", 0, 0, note="collection error: build failed"
+                )
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "TEST-REPORT.md"
+            summary = root / "summary.json"
+            with (
+                mock.patch.object(
+                    walker_coverage,
+                    "sys",
+                    mock.Mock(argv=["coverage.py", "go", "--baseline", "go=99.62"]),
+                ),
+                mock.patch.object(walker_coverage, "COVERAGE_DIR", root),
+                mock.patch.object(
+                    walker_coverage, "run_collectors", fake_run_collectors
+                ),
+                mock.patch.multiple(
+                    coverage_report,
+                    REPORT=report,
+                    SUMMARY=summary,
+                    git_describe=lambda: ("deadbee", "main"),
+                ),
+                captured(),
+            ):
+                rc = walker_coverage.main()
+            text = report.read_text()
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Conformance:  PASS", text)
+        self.assertIn(
+            "Conformance:  FAIL (0 checks executed; collection error: go)", text
+        )
 
 
 if __name__ == "__main__":
