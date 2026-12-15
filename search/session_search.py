@@ -30,6 +30,7 @@ if _SHARED_DIR.is_dir() and str(_SHARED_DIR) not in sys.path:
 
 from opencode_search import (
     OpenCodeSearchError,
+    parse_cwd_filter,
     SearchOptions,
     search as search_opencode,
 )
@@ -264,6 +265,10 @@ def _run_agent_search(
         raise ValueError("limit must be at least 1")
     if options.context_turns < 0:
         raise ValueError("context_turns must not be negative")
+    if options.cwd is not None:
+        # Invalid input must fail the command before any provider can degrade it
+        # into an unavailable or empty result.
+        parse_cwd_filter(options.cwd)
     started = time.monotonic()  # noqa: TID251 - feeds only the stripped elapsed_ms field
     results: dict[str, dict[str, Any]] = {}
     failures: dict[str, str] = {}
@@ -336,7 +341,15 @@ def _argument_parser() -> argparse.ArgumentParser:
         "--since", help="RFC3339 timestamp or relative value such as 7d"
     )
     parser.add_argument("--until", help="RFC3339 timestamp or relative upper bound")
-    parser.add_argument("--cwd", help="project identifier or path filter")
+    parser.add_argument(
+        "--cwd",
+        help=(
+            "real project path to match exactly against each session's recorded "
+            "working directory, such as C:\\Dev\\me\\proj, /home/me/proj, "
+            "/c/Dev/me/proj or a relative path; Windows paths ignore case and "
+            "separator style on every host"
+        ),
+    )
     parser.add_argument("--context-turns", type=int, default=1)
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--opencode-db", help="OpenCode database path override")

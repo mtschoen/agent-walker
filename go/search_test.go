@@ -200,9 +200,9 @@ func TestSearchDiscoverFilesPrunesByMtime(t *testing.T) {
 	}
 }
 
-func TestSearchDiscoverFilesCwdSlugFilter(t *testing.T) {
+func TestSearchDiscoverFilesDoesNotPruneBySlug(t *testing.T) {
 	root := t.TempDir()
-	for _, slug := range []string{"keep", "drop"} {
+	for _, slug := range []string{"first", "second"} {
 		dir := filepath.Join(root, slug)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -211,10 +211,10 @@ func TestSearchDiscoverFilesCwdSlugFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cwd := "keep"
-	got := searchDiscoverFiles([]transcriptRoot{{Path: root, Format: transcriptFormatClaudeCode}}, nil, &cwd)
-	if len(got) != 1 || got[0].Slug != "keep" {
-		t.Errorf("expected only the keep slug, got %v", got)
+	filter := mustCwdFilter(t, "/work/anything")
+	got := searchDiscoverFiles([]transcriptRoot{{Path: root, Format: transcriptFormatClaudeCode}}, nil, filter)
+	if len(got) != 2 {
+		t.Errorf("slug names must not filter discovery, got %v", got)
 	}
 }
 
@@ -238,7 +238,7 @@ func TestSearchDiscoverCodexFilesUsesFirstMetadataAndIDAlias(t *testing.T) {
 
 	roots := []transcriptRoot{{Path: root, Format: transcriptFormatCodex}}
 	cwd := "/work/exact"
-	got := searchDiscoverFiles(roots, nil, &cwd)
+	got := searchDiscoverFiles(roots, nil, mustCwdFilter(t, cwd))
 	if len(got) != 1 {
 		t.Fatalf("Codex discovered files = %+v; want one valid rollout", got)
 	}
@@ -246,8 +246,7 @@ func TestSearchDiscoverCodexFilesUsesFirstMetadataAndIDAlias(t *testing.T) {
 		t.Fatalf("Codex file metadata = %+v", got[0])
 	}
 
-	otherCwd := "/work/other"
-	if filtered := searchDiscoverFiles(roots, nil, &otherCwd); len(filtered) != 0 {
+	if filtered := searchDiscoverFiles(roots, nil, mustCwdFilter(t, "/work/other")); len(filtered) != 0 {
 		t.Fatalf("exact cwd filter returned %+v; want no files", filtered)
 	}
 }
@@ -503,7 +502,7 @@ func TestParseSearchArgsHappy(t *testing.T) {
 		"--regex", "--case-sensitive",
 		"--role", "user",
 		"--since", "1d", "--until", "0s",
-		"--cwd", "myslug",
+		"--cwd", "/work/slug",
 		"--context", "2", "--limit", "10",
 		"--count-only", "--include-tool-blocks",
 		"--format", "jsonl",
@@ -519,7 +518,7 @@ func TestParseSearchArgsHappy(t *testing.T) {
 	if a.Pattern != "hello" || !a.Regex || !a.CaseSensitive || a.Role != "user" {
 		t.Errorf("unexpected args: %+v", a)
 	}
-	if a.Cwd != "myslug" || a.Context != 2 || a.Limit != 10 || a.SnippetChars != 100 {
+	if a.Cwd == nil || a.Cwd.spelling != "/work/slug" || a.Context != 2 || a.Limit != 10 || a.SnippetChars != 100 {
 		t.Errorf("unexpected args: %+v", a)
 	}
 	if !a.CountOnly || !a.IncludeToolBlocks || a.Format != "jsonl" || a.ReadConfig {
@@ -635,5 +634,219 @@ func TestSearchProcessFileMatching(t *testing.T) {
 	// The tool_result-only entry is filtered (only-tool-blocks); the other two match.
 	if len(hits) != 2 {
 		t.Fatalf("expected 2 hits, got %d (%v)", len(hits), hits)
+	}
+}
+
+func mustCwdFilter(t *testing.T, value string) *cwdFilter {
+	t.Helper()
+	filter, err := parseCwdFilter(value, "/work/base")
+	if err != nil {
+		t.Fatalf("parseCwdFilter(%q): %v", value, err)
+	}
+	return filter
+}
+
+func TestCwdFilterWindowsPathsIgnoreSeparatorStyleCaseAndTrailingSeparators(t *testing.T) {
+	recorded := `C:\Dev\Example\Project`
+	for _, spelling := range []string{
+		`C:\Dev\Example\Project`, "C:/Dev/Example/Project", `c:\dev\example\project`,
+		`C:\Dev\Example\Project\`, "C:/Dev/Example/Project//", `C:\Dev\Example\other\..\.\Project`,
+	} {
+		if !mustCwdFilter(t, spelling).matches(recorded) {
+			t.Errorf("%q should match %q", spelling, recorded)
+		}
+	}
+	for _, spelling := range []string{`C:\Dev\Example`, `D:\Dev\Example\Project`} {
+		if mustCwdFilter(t, spelling).matches(recorded) {
+			t.Errorf("%q should not match %q", spelling, recorded)
+		}
+	}
+}
+
+func TestCwdFilterPosixPathsStayCaseSensitiveAndExact(t *testing.T) {
+	recorded := "/work/Project"
+	for _, spelling := range []string{"/work/Project", "/work/Project/", "/work/./Project", "/work/x/../Project", "//work/Project"} {
+		if !mustCwdFilter(t, spelling).matches(recorded) {
+			t.Errorf("%q should match %q", spelling, recorded)
+		}
+	}
+	for _, spelling := range []string{"/work/project", "/work", "/work/Project-extra", "/"} {
+		if mustCwdFilter(t, spelling).matches(recorded) {
+			t.Errorf("%q should not match %q", spelling, recorded)
+		}
+	}
+	if keys := mustCwdFilter(t, "/..").keys; len(keys) != 1 || keys[0] != "p|/" {
+		t.Errorf("/.. keys = %v", keys)
+	}
+}
+
+func TestCwdFilterGitBashSpellingReadsBothWaysButRecordedSideStaysLiteral(t *testing.T) {
+	both := mustCwdFilter(t, "/c/Dev/Example/Project")
+	if !both.matches(`C:\Dev\Example\Project`) || !both.matches("/c/Dev/Example/Project") {
+		t.Error("Git Bash spelling should match the drive path and the literal POSIX path")
+	}
+	if both.matches("/c/dev/example/project") {
+		t.Error("the literal POSIX reading stays case-sensitive")
+	}
+	if !mustCwdFilter(t, "/c").matches(`C:\`) {
+		t.Error("/c should alias the drive root")
+	}
+	if len(mustCwdFilter(t, "/cc/x").keys) != 1 {
+		t.Error("only a single letter is a drive alias")
+	}
+	if mustCwdFilter(t, `C:\Dev\Example\Project`).matches("/c/Dev/Example/Project") {
+		t.Error("a recorded Git Bash path must stay literal")
+	}
+}
+
+func TestCwdFilterUncPathsMatchWithEitherSeparatorAndAnyCase(t *testing.T) {
+	recorded := `\\server\share\Project`
+	for _, spelling := range []string{`\\server\share\Project`, "//SERVER/share/project/", `\\SERVER\\SHARE\Project\`} {
+		if !mustCwdFilter(t, spelling).matches(recorded) {
+			t.Errorf("%q should match %q", spelling, recorded)
+		}
+	}
+	if mustCwdFilter(t, `\\server\share\Other`).matches(recorded) {
+		t.Error("different directory must not match")
+	}
+	if keys := mustCwdFilter(t, "//server").keys; len(keys) != 1 || keys[0] != "p|/server" {
+		t.Errorf("//server keys = %v", keys)
+	}
+	if keys := mustCwdFilter(t, "///xy/z").keys; len(keys) != 1 || keys[0] != "p|/xy/z" {
+		t.Errorf("///xy/z keys = %v", keys)
+	}
+	if len(mustCwdFilter(t, "//ab/cd").keys) != 2 || len(mustCwdFilter(t, "//a/b").keys) != 3 {
+		t.Error("double-slash readings are POSIX, optional drive alias, then UNC")
+	}
+}
+
+func keyOfCwd(t *testing.T, value string) string {
+	t.Helper()
+	filter := mustCwdFilter(t, value)
+	if len(filter.keys) != 1 {
+		t.Fatalf("%q has %d readings", value, len(filter.keys))
+	}
+	return filter.keys[0]
+}
+
+func TestCwdFilterWindowsCaseFoldingCoversTheDocumentedAlphabets(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"\u00c9t\u00e9", "\u00e9t\u00e9"}, {"\u0141\u00f3d\u017a", "\u0142\u00f3d\u017a"}, {"\u0178", "\u00ff"},
+		{"\u0139\u0179", "\u013a\u017a"}, {"\u0391\u0392", "\u03b1\u03b2"}, {"\u0416\u0401", "\u0436\u0451"}, {"\u0130", "\u0130"},
+	} {
+		if keyOfCwd(t, `C:\`+pair[0]) != keyOfCwd(t, `c:\`+pair[1]) {
+			t.Errorf("%q and %q should fold together", pair[0], pair[1])
+		}
+	}
+	if keyOfCwd(t, "/work/\u00c9") == keyOfCwd(t, "/work/\u00e9") {
+		t.Error("POSIX paths must not fold case")
+	}
+	if keyOfCwd(t, `C:\\\u00d7`) == keyOfCwd(t, `C:\\\u00f7`) {
+		t.Error("multiplication and division signs are not a case pair")
+	}
+	for _, character := range []rune{0x3A2, 0x138, 0xD7} {
+		if foldCwdCodePoint(character) != character {
+			t.Errorf("U+%04X must not fold", character)
+		}
+	}
+	if folded := foldCwdWindows("A\xffB"); folded != "a\xffb" {
+		t.Errorf("invalid bytes must stay as written, got %q", folded)
+	}
+}
+
+func TestCwdFilterRelativeValuesResolveInTheInvokingDirectorysSyntax(t *testing.T) {
+	cases := []struct{ value, base, want string }{
+		{".", "/work/base", "p|/work/base"},
+		{"a/../b/./c", "/work/base", "p|/work/base/b/c"},
+		{"../../../..", "/work/base", "p|/"},
+		{`a\b`, "/work/base", `p|/work/base/a\b`},
+		{"child", `C:\Users\Me`, `w|c:\users\me\child`},
+		{`a\b/c`, `C:\Users\Me`, `w|c:\users\me\a\b\c`},
+		{"..", `D:\`, `w|d:\`},
+		{"child", `\\Server\Share\Dir`, `w|\\server\share\dir\child`},
+	}
+	for _, c := range cases {
+		filter, err := parseCwdFilter(c.value, c.base)
+		if err != nil || len(filter.keys) != 1 || filter.keys[0] != c.want {
+			t.Errorf("parseCwdFilter(%q, %q) = %v, %v; want %q", c.value, c.base, filter, err, c.want)
+		}
+	}
+}
+
+func TestCwdFilterUnreadableValuesAreLoudErrors(t *testing.T) {
+	for _, value := range []string{"", "   ", "C:", "C:project", `\rooted`, `\\server`, "/x\x00y"} {
+		if _, err := parseCwdFilter(value, "/work/base"); err == nil {
+			t.Errorf("%q should be rejected", value)
+		}
+	}
+	for _, invoking := range []string{"", "relative", "C:"} {
+		if _, err := parseCwdFilter("child", invoking); err == nil {
+			t.Errorf("relative value with working directory %q should be rejected", invoking)
+		}
+	}
+	if _, err := parseSearchArgs([]string{"needle", "--cwd", "C:"}); err == nil || !strings.HasPrefix(err.Error(), "--cwd:") {
+		t.Errorf("parseSearchArgs error = %v; want a --cwd error", err)
+	}
+	if _, err := parseSearchArgs([]string{"needle", "--cwd", ""}); err == nil {
+		t.Error("an empty --cwd must be an error, not an unfiltered search")
+	}
+}
+
+func TestCwdFilterRecordedDirectoriesThatAreNotAbsoluteNeverMatch(t *testing.T) {
+	filter := mustCwdFilter(t, "/work/base")
+	for _, recorded := range []string{"", "   ", "relative/dir", "C:", `\rooted`} {
+		if filter.matches(recorded) {
+			t.Errorf("%q must not match", recorded)
+		}
+	}
+}
+
+func TestSearchSelectByRecordedDirectoryReadsAnyTopLevelRecord(t *testing.T) {
+	dir := t.TempDir()
+	transcript := filepath.Join(dir, "session.jsonl")
+	lines := []string{
+		`not json "cwd"`, `{"type":"summary"}`, `{"cwd":7}`, `{"cwd":"/work/alpha"}`,
+		`{"message":{"cwd":"/work/nested"}}`, `{"cwd":"/work/beta"}`,
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for wanted, expected := range map[string]bool{"/work/alpha": true, "/work/beta": true, "/work/nested": false} {
+		if got := searchTranscriptRecordsDirectory(transcript, mustCwdFilter(t, wanted)); got != expected {
+			t.Errorf("%s: got %v want %v", wanted, got, expected)
+		}
+	}
+	if searchTranscriptRecordsDirectory(filepath.Join(dir, "absent.jsonl"), mustCwdFilter(t, "/work/alpha")) {
+		t.Error("an unreadable transcript must not match")
+	}
+	candidates := []searchFileInfo{
+		{Path: transcript, SessionID: "claude", Format: transcriptFormatClaudeCode},
+		{Path: transcript, SessionID: "qwen", Format: transcriptFormatQwenCode},
+		{Path: filepath.Join(dir, "never-read.jsonl"), SessionID: "codex", Format: transcriptFormatCodex},
+	}
+	selected := func(wanted string) []string {
+		var ids []string
+		for _, file := range searchSelectByRecordedDirectory(candidates, mustCwdFilter(t, wanted)) {
+			ids = append(ids, file.SessionID)
+		}
+		return ids
+	}
+	if got := selected("/work/beta"); strings.Join(got, ",") != "claude,qwen,codex" {
+		t.Errorf("beta selected %v", got)
+	}
+	if got := selected("/work/nested"); strings.Join(got, ",") != "codex" {
+		t.Errorf("nested selected %v", got)
+	}
+	if got := searchSelectByRecordedDirectory(nil, mustCwdFilter(t, "/work/beta")); len(got) != 0 {
+		t.Errorf("empty input selected %v", got)
+	}
+}
+
+func TestSearchAnyRootReadable(t *testing.T) {
+	if searchAnyRootReadable([]transcriptRoot{{Path: filepath.Join(t.TempDir(), "missing")}}) {
+		t.Error("a missing root is not readable")
+	}
+	if !searchAnyRootReadable([]transcriptRoot{{Path: filepath.Join(t.TempDir(), "missing")}, {Path: t.TempDir()}}) {
+		t.Error("one readable root is enough")
 	}
 }

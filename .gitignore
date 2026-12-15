@@ -36,6 +36,7 @@ Thumbs.db
 
 # Claude Code project-local state (settings.local.json, session-scoped logs, etc.)
 .claude/
+!shared/corpus/search_cwd/providers/.claude/
 
 # Local git worktrees
 .worktrees/

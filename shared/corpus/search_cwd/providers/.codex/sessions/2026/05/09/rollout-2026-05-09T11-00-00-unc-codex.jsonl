@@ -1,0 +1,2 @@
+{"timestamp": "2026-05-10T11:43:00.000Z", "type": "session_meta", "payload": {"session_id": "unc-codex", "cwd": "\\\\server\\share\\Project"}}
+{"timestamp": "2026-05-10T11:43:01.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "pathneedle unc-codex"}}

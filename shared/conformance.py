@@ -32,11 +32,16 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, overload
 
-from generate_search_corpus import generate_qwen
+from generate_search_corpus import (
+    build_opencode_database,
+    generate_qwen,
+    write_cwd_provider_fixtures,
+)
 from process_safe import ProcessResult, ProcessTimeout, run_captured
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +52,8 @@ MULTI_ROOT_CORPUS = ROOT / "shared" / "corpus" / "multi_root"
 SEARCH_CORPUS = ROOT / "shared" / "corpus" / "search"
 SEARCH_MULTI_ROOT_CORPUS = ROOT / "shared" / "corpus" / "search_multi_root"
 SEARCH_CODEX_CORPUS = ROOT / "shared" / "corpus" / "search_codex"
+SEARCH_CWD_CORPUS = ROOT / "shared" / "corpus" / "search_cwd"
+SESSION_SEARCH = ROOT / "search" / "session_search.py"
 COST_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "cost_archive"
 SEARCH_ARCHIVE_CORPUS = ROOT / "shared" / "corpus" / "search_archive"
 ARCHIVE_SUBCOMMANDS_CORPUS = ROOT / "shared" / "corpus" / "archive_subcommands"
@@ -1160,8 +1167,8 @@ def check_events(lang: str, binary: Path) -> bool:
 def qwen_search_cases(primary: Path, expected: dict) -> list:
     return [
         ("implicit", "qwen-needle", [], 2, 2),
-        ("cwd", "qwen-needle", ["--cwd", "-work-project"], 2, 1),
-        ("other-cwd", "qwen-needle", ["--cwd", "-work-other"], 0, 1),
+        ("cwd", "qwen-needle", ["--cwd", "/work/project"], 2, 1),
+        ("other-cwd", "qwen-needle", ["--cwd", "/work/other"], 0, 1),
         ("user", "qwen-needle", ["--role", "user"], 1, 2),
         ("assistant", "qwen-needle", ["--role", "assistant"], 1, 2),
         ("until", "qwen-needle", ["--until", expected["hits"][1]["timestamp"]], 1, 2),
@@ -1549,6 +1556,302 @@ def check_search_codex(lang: str, binary: Path) -> bool:
         )
         if not ok:
             all_ok = False
+    return all_ok
+
+
+# --cwd real-path filtering ---------------------------------------------------
+
+CWD_NATIVE_PROVIDERS = ("claude", "codex", "qwen")
+CWD_NOTE_MARKER = "matching --cwd"
+
+
+def _cwd_environment(home: Path, binary: Path | None = None) -> dict[str, str]:
+    """Isolated home plus no inherited walker, Codex or OpenCode overrides."""
+    environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    for name in ("CODEX_HOME", "AGENT_WALKER_BINARY", "AGENT_WALKER_OPENCODE_DB"):
+        environment.pop(name, None)
+    environment.pop("XDG_DATA_HOME", None)
+    if binary is not None:
+        environment["AGENT_WALKER_BINARY"] = str(binary)
+    return environment
+
+
+@dataclass(frozen=True)
+class CwdRun:
+    """Where and how one native search runs: binary, HOME, working directory, clock."""
+
+    lang: str
+    binary: Path
+    home: Path
+    working_directory: Path
+    now_unix: float
+
+
+def _cwd_native_search(
+    run: CwdRun, pattern: str, flags: list[str]
+) -> tuple[ProcessResult, list[str], dict | None]:
+    command = [
+        str(run.binary),
+        "search",
+        pattern,
+        "--now",
+        repr(run.now_unix),
+        "--format",
+        "jsonl",
+        "--context",
+        "0",
+        "--limit",
+        "100",
+        *flags,
+    ]
+    result = run_walker_process(
+        command,
+        text=True,
+        encoding="utf-8",
+        env=_cwd_environment(run.home),
+        cwd=str(run.working_directory),
+    )
+    records = [
+        json.loads(line) for line in (result.stdout or "").splitlines() if line.strip()
+    ]
+    sessions = sorted(r["session_id"] for r in records if r.get("type") == "hit")
+    summary_record = next((r for r in records if r.get("type") == "summary"), None)
+    return result, sessions, summary_record
+
+
+def _cwd_expected_sessions(
+    projects: list[str], providers: tuple[str, ...]
+) -> list[str]:
+    return sorted(
+        f"{project}-{provider}" for project in projects for provider in providers
+    )
+
+
+def _report_cwd_case(lang: str, label: str, problems: list[str]) -> bool:
+    print(f"  [{lang:>4s}] {label:48s} {'FAIL' if problems else ' OK '}")
+    for problem in problems:
+        print(f"        {problem}")
+    return not problems
+
+
+def _check_cwd_case(run: CwdRun, case: dict, providers: tuple[str, ...]) -> bool:
+    """One path spelling must select the same projects in every native provider."""
+    problems: list[str] = []
+    expected = _cwd_expected_sessions(case["projects"], providers)
+    for count_only in (False, True):
+        flags = ["--cwd", case["cwd"], *(["--count-only"] if count_only else [])]
+        result, sessions, summary_record = _cwd_native_search(
+            run, case["pattern"], flags
+        )
+        if result.returncode != 0 or summary_record is None:
+            problems.append(
+                f"exit={result.returncode} stderr={result.stderr.strip()!r}"
+            )
+            continue
+        if count_only:
+            if summary_record["hits"] != len(expected) or sessions:
+                problems.append(
+                    f"count-only: got {summary_record['hits']} hits and {sessions}, "
+                    f"expected {len(expected)} and no hit records"
+                )
+            continue
+        if sessions != expected:
+            problems.append(f"sessions: got {sessions}, expected {expected}")
+        has_note = CWD_NOTE_MARKER in (result.stderr or "")
+        if has_note != case["note"]:
+            problems.append(
+                f"no-match note present={has_note}, expected {case['note']}"
+            )
+    return _report_cwd_case(run.lang, f"search-cwd/{case['name']}", problems)
+
+
+def _cwd_relative_cases(base: Path) -> list[dict]:
+    """Relative spellings resolved against the process working directory."""
+    return [
+        {"name": "relative-dot", "cwd": ".", "projects": ["here"]},
+        {"name": "relative-child", "cwd": "child", "projects": ["child"]},
+        {"name": "relative-dot-dot", "cwd": "child/../child/.", "projects": ["child"]},
+        {"name": "relative-sibling", "cwd": "../sibling", "projects": ["sibling"]},
+        {"name": "relative-bare-name-misses", "cwd": base.name, "projects": []},
+    ]
+
+
+def _check_cwd_invalid(run: CwdRun, cases: dict) -> bool:
+    all_ok = True
+    for invalid in cases["invalid"]:
+        result, _, _ = _cwd_native_search(
+            run, cases["pattern"], ["--cwd", invalid["cwd"]]
+        )
+        problems = []
+        if result.returncode != 2 or "--cwd: " not in (result.stderr or ""):
+            problems.append(
+                f"exit={result.returncode} stderr={result.stderr.strip()!r}, "
+                "expected exit 2 with a `--cwd: <reason>` diagnostic"
+            )
+        label = f"search-cwd-invalid/{invalid['name']}"
+        all_ok = _report_cwd_case(run.lang, label, problems) and all_ok
+    return all_ok
+
+
+def _check_cwd_relative(run: CwdRun, root: Path, pattern: str) -> bool:
+    """Relative values resolve against the invoking directory."""
+    base = root / "invoking"
+    child = base / "child"
+    sibling = root / "sibling"
+    for directory in (base, child, sibling):
+        directory.mkdir(parents=True)
+    relative_home = root / "relative-home"
+    write_cwd_provider_fixtures(
+        relative_home,
+        [("here", str(base)), ("child", str(child)), ("sibling", str(sibling))],
+    )
+    relative_run = CwdRun(run.lang, run.binary, relative_home, base, run.now_unix)
+    all_ok = True
+    for case in _cwd_relative_cases(base):
+        case = dict(case, pattern=pattern, note=not case["projects"])
+        all_ok = _check_cwd_case(relative_run, case, CWD_NATIVE_PROVIDERS) and all_ok
+    return all_ok
+
+
+def _check_cwd_claude_shapes(run: CwdRun, cases: dict) -> bool:
+    """Metadata placement, several directories, subagents, compressed archives
+    and live-over-archive precedence, all through the Claude layout."""
+    claude_only = SEARCH_CWD_CORPUS / "claude_only"
+    all_ok = True
+    for case in cases["claude_only"]:
+        flags = [
+            "--projects-root",
+            str(claude_only / "live"),
+            "--archive-root",
+            str(claude_only / "archive"),
+            "--no-config",
+            *([] if case["cwd"] is None else ["--cwd", case["cwd"]]),
+        ]
+        result, sessions, _ = _cwd_native_search(run, cases["pattern"], flags)
+        problems = []
+        if result.returncode != 0 or sessions != case["sessions"]:
+            problems.append(
+                f"exit={result.returncode} sessions={sessions}, "
+                f"expected {case['sessions']} stderr={result.stderr.strip()!r}"
+            )
+        label = f"search-cwd-claude/{case['name']}"
+        all_ok = _report_cwd_case(run.lang, label, problems) and all_ok
+    return all_ok
+
+
+def check_search_cwd(lang: str, binary: Path) -> bool:
+    """--cwd takes a real path: every spelling selects the same sessions from
+    Claude, Codex and Qwen transcripts, bad values fail loudly, and misses say so."""
+    if not SEARCH_CWD_CORPUS.is_dir() or lang not in IMPLS_WITH_SEARCH:
+        return True
+    cases = json.loads((SEARCH_CWD_CORPUS / "cases.json").read_text(encoding="utf-8"))
+    pattern = cases["pattern"]
+    with tempfile.TemporaryDirectory(prefix="walker-search-cwd-") as temporary:
+        root = Path(os.path.realpath(temporary))
+        home = root / "home"
+        shutil.copytree(SEARCH_CWD_CORPUS / "providers", home)
+        run = CwdRun(lang, binary, home, root, cases["_meta"]["now_unix"])
+        selections = [
+            dict(case, pattern=pattern, note=not case["projects"])
+            for case in cases["cases"]
+        ]
+        selections.append(
+            {
+                "name": "matching-project-without-matching-text",
+                "cwd": "/work/Project",
+                "projects": [],
+                "pattern": "absentneedle",
+                "note": False,
+            }
+        )
+        results = [
+            _check_cwd_case(run, case, CWD_NATIVE_PROVIDERS) for case in selections
+        ]
+        results.append(_check_cwd_invalid(run, cases))
+        results.append(_check_cwd_relative(run, root, pattern))
+        results.append(_check_cwd_claude_shapes(run, cases))
+    return all(results)
+
+
+def check_search_cwd_wrapper(lang: str, binary: Path) -> bool:
+    """The real agent-walker-search wrapper selects the same sessions through the
+    native binary and the OpenCode database, and rejects bad values before any
+    provider runs."""
+    if not SEARCH_CWD_CORPUS.is_dir() or lang not in IMPLS_WITH_SEARCH:
+        return True
+    cases = json.loads((SEARCH_CWD_CORPUS / "cases.json").read_text(encoding="utf-8"))
+    pattern = cases["pattern"]
+    projects = [(entry["id"], entry["directory"]) for entry in cases["projects"]]
+    providers = (*CWD_NATIVE_PROVIDERS, "opencode")
+    all_ok = True
+    with tempfile.TemporaryDirectory(prefix="walker-search-cwd-wrapper-") as temporary:
+        root = Path(os.path.realpath(temporary))
+        home = root / "home"
+        shutil.copytree(SEARCH_CWD_CORPUS / "providers", home)
+        database = root / "opencode.db"
+        build_opencode_database(database, projects)
+        environment = _cwd_environment(home, binary)
+
+        def run_wrapper(value: str):
+            command = [
+                sys.executable,
+                str(SESSION_SEARCH),
+                "--query",
+                pattern,
+                "--cwd",
+                value,
+                "--opencode-db",
+                str(database),
+                "--limit",
+                "100",
+                "--json",
+            ]
+            return run_walker_process(
+                command, text=True, encoding="utf-8", env=environment, cwd=str(root)
+            )
+
+        for case in cases["cases"]:
+            result = run_wrapper(case["cwd"])
+            problems = []
+            try:
+                document = json.loads(result.stdout)
+                sessions = sorted(
+                    (hit["provider"], hit["session_id"]) for hit in document["hits"]
+                )
+                expected = sorted(
+                    (provider, f"{project}-{provider}")
+                    for project in case["projects"]
+                    for provider in providers
+                )
+                if result.returncode != 0 or sessions != expected:
+                    problems.append(f"got {sessions}, expected {expected}")
+                if (CWD_NOTE_MARKER in (document["note"] or "")) != (
+                    not case["projects"]
+                ):
+                    problems.append(f"note={document['note']!r}")
+            except (ValueError, KeyError):
+                problems.append(
+                    f"exit={result.returncode} stdout={result.stdout!r} "
+                    f"stderr={result.stderr.strip()!r}"
+                )
+            all_ok = (
+                _report_cwd_case(lang, f"search-cwd-wrapper/{case['name']}", problems)
+                and all_ok
+            )
+        for invalid in cases["invalid"]:
+            result = run_wrapper(invalid["cwd"])
+            problems = []
+            if result.returncode == 0 or "--cwd" not in (result.stderr or ""):
+                problems.append(
+                    f"exit={result.returncode} stderr={result.stderr.strip()!r}, "
+                    "expected a nonzero exit naming --cwd"
+                )
+            all_ok = (
+                _report_cwd_case(
+                    lang, f"search-cwd-wrapper-invalid/{invalid['name']}", problems
+                )
+                and all_ok
+            )
     return all_ok
 
 
@@ -4688,6 +4991,8 @@ CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_search_duplicate_root, False),
     (check_search_qwen, False),
     (check_search_codex, False),
+    (check_search_cwd, False),
+    (check_search_cwd_wrapper, False),
     (check_search_transcript_format, False),
     (check_events, False),
     (check_pace_hourly, False),

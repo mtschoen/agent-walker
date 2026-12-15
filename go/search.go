@@ -7,7 +7,9 @@
 //     --count-only, --include-tool-blocks, --format (pretty|jsonl),
 //     --snippet-chars, --projects-root, --now.
 //   - Resolve format-tagged Claude Code, Codex and Qwen transcript roots.
-//   - Discover Claude/Qwen JSONL files by slug and Codex rollouts by date.
+//   - Discover Claude/Qwen JSONL files by slug and Codex rollouts by date;
+//     --cwd then keeps the files whose recorded directory matches (SPEC
+//     "--cwd paths").
 //   - Scan each line using the parser selected by the root format:
 //     - Extract text from message.content (text blocks; tool_use/tool_result
 //       blocks only when --include-tool-blocks).
@@ -42,6 +44,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 )
@@ -411,6 +414,264 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 	return out
 }
 
+// cwdLocation is a lexically normalized absolute directory in its own path
+// syntax (Windows drive or UNC, or POSIX).
+type cwdLocation struct {
+	windows    bool
+	root       string
+	components []string
+}
+
+func (location cwdLocation) key() string {
+	separator, flavor := "/", "p"
+	if location.windows {
+		separator, flavor = `\`, "w"
+	}
+	return flavor + "|" + location.root + separator + strings.Join(location.components, separator)
+}
+
+// foldCwdCodePoint is the fixed Windows case-folding rule set shared by every
+// implementation (SPEC "--cwd paths"): ASCII, Latin-1, Latin Extended-A, basic
+// Greek and Cyrillic simple lowercase pairs.
+func foldCwdCodePoint(character rune) rune {
+	switch {
+	case character >= 0x41 && character <= 0x5A,
+		character >= 0xC0 && character <= 0xDE && character != 0xD7:
+		return character + 0x20
+	case character >= 0x100 && character <= 0x12F,
+		character >= 0x132 && character <= 0x137,
+		character >= 0x14A && character <= 0x177:
+		return character | 1
+	case (character >= 0x139 && character <= 0x148 || character >= 0x179 && character <= 0x17E) && character%2 == 1:
+		return character + 1
+	case character == 0x178:
+		return 0xFF
+	case character >= 0x391 && character <= 0x3A9 && character != 0x3A2:
+		return character + 0x20
+	case character >= 0x400 && character <= 0x40F:
+		return character + 0x50
+	case character >= 0x410 && character <= 0x42F:
+		return character + 0x20
+	}
+	return character
+}
+
+// foldCwdWindows folds code points and leaves invalid UTF-8 bytes as written.
+func foldCwdWindows(text string) string {
+	var folded strings.Builder
+	for index := 0; index < len(text); {
+		character, size := utf8.DecodeRuneInString(text[index:])
+		if character == utf8.RuneError && size == 1 {
+			folded.WriteByte(text[index])
+		} else {
+			folded.WriteRune(foldCwdCodePoint(character))
+		}
+		index += size
+	}
+	return folded.String()
+}
+
+func splitCwdComponents(text string, windows bool) []string {
+	return strings.FieldsFunc(text, func(character rune) bool {
+		return character == '/' || (windows && character == '\\')
+	})
+}
+
+// makeCwdLocation drops `.` components and applies `..` without climbing
+// above the root. Empty components never survive splitCwdComponents.
+func makeCwdLocation(windows bool, root string, components []string) cwdLocation {
+	kept := make([]string, 0, len(components))
+	for _, component := range components {
+		switch component {
+		case ".":
+		case "..":
+			if len(kept) > 0 {
+				kept = kept[:len(kept)-1]
+			}
+		default:
+			if windows {
+				component = foldCwdWindows(component)
+			}
+			kept = append(kept, component)
+		}
+	}
+	if windows {
+		root = foldCwdWindows(root)
+	}
+	return cwdLocation{windows: windows, root: root, components: kept}
+}
+
+func cwdUncLocation(text string) (cwdLocation, bool) {
+	rest := text[2:]
+	if strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, `\`) {
+		return cwdLocation{}, false
+	}
+	components := splitCwdComponents(rest, true)
+	if len(components) < 2 {
+		return cwdLocation{}, false
+	}
+	return makeCwdLocation(true, `\\`+components[0]+`\`+components[1], components[2:]), true
+}
+
+func isCwdDriveLetter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+}
+
+// absoluteCwdLocations returns every reading of an absolute path, or nil for
+// a relative one. The first reading is literal; later ones are aliases: the Git
+// Bash drive spelling (/c/...) and the UNC reading of a leading double slash.
+func absoluteCwdLocations(text string) ([]cwdLocation, error) {
+	if len(text) >= 2 && isCwdDriveLetter(text[0]) && text[1] == ':' {
+		if len(text) == 2 || (text[2] != '/' && text[2] != '\\') {
+			return nil, fmt.Errorf("%q names a drive without a directory; give the full path", text)
+		}
+		return []cwdLocation{makeCwdLocation(true, text[:2], splitCwdComponents(text[3:], true))}, nil
+	}
+	var readings []cwdLocation
+	if strings.HasPrefix(text, "/") {
+		literal := makeCwdLocation(false, "", splitCwdComponents(text, false))
+		readings = append(readings, literal)
+		if len(literal.components) > 0 && len(literal.components[0]) == 1 && isCwdDriveLetter(literal.components[0][0]) {
+			readings = append(readings, makeCwdLocation(true, literal.components[0]+":", literal.components[1:]))
+		}
+	}
+	if strings.HasPrefix(text, "//") || strings.HasPrefix(text, `\\`) {
+		if unc, ok := cwdUncLocation(text); ok {
+			readings = append(readings, unc)
+		}
+	}
+	if len(readings) > 0 {
+		return readings, nil
+	}
+	if strings.HasPrefix(text, `\`) {
+		return nil, fmt.Errorf("%q starts with a backslash but names no drive or UNC share", text)
+	}
+	return nil, nil
+}
+
+// cwdFilter is the set of directories a --cwd value names, as comparison keys.
+type cwdFilter struct {
+	spelling string
+	keys     []string
+}
+
+// parseCwdFilter reads a --cwd value. Relative values resolve against
+// invokingDirectory in that directory's own path syntax.
+func parseCwdFilter(value, invokingDirectory string) (*cwdFilter, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, fmt.Errorf("value must not be empty")
+	}
+	if strings.ContainsRune(value, 0) {
+		return nil, fmt.Errorf("value must not contain a NUL character")
+	}
+	readings, err := absoluteCwdLocations(value)
+	if err != nil {
+		return nil, err
+	}
+	filter := &cwdFilter{spelling: value}
+	if readings != nil {
+		for _, reading := range readings {
+			filter.keys = append(filter.keys, reading.key())
+		}
+		return filter, nil
+	}
+	var bases []cwdLocation
+	if invokingDirectory != "" {
+		if bases, err = absoluteCwdLocations(invokingDirectory); err != nil {
+			return nil, err
+		}
+	}
+	if len(bases) == 0 {
+		return nil, fmt.Errorf("%q is relative and the working directory is not an absolute path", value)
+	}
+	base := bases[0]
+	joined := append(append([]string{}, base.components...), splitCwdComponents(value, base.windows)...)
+	filter.keys = []string{makeCwdLocation(base.windows, base.root, joined).key()}
+	return filter, nil
+}
+
+// matches reports whether a recorded directory, read literally, is one of the
+// filter's directories. A recorded path that is not absolute never matches.
+func (filter *cwdFilter) matches(recorded string) bool {
+	if strings.TrimSpace(recorded) == "" {
+		return false
+	}
+	readings, err := absoluteCwdLocations(recorded)
+	if err != nil || len(readings) == 0 {
+		return false
+	}
+	key := readings[0].key()
+	for _, candidate := range filter.keys {
+		if candidate == key {
+			return true
+		}
+	}
+	return false
+}
+
+// searchTranscriptRecordsDirectory reports whether any record of a Claude or
+// Qwen transcript carries a top-level `cwd` naming the filter's directory. It
+// reads the whole file through the archive-aware reader, independent of the
+// literal-text prefilter.
+func searchTranscriptRecordsDirectory(path string, filter *cwdFilter) bool {
+	data, err := readTranscript(path)
+	if err != nil {
+		return false
+	}
+	marker := []byte(`"cwd"`)
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if !bytes.Contains(line, marker) {
+			continue
+		}
+		var record struct {
+			Cwd *string `json:"cwd"`
+		}
+		if sonic.Unmarshal(line, &record) == nil && record.Cwd != nil && filter.matches(*record.Cwd) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchSelectByRecordedDirectory keeps Codex files (already matched on their
+// session metadata) and the Claude and Qwen files whose records name the
+// filter's directory, preserving discovery order.
+func searchSelectByRecordedDirectory(files []searchFileInfo, filter *cwdFilter) []searchFileInfo {
+	keep := make([]bool, len(files))
+	indexes := make(chan int, len(files))
+	var group sync.WaitGroup
+	for worker := 0; worker < effectiveWorkerCount(runtime.NumCPU()); worker++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for index := range indexes {
+				keep[index] = files[index].Format == transcriptFormatCodex || searchTranscriptRecordsDirectory(files[index].Path, filter)
+			}
+		}()
+	}
+	for index := range files {
+		indexes <- index
+	}
+	close(indexes)
+	group.Wait()
+	selected := make([]searchFileInfo, 0, len(files))
+	for index, file := range files {
+		if keep[index] {
+			selected = append(selected, file)
+		}
+	}
+	return selected
+}
+
+func searchAnyRootReadable(roots []transcriptRoot) bool {
+	for _, root := range roots {
+		if _, err := os.ReadDir(root.Path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 type searchFileInfo struct {
 	Path      string
 	Slug      string
@@ -419,7 +680,50 @@ type searchFileInfo struct {
 	Format    transcriptFormat
 }
 
-func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string) []searchFileInfo {
+// searchDiscoverSubagentFiles lists <slug>/<session>/subagents/agent-*.jsonl[.zst],
+// per SPEC "Discovery" under search. session_id is the enclosing session dir
+// name (the parent session), so subagent hits group with the parent in
+// sessions_matched. It also reports how many entries had an unrecognized suffix.
+func searchDiscoverSubagentFiles(root transcriptRoot, slug, sid string, since *float64, earliestTime time.Time, claimed map[string]struct{}) ([]searchFileInfo, int) {
+	var out []searchFileInfo
+	skippedSuffixes := 0
+	subDir := filepath.Join(root.Path, slug, sid, "subagents")
+	subEntries, err := os.ReadDir(subDir)
+	if err != nil {
+		return nil, 0
+	}
+	for _, sEnt := range subEntries {
+		if sEnt.IsDir() {
+			continue
+		}
+		agentID, ok := subagentAgentID(sEnt.Name())
+		if !ok {
+			skippedSuffixes++
+			continue
+		}
+		if since != nil {
+			info, err := sEnt.Info()
+			if err == nil && info.ModTime().Before(earliestTime) {
+				continue
+			}
+		}
+		key := slug + "\x00" + sid + "\x00" + agentID
+		if _, exists := claimed[key]; exists {
+			continue
+		}
+		claimed[key] = struct{}{}
+		out = append(out, searchFileInfo{
+			Path:      filepath.Join(subDir, sEnt.Name()),
+			Slug:      slug,
+			SessionID: sid,
+			HostRoot:  root.Path,
+			Format:    transcriptFormatClaudeCode,
+		})
+	}
+	return out, skippedSuffixes
+}
+
+func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdFilter *cwdFilter) []searchFileInfo {
 	var out []searchFileInfo
 	claimed := make(map[string]struct{})
 	earliestTime := time.Time{}
@@ -428,11 +732,11 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 	}
 	for _, root := range roots {
 		if root.Format == transcriptFormatQwenCode {
-			out = append(out, searchDiscoverQwenFiles(root, since, earliestTime, cwdSlug)...)
+			out = append(out, searchDiscoverQwenFiles(root, since, earliestTime)...)
 			continue
 		}
 		if root.Format == transcriptFormatCodex {
-			out = append(out, searchDiscoverCodexFiles(root, since, earliestTime, cwdSlug)...)
+			out = append(out, searchDiscoverCodexFiles(root, since, earliestTime, cwdFilter)...)
 			continue
 		}
 		skippedSuffixes := 0
@@ -445,9 +749,6 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 				continue
 			}
 			slug := slugEnt.Name()
-			if cwdSlug != nil && slug != *cwdSlug {
-				continue
-			}
 			slugPath := filepath.Join(root.Path, slug)
 			dirEntries, err := os.ReadDir(slugPath)
 			if err != nil {
@@ -455,44 +756,9 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 			}
 			for _, fEnt := range dirEntries {
 				if fEnt.IsDir() {
-					// Subagents: <slug>/<session>/subagents/agent-*.jsonl[.zst], per
-					// SPEC "Discovery" under search. session_id is the
-					// enclosing session dir name (the parent session), so
-					// subagent hits group with the parent in sessions_matched.
-					sid := fEnt.Name()
-					subDir := filepath.Join(slugPath, sid, "subagents")
-					subEntries, err := os.ReadDir(subDir)
-					if err != nil {
-						continue
-					}
-					for _, sEnt := range subEntries {
-						if sEnt.IsDir() {
-							continue
-						}
-						agentID, ok := subagentAgentID(sEnt.Name())
-						if !ok {
-							skippedSuffixes++
-							continue
-						}
-						if since != nil {
-							info, err := sEnt.Info()
-							if err == nil && info.ModTime().Before(earliestTime) {
-								continue
-							}
-						}
-						key := slug + "\x00" + sid + "\x00" + agentID
-						if _, exists := claimed[key]; exists {
-							continue
-						}
-						claimed[key] = struct{}{}
-						out = append(out, searchFileInfo{
-							Path:      filepath.Join(subDir, sEnt.Name()),
-							Slug:      slug,
-							SessionID: sid,
-							HostRoot:  root.Path,
-							Format:    transcriptFormatClaudeCode,
-						})
-					}
+					found, skipped := searchDiscoverSubagentFiles(root, slug, fEnt.Name(), since, earliestTime, claimed)
+					out = append(out, found...)
+					skippedSuffixes += skipped
 					continue
 				}
 				sessionID, ok := parentSessionID(fEnt.Name())
@@ -530,10 +796,10 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdSlug *string
 	return out
 }
 
-func searchDiscoverQwenFiles(root transcriptRoot, since *float64, earliestTime time.Time, cwdFilter *string) []searchFileInfo {
+func searchDiscoverQwenFiles(root transcriptRoot, since *float64, earliestTime time.Time) []searchFileInfo {
 	var out []searchFileInfo
 	for _, project := range searchReadDirectoryEntries(root.Path) {
-		if !project.IsDir() || (cwdFilter != nil && project.Name() != *cwdFilter) {
+		if !project.IsDir() {
 			continue
 		}
 		chats := filepath.Join(root.Path, project.Name(), "chats")
@@ -552,7 +818,7 @@ func searchDiscoverQwenFiles(root transcriptRoot, since *float64, earliestTime t
 	return out
 }
 
-func searchDiscoverCodexFiles(root transcriptRoot, since *float64, earliestTime time.Time, cwdFilter *string) []searchFileInfo {
+func searchDiscoverCodexFiles(root transcriptRoot, since *float64, earliestTime time.Time, cwdFilter *cwdFilter) []searchFileInfo {
 	var out []searchFileInfo
 	years := searchReadDirectoryEntries(root.Path)
 	for _, year := range years {
@@ -599,7 +865,7 @@ func searchDiscoverCodexFiles(root transcriptRoot, since *float64, earliestTime 
 					if err := sonic.Unmarshal(body, &metadata); err != nil || metadata.Type != "session_meta" || metadata.Payload.Cwd == "" {
 						continue
 					}
-					if cwdFilter != nil && metadata.Payload.Cwd != *cwdFilter {
+					if cwdFilter != nil && !cwdFilter.matches(metadata.Payload.Cwd) {
 						continue
 					}
 					sessionID := metadata.Payload.SessionID
@@ -773,7 +1039,7 @@ type searchArgs struct {
 	Role                 string
 	Since                *float64
 	Until                *float64
-	Cwd                  string
+	Cwd                  *cwdFilter
 	AnyCwd               bool
 	Context              uint32
 	Limit                uint32
@@ -802,7 +1068,7 @@ func parseSearchArgs(raw []string) (searchArgs, error) {
 	args.ReadConfig = true
 	args.Now = float64(time.Now().UnixNano()) / 1e9
 
-	var sinceRaw, untilRaw *string
+	var sinceRaw, untilRaw, cwdRaw *string
 
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
@@ -836,7 +1102,7 @@ func parseSearchArgs(raw []string) (searchArgs, error) {
 				return args, fmt.Errorf("--cwd needs a value")
 			}
 			i++
-			args.Cwd = raw[i]
+			cwdRaw = &raw[i]
 		case "--any-cwd":
 			args.AnyCwd = true
 		case "--context":
@@ -939,8 +1205,16 @@ func parseSearchArgs(raw []string) (searchArgs, error) {
 	if args.Pattern == "" {
 		return args, fmt.Errorf("pattern must be non-empty")
 	}
-	if args.Cwd != "" && args.AnyCwd {
+	if cwdRaw != nil && args.AnyCwd {
 		return args, fmt.Errorf("--cwd and --any-cwd are mutually exclusive")
+	}
+	if cwdRaw != nil {
+		invoking, _ := os.Getwd()
+		filter, err := parseCwdFilter(*cwdRaw, invoking)
+		if err != nil {
+			return args, fmt.Errorf("--cwd: %v", err)
+		}
+		args.Cwd = filter
 	}
 	if args.ProjectsRoot == "" {
 		args.ProjectsRoot = defaultProjectsRoot()
@@ -1267,11 +1541,13 @@ func runSearch(argv []string) {
 	rootsWalked := uint64(len(roots))
 
 	// Discover files
-	var cwdSlug *string
-	if args.Cwd != "" {
-		cwdSlug = &args.Cwd
+	files := searchDiscoverFiles(roots, args.Since, args.Cwd)
+	if args.Cwd != nil {
+		files = searchSelectByRecordedDirectory(files, args.Cwd)
+		if len(files) == 0 && searchAnyRootReadable(roots) {
+			fmt.Fprintf(os.Stderr, "walker: search: no transcript under the reachable roots records a working directory matching --cwd %s\n", args.Cwd.spelling)
+		}
 	}
-	files := searchDiscoverFiles(roots, args.Since, cwdSlug)
 	filesWalked := uint64(len(files))
 
 	// Process files in parallel. Work unit = one file; each worker owns a

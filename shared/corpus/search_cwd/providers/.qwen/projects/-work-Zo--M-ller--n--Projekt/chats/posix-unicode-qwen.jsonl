@@ -1,0 +1,1 @@
+{"uuid": "qwen-posix-unicode-qwen", "parentUuid": null, "sessionId": "posix-unicode-qwen", "cwd": "/work/Zo\u00eb M\u00fcller/\u00dcn\u00ef Projekt", "timestamp": "2026-05-10T11:42:30.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "pathneedle posix-unicode-qwen"}]}}

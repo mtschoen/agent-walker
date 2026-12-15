@@ -1,0 +1,2 @@
+{"timestamp": "2026-05-10T11:43:20.000Z", "type": "session_meta", "payload": {"session_id": "win-codex", "cwd": "C:\\Dev\\Example\\Project"}}
+{"timestamp": "2026-05-10T11:43:21.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "pathneedle win-codex"}}

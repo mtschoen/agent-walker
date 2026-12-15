@@ -198,6 +198,11 @@ jobs:
           baseline_csv=$(IFS=,; echo "${baselines[*]}")
           python shared/coverage.py "${languages[@]}" --baseline "$baseline_csv"
 
+      - name: Run Python provider tests
+        # The wrapper and OpenCode provider tests replay the shared --cwd path
+        # table (shared/corpus/search_cwd/cases.json) against SQLite fixtures.
+        run: python -m pytest search/test_opencode_search.py search/test_session_search.py -q
+
       - name: Verify selected binaries built
         # Conformance skips missing binaries. Check the instrumented outputs
         # so coverage from native unit tests alone cannot pass the job.
@@ -313,3 +318,12 @@ jobs:
           if ($env:RUN_GO -eq "true") { $languages += "go" }
           if ($env:RUN_ZIG -eq "true") { $languages += "zig" }
           python shared/conformance.py @languages
+
+      - name: Run Python provider tests
+        # Same suite as the Linux job. pytest is installed on demand when the
+        # provisioned interpreter lacks it.
+        shell: pwsh
+        run: |
+          python -c "import pytest" 2>$null
+          if ($LASTEXITCODE -ne 0) { python -m pip install --quiet pytest }
+          python -m pytest search/test_opencode_search.py search/test_session_search.py -q

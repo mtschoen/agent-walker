@@ -27,7 +27,7 @@ const SearchArgs = struct {
     role: Role,
     since: ?f64,
     until: ?f64,
-    cwd: ?[]const u8,
+    cwd: ?CwdFilter,
     context: u32,
     limit: u32,
     count_only: bool,
@@ -165,6 +165,18 @@ fn parseArgs(alloc: Allocator, raw: [][]const u8) !SearchArgs {
         std.process.exit(2);
     }
 
+    var cwd_filter: ?CwdFilter = null;
+    if (cwd) |value| {
+        var diagnostic: []const u8 = "";
+        cwd_filter = CwdFilter.parse(alloc, value, currentDirectory(alloc), &diagnostic) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.Unreadable => {
+                writeStderrFmt(alloc, "walker: search: --cwd: {s}\n", .{diagnostic});
+                std.process.exit(2);
+            },
+        };
+    }
+
     const now: f64 = now_override orelse main.nowUnix();
 
     var since: ?f64 = null;
@@ -189,7 +201,7 @@ fn parseArgs(alloc: Allocator, raw: [][]const u8) !SearchArgs {
         .role = role,
         .since = since,
         .until = until,
-        .cwd = cwd,
+        .cwd = cwd_filter,
         .context = context,
         .limit = limit,
         .count_only = count_only,
@@ -1178,6 +1190,287 @@ fn walkContentSearch(
     }
 }
 
+// ─── --cwd paths ─────────────────────────────────────────────────────────────
+
+/// A lexically normalized absolute directory in its own path syntax.
+const Location = struct {
+    windows: bool,
+    root: []const u8,
+    components: []const []const u8,
+
+    fn key(self: Location, alloc: Allocator) ![]const u8 {
+        const separator: []const u8 = if (self.windows) "\\" else "/";
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(alloc, if (self.windows) "w|" else "p|");
+        try out.appendSlice(alloc, self.root);
+        try out.appendSlice(alloc, separator);
+        for (self.components, 0..) |component, index| {
+            if (index > 0) try out.appendSlice(alloc, separator);
+            try out.appendSlice(alloc, component);
+        }
+        return out.toOwnedSlice(alloc);
+    }
+};
+
+/// Windows paths fold case with this fixed rule set on every host: ASCII,
+/// Latin-1, Latin Extended-A, basic Greek and Cyrillic simple lowercase pairs.
+fn foldCodePoint(code: u21) u21 {
+    return switch (code) {
+        0x41...0x5A, 0xC0...0xD6, 0xD8...0xDE => code + 0x20,
+        0x100...0x12F, 0x132...0x137, 0x14A...0x177 => code | 1,
+        0x139...0x148, 0x179...0x17E => if (code % 2 == 1) code + 1 else code,
+        0x178 => 0xFF,
+        0x391...0x3A1, 0x3A3...0x3A9 => code + 0x20,
+        0x400...0x40F => code + 0x50,
+        0x410...0x42F => code + 0x20,
+        else => code,
+    };
+}
+
+fn foldWindows(alloc: Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var index: usize = 0;
+    while (index < text.len) {
+        const length = std.unicode.utf8ByteSequenceLength(text[index]) catch 1;
+        const end = index + length;
+        const decoded = if (end <= text.len and length > 1) std.unicode.utf8Decode(text[index..end]) catch null else null;
+        if (length == 1 or decoded == null) {
+            const single = if (length == 1 and text[index] < 0x80) foldCodePoint(text[index]) else text[index];
+            try out.append(alloc, @intCast(single));
+            index += 1;
+            continue;
+        }
+        var buffer: [4]u8 = undefined;
+        const written = std.unicode.utf8Encode(foldCodePoint(decoded.?), &buffer) catch unreachable;
+        try out.appendSlice(alloc, buffer[0..written]);
+        index = end;
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+fn splitComponents(alloc: Allocator, text: []const u8, windows: bool) ![]const []const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    var start: usize = 0;
+    for (text, 0..) |character, index| {
+        if (character == '/' or (windows and character == '\\')) {
+            try parts.append(alloc, text[start..index]);
+            start = index + 1;
+        }
+    }
+    try parts.append(alloc, text[start..]);
+    return parts.toOwnedSlice(alloc);
+}
+
+/// Drops empty and `.` components and applies `..` without climbing above the root.
+fn makeLocation(alloc: Allocator, windows: bool, root: []const u8, components: []const []const u8) !Location {
+    var kept: std.ArrayList([]const u8) = .empty;
+    for (components) |component| {
+        if (component.len == 0 or std.mem.eql(u8, component, ".")) continue;
+        if (std.mem.eql(u8, component, "..")) {
+            _ = kept.pop();
+            continue;
+        }
+        try kept.append(alloc, if (windows) try foldWindows(alloc, component) else component);
+    }
+    return .{
+        .windows = windows,
+        .root = if (windows) try foldWindows(alloc, root) else root,
+        .components = try kept.toOwnedSlice(alloc),
+    };
+}
+
+fn isSeparator(character: u8) bool {
+    return character == '/' or character == '\\';
+}
+
+fn uncLocation(alloc: Allocator, text: []const u8) !?Location {
+    const rest = text[2..];
+    if (rest.len > 0 and isSeparator(rest[0])) return null;
+    var parts: std.ArrayList([]const u8) = .empty;
+    for (try splitComponents(alloc, rest, true)) |part| {
+        if (part.len > 0) try parts.append(alloc, part);
+    }
+    if (parts.items.len < 2) return null;
+    const root = try std.fmt.allocPrint(alloc, "\\\\{s}\\{s}", .{ parts.items[0], parts.items[1] });
+    return try makeLocation(alloc, true, root, parts.items[2..]);
+}
+
+const CwdError = error{ OutOfMemory, Unreadable };
+
+fn unreadable(alloc: Allocator, diagnostic: *[]const u8, comptime format: []const u8, arguments: anytype) CwdError {
+    diagnostic.* = std.fmt.allocPrint(alloc, format, arguments) catch return error.OutOfMemory;
+    return error.Unreadable;
+}
+
+/// Every reading of an absolute path, or null for a relative path. The first
+/// location is the literal reading; later ones are aliases: the Git Bash drive
+/// spelling (`/c/...`) and the UNC reading of a leading `//`.
+fn absoluteLocations(alloc: Allocator, text: []const u8, diagnostic: *[]const u8) CwdError!?[]Location {
+    if (text.len >= 2 and std.ascii.isAlphabetic(text[0]) and text[1] == ':') {
+        if (text.len == 2 or !isSeparator(text[2])) {
+            return unreadable(alloc, diagnostic, "\"{s}\" names a drive without a directory; give the full path", .{text});
+        }
+        const single = try alloc.alloc(Location, 1);
+        single[0] = try makeLocation(alloc, true, text[0..2], try splitComponents(alloc, text[3..], true));
+        return single;
+    }
+    var readings: std.ArrayList(Location) = .empty;
+    if (text.len > 0 and text[0] == '/') {
+        const literal = try makeLocation(alloc, false, "", try splitComponents(alloc, text, false));
+        try readings.append(alloc, literal);
+        if (literal.components.len > 0) {
+            const first = literal.components[0];
+            if (first.len == 1 and std.ascii.isAlphabetic(first[0])) {
+                const drive = try std.fmt.allocPrint(alloc, "{s}:", .{first});
+                try readings.append(alloc, try makeLocation(alloc, true, drive, literal.components[1..]));
+            }
+        }
+    }
+    if (std.mem.startsWith(u8, text, "//") or std.mem.startsWith(u8, text, "\\\\")) {
+        if (try uncLocation(alloc, text)) |unc| try readings.append(alloc, unc);
+    }
+    if (readings.items.len > 0) return try readings.toOwnedSlice(alloc);
+    if (text.len > 0 and text[0] == '\\') {
+        return unreadable(alloc, diagnostic, "\"{s}\" starts with a backslash but names no drive or UNC share", .{text});
+    }
+    return null;
+}
+
+fn isBlank(text: []const u8) bool {
+    return std.mem.trim(u8, text, " \t\r\n\x0b\x0c").len == 0;
+}
+
+/// The directories a `--cwd` value names, as normalized comparison keys.
+const CwdFilter = struct {
+    spelling: []const u8,
+    keys: []const []const u8,
+
+    /// Relative values resolve against `invoking_directory` in that directory's
+    /// own path syntax. Fails when the value cannot be read as a path.
+    fn parse(alloc: Allocator, value: []const u8, invoking_directory: ?[]const u8, diagnostic: *[]const u8) CwdError!CwdFilter {
+        if (isBlank(value)) return unreadable(alloc, diagnostic, "value must not be empty", .{});
+        if (std.mem.indexOfScalar(u8, value, 0) != null) {
+            return unreadable(alloc, diagnostic, "value must not contain a NUL character", .{});
+        }
+        var keys: std.ArrayList([]const u8) = .empty;
+        if (try absoluteLocations(alloc, value, diagnostic)) |readings| {
+            for (readings) |reading| try keys.append(alloc, try reading.key(alloc));
+        } else {
+            var base: ?Location = null;
+            if (invoking_directory) |directory| {
+                if (directory.len > 0) {
+                    if (try absoluteLocations(alloc, directory, diagnostic)) |readings| base = readings[0];
+                }
+            }
+            const anchor = base orelse return unreadable(alloc, diagnostic, "\"{s}\" is relative and the working directory is not an absolute path", .{value});
+            var joined: std.ArrayList([]const u8) = .empty;
+            try joined.appendSlice(alloc, anchor.components);
+            try joined.appendSlice(alloc, try splitComponents(alloc, value, anchor.windows));
+            const location = try makeLocation(alloc, anchor.windows, anchor.root, joined.items);
+            try keys.append(alloc, try location.key(alloc));
+        }
+        return .{ .spelling = value, .keys = try keys.toOwnedSlice(alloc) };
+    }
+
+    /// True when a recorded directory, read literally, is one of the filter's
+    /// directories. A recorded path that is not absolute never matches.
+    fn matches(self: CwdFilter, alloc: Allocator, recorded: []const u8) bool {
+        if (isBlank(recorded)) return false;
+        var diagnostic: []const u8 = "";
+        const readings = (absoluteLocations(alloc, recorded, &diagnostic) catch return false) orelse return false;
+        const recorded_key = readings[0].key(alloc) catch return false;
+        for (self.keys) |key| {
+            if (std.mem.eql(u8, key, recorded_key)) return true;
+        }
+        return false;
+    }
+};
+
+extern "kernel32" fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: ?[*]u16) callconv(.winapi) u32;
+
+fn currentDirectory(alloc: Allocator) ?[]const u8 {
+    if (is_windows) {
+        const needed = GetCurrentDirectoryW(0, null);
+        if (needed == 0) return null;
+        const wide = alloc.alloc(u16, needed) catch return null;
+        const length = GetCurrentDirectoryW(needed, wide.ptr);
+        if (length == 0 or length >= needed) return null;
+        return std.unicode.utf16LeToUtf8Alloc(alloc, wide[0..length]) catch null;
+    }
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    if (is_darwin) {
+        const result = std.c.getcwd(&buffer, buffer.len) orelse return null;
+        return alloc.dupe(u8, std.mem.sliceTo(@as([*:0]const u8, @ptrCast(result)), 0)) catch null;
+    }
+    const linux = main.platform.linux;
+    const written = linux.getcwd(&buffer, buffer.len);
+    const signed: isize = @bitCast(written);
+    if (signed <= 0) return null;
+    return alloc.dupe(u8, buffer[0 .. written - 1]) catch null;
+}
+
+fn rootReadable(alloc: Allocator, root: []const u8) bool {
+    if (is_windows) {
+        const platform = main.platform;
+        const pattern = std.fmt.allocPrint(alloc, "{s}\\*", .{root}) catch return false;
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, pattern) catch return false;
+        var find_data: platform.WIN32_FIND_DATAW = undefined;
+        const handle = platform.FindFirstFileW(wide.ptr, &find_data) orelse return false;
+        if (handle == platform.INVALID_HANDLE_VALUE) return false;
+        _ = platform.FindClose(handle);
+        return true;
+    }
+    const root_z = alloc.dupeSentinel(u8, root, 0) catch return false;
+    if (is_darwin) {
+        const directory = std.c.opendir(root_z) orelse return false;
+        _ = std.c.closedir(directory);
+        return true;
+    }
+    const linux = main.platform.linux;
+    const descriptor: i32 = @bitCast(@as(u32, @truncate(linux.openat(linux.AT.FDCWD, root_z, .{ .DIRECTORY = true }, 0))));
+    if (descriptor < 0) return false;
+    _ = linux.close(descriptor);
+    return true;
+}
+
+/// True when any record of a Claude or Qwen transcript carries a top-level
+/// `cwd` naming the filter's directory. Reads the whole file through the
+/// archive-aware reader.
+fn transcriptRecordsDirectory(gpa: Allocator, path: []const u8, filter: CwdFilter) bool {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const data = main.readEntireFile(alloc, path) catch return false;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.indexOf(u8, raw, "\"cwd\"") == null) continue;
+        const line = std.mem.trim(u8, raw, " \t\r\n");
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, alloc, line, .{}) catch continue;
+        const object = switch (parsed) {
+            .object => |value| value,
+            else => continue,
+        };
+        const recorded = switch (object.get("cwd") orelse continue) {
+            .string => |value| value,
+            else => continue,
+        };
+        if (filter.matches(alloc, recorded)) return true;
+    }
+    return false;
+}
+
+/// Keeps Codex files (already matched on their session metadata) and the
+/// Claude and Qwen files whose records name the filter's directory.
+fn selectByRecordedDirectory(gpa: Allocator, alloc: Allocator, files: []DiscoveredFile, filter: CwdFilter) ![]DiscoveredFile {
+    var kept: std.ArrayList(DiscoveredFile) = .empty;
+    for (files) |file| {
+        if (file.format == .codex or transcriptRecordsDirectory(gpa, file.path, filter)) {
+            try kept.append(alloc, file);
+        }
+    }
+    return kept.toOwnedSlice(alloc);
+}
+
 // ─── Discovery ───────────────────────────────────────────────────────────────
 
 const DiscoveredFile = struct {
@@ -1192,7 +1485,7 @@ fn discoverFiles(
     alloc: Allocator,
     roots: []const walker_roots.TranscriptRoot,
     since: ?f64,
-    cwd_filter: ?[]const u8,
+    cwd_filter: ?CwdFilter,
 ) ![]DiscoveredFile {
     // alloc is arena-backed; an error path reclaims the list at arena
     // deinit, so no errdefer cleanup is needed.
@@ -1202,7 +1495,7 @@ fn discoverFiles(
 
     for (roots) |root| {
         if (root.format == .qwen_code) {
-            try discoverQwen(alloc, &out, root.path, since, cwd_filter);
+            try discoverQwen(alloc, &out, root.path, since);
             continue;
         }
         if (root.format == .codex) {
@@ -1211,11 +1504,11 @@ fn discoverFiles(
         }
         var skipped_suffixes: u64 = 0;
         if (is_windows) {
-            try discoverWindows(alloc, &out, root.path, since, cwd_filter, &claimed, &skipped_suffixes);
+            try discoverWindows(alloc, &out, root.path, since, &claimed, &skipped_suffixes);
         } else if (is_darwin) {
-            try discoverDarwin(alloc, &out, root.path, since, cwd_filter, &claimed, &skipped_suffixes);
+            try discoverDarwin(alloc, &out, root.path, since, &claimed, &skipped_suffixes);
         } else {
-            try discoverLinux(alloc, &out, root.path, since, cwd_filter, &claimed, &skipped_suffixes);
+            try discoverLinux(alloc, &out, root.path, since, &claimed, &skipped_suffixes);
         }
         if (root.from_archive and skipped_suffixes > 0) {
             const message = try std.fmt.allocPrint(
@@ -1242,11 +1535,8 @@ fn isNumericComponent(name: []const u8, expected_length: usize) bool {
     return true;
 }
 
-fn discoverQwen(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, cwd_filter: ?[]const u8) !void {
+fn discoverQwen(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64) !void {
     for (try listCodexDirectories(alloc, root)) |project| {
-        if (cwd_filter) |wanted| {
-            if (!std.mem.eql(u8, wanted, project.name)) continue;
-        }
         const chats = try std.fmt.allocPrint(alloc, "{s}{c}chats", .{ project.path, main.PATH_SEP });
         for (try listCodexRollouts(alloc, chats, since, .qwen_code)) |path| {
             const name = std.fs.path.basename(path);
@@ -1260,7 +1550,7 @@ fn discoverCodex(
     out: *std.ArrayList(DiscoveredFile),
     root: []const u8,
     since: ?f64,
-    cwd_filter: ?[]const u8,
+    cwd_filter: ?CwdFilter,
 ) !void {
     const years = try listCodexDirectories(alloc, root);
     for (years) |year| {
@@ -1285,7 +1575,7 @@ fn appendCodexFile(
     out: *std.ArrayList(DiscoveredFile),
     root: []const u8,
     path: []const u8,
-    cwd_filter: ?[]const u8,
+    cwd_filter: ?CwdFilter,
 ) !void {
     const data = main.readFirstLine(alloc, path) catch return;
     const first_line = std.mem.trim(u8, data, " \t\r\n");
@@ -1310,8 +1600,8 @@ fn appendCodexFile(
         .string => |value| value,
         else => return,
     };
-    if (cwd_filter) |wanted| {
-        if (!std.mem.eql(u8, wanted, cwd)) return;
+    if (cwd_filter) |filter| {
+        if (!filter.matches(alloc, cwd)) return;
     }
     const session_value = payload.get("session_id") orelse payload.get("id") orelse return;
     const session_id = switch (session_value) {
@@ -1516,7 +1806,7 @@ fn listCodexRolloutsLinux(alloc: Allocator, path: []const u8, since: ?f64, forma
     return result.toOwnedSlice(alloc);
 }
 
-fn discoverWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, cwd_filter: ?[]const u8, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
+fn discoverWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
     const platform = main.platform;
     const slug_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{root});
     defer alloc.free(slug_pattern);
@@ -1537,10 +1827,7 @@ fn discoverWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: 
                 (name_w.len == 2 and name_w[0] == '.' and name_w[1] == '.');
             if (!skip) {
                 const slug = try std.unicode.utf16LeToUtf8Alloc(alloc, name_w);
-                const passes = if (cwd_filter) |f| std.mem.eql(u8, slug, f) else true;
-                if (passes) {
-                    try scanSlugJsonlWindows(alloc, out, root, slug, since, claimed, skipped_suffixes);
-                }
+                try scanSlugJsonlWindows(alloc, out, root, slug, since, claimed, skipped_suffixes);
             }
         }
         if (platform.FindNextFileW(h, &fd) == 0) break;
@@ -1666,7 +1953,7 @@ fn scanSubagentsWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), s
     }
 }
 
-fn discoverDarwin(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, cwd_filter: ?[]const u8, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
+fn discoverDarwin(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
     const root_z = try alloc.dupeSentinel(u8, root, 0);
     defer alloc.free(root_z);
     const root_dir = std.c.opendir(root_z) orelse return;
@@ -1679,9 +1966,6 @@ fn discoverDarwin(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: [
         if (slug.len == 0) continue;
         if (slug[0] == '.' and (slug.len == 1 or (slug.len == 2 and slug[1] == '.'))) continue;
 
-        if (cwd_filter) |f| {
-            if (!std.mem.eql(u8, slug, f)) continue;
-        }
         const slug_owned = try alloc.dupe(u8, slug);
         try scanSlugJsonlDarwin(alloc, out, root, slug_owned, since, claimed, skipped_suffixes);
     }
@@ -1792,7 +2076,7 @@ fn mtimeOkDarwin(alloc: Allocator, path: []const u8, earliest: f64) bool {
     return mtime >= earliest;
 }
 
-fn discoverLinux(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, cwd_filter: ?[]const u8, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
+fn discoverLinux(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []const u8, since: ?f64, claimed: *std.StringHashMap(void), skipped_suffixes: *u64) !void {
     const linux = main.platform.linux;
     const root_z = try alloc.dupeSentinel(u8, root, 0);
     defer alloc.free(root_z);
@@ -1818,9 +2102,6 @@ fn discoverLinux(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []
             if (slug.len == 0) continue;
             if (slug[0] == '.' and (slug.len == 1 or (slug.len == 2 and slug[1] == '.'))) continue;
 
-            if (cwd_filter) |f| {
-                if (!std.mem.eql(u8, slug, f)) continue;
-            }
             const slug_owned = try alloc.dupe(u8, slug);
             try scanSlugJsonlLinux(alloc, out, root, slug_owned, since, claimed, skipped_suffixes);
         }
@@ -2224,7 +2505,18 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
         try selected_roots.append(alloc, root);
     }
     const roots = try selected_roots.toOwnedSlice(alloc);
-    const files = try discoverFiles(alloc, roots, args.since, args.cwd);
+    var files = try discoverFiles(alloc, roots, args.since, args.cwd);
+    if (args.cwd) |filter| {
+        files = try selectByRecordedDirectory(gpa, alloc, files, filter);
+        if (files.len == 0) {
+            for (roots) |root| {
+                if (rootReadable(alloc, root.path)) {
+                    writeStderrFmt(alloc, "walker: search: no transcript under the reachable roots records a working directory matching --cwd {s}\n", .{filter.spelling});
+                    break;
+                }
+            }
+        }
+    }
     const files_walked: u64 = files.len;
     const roots_walked: u64 = roots.len;
 
@@ -2326,4 +2618,202 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
 
 fn truncateForDisplay(s: []const u8) []const u8 {
     return if (s.len <= 120) s else s[0..120];
+}
+
+// ─── --cwd path tests ────────────────────────────────────────────────────────
+
+fn testFilter(alloc: Allocator, value: []const u8) !CwdFilter {
+    var diagnostic: []const u8 = "";
+    return CwdFilter.parse(alloc, value, "/work/base", &diagnostic);
+}
+
+fn testKey(alloc: Allocator, value: []const u8) ![]const u8 {
+    const filter = try testFilter(alloc, value);
+    try std.testing.expectEqual(@as(usize, 1), filter.keys.len);
+    return filter.keys[0];
+}
+
+test "windows paths ignore separator style, case and trailing separators" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const recorded = "C:\\Dev\\Example\\Project";
+    const spellings = [_][]const u8{
+        "C:\\Dev\\Example\\Project",
+        "C:/Dev/Example/Project",
+        "c:\\dev\\example\\project",
+        "C:\\Dev\\Example\\Project\\",
+        "C:/Dev/Example/Project//",
+        "C:\\Dev\\Example\\other\\..\\.\\Project",
+    };
+    for (spellings) |spelling| {
+        try std.testing.expect((try testFilter(alloc, spelling)).matches(alloc, recorded));
+    }
+    try std.testing.expect(!(try testFilter(alloc, "C:\\Dev\\Example")).matches(alloc, recorded));
+    try std.testing.expect(!(try testFilter(alloc, "D:\\Dev\\Example\\Project")).matches(alloc, recorded));
+}
+
+test "posix paths stay case-sensitive and exact" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const recorded = "/work/Project";
+    for ([_][]const u8{ "/work/Project", "/work/Project/", "/work/./Project", "/work/x/../Project", "//work/Project" }) |spelling| {
+        try std.testing.expect((try testFilter(alloc, spelling)).matches(alloc, recorded));
+    }
+    for ([_][]const u8{ "/work/project", "/work", "/work/Project-extra", "/" }) |spelling| {
+        try std.testing.expect(!(try testFilter(alloc, spelling)).matches(alloc, recorded));
+    }
+    try std.testing.expectEqualStrings("p|/", try testKey(alloc, "/.."));
+}
+
+test "git bash spelling reads both ways and only on the query side" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const both = try testFilter(alloc, "/c/Dev/Example/Project");
+    try std.testing.expect(both.matches(alloc, "C:\\Dev\\Example\\Project"));
+    try std.testing.expect(both.matches(alloc, "/c/Dev/Example/Project"));
+    try std.testing.expect(!both.matches(alloc, "/c/dev/example/project"));
+    try std.testing.expect((try testFilter(alloc, "/c")).matches(alloc, "C:\\"));
+    try std.testing.expectEqual(@as(usize, 1), (try testFilter(alloc, "/cc/x")).keys.len);
+    try std.testing.expect(!(try testFilter(alloc, "C:\\Dev\\Example\\Project")).matches(alloc, "/c/Dev/Example/Project"));
+}
+
+test "unc paths match with either separator and any case" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const recorded = "\\\\server\\share\\Project";
+    for ([_][]const u8{ "\\\\server\\share\\Project", "//SERVER/share/project/", "\\\\SERVER\\\\SHARE\\Project\\" }) |spelling| {
+        try std.testing.expect((try testFilter(alloc, spelling)).matches(alloc, recorded));
+    }
+    try std.testing.expect(!(try testFilter(alloc, "\\\\server\\share\\Other")).matches(alloc, recorded));
+    try std.testing.expectEqualStrings("p|/server", try testKey(alloc, "//server"));
+    try std.testing.expectEqualStrings("p|/xy/z", try testKey(alloc, "///xy/z"));
+    try std.testing.expectEqual(@as(usize, 2), (try testFilter(alloc, "//ab/cd")).keys.len);
+    try std.testing.expectEqual(@as(usize, 3), (try testFilter(alloc, "//a/b")).keys.len);
+}
+
+test "windows case folding covers the documented alphabets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const pairs = [_][2][]const u8{
+        .{ "\u{c9}t\u{e9}", "\u{e9}t\u{e9}" },
+        .{ "\u{141}\u{f3}d\u{17a}", "\u{142}\u{f3}d\u{17a}" },
+        .{ "\u{178}", "\u{ff}" },
+        .{ "\u{139}\u{179}", "\u{13a}\u{17a}" },
+        .{ "\u{391}\u{392}", "\u{3b1}\u{3b2}" },
+        .{ "\u{416}\u{401}", "\u{436}\u{451}" },
+        .{ "\u{130}", "\u{130}" },
+    };
+    for (pairs) |pair| {
+        const upper = try std.fmt.allocPrint(alloc, "C:\\{s}", .{pair[0]});
+        const lower = try std.fmt.allocPrint(alloc, "c:\\{s}", .{pair[1]});
+        try std.testing.expectEqualStrings(try testKey(alloc, upper), try testKey(alloc, lower));
+    }
+    try std.testing.expect(!std.mem.eql(u8, try testKey(alloc, "/work/\u{c9}"), try testKey(alloc, "/work/\u{e9}")));
+    try std.testing.expect(!std.mem.eql(u8, try testKey(alloc, "C:\\\u{d7}"), try testKey(alloc, "C:\\\u{f7}")));
+    try std.testing.expectEqual(@as(u21, 0x3A2), foldCodePoint(0x3A2));
+    try std.testing.expectEqual(@as(u21, 0x138), foldCodePoint(0x138));
+    try std.testing.expectEqual(@as(u21, 0xD7), foldCodePoint(0xD7));
+    const invalid = try foldWindows(alloc, "A\xff\xc3");
+    try std.testing.expectEqualStrings("a\xff\xc3", invalid);
+}
+
+test "relative values resolve in the invoking directory's syntax" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const Case = struct { value: []const u8, base: []const u8, expected: []const u8 };
+    const cases = [_]Case{
+        .{ .value = ".", .base = "/work/base", .expected = "p|/work/base" },
+        .{ .value = "a/../b/./c", .base = "/work/base", .expected = "p|/work/base/b/c" },
+        .{ .value = "../../../..", .base = "/work/base", .expected = "p|/" },
+        .{ .value = "a\\b", .base = "/work/base", .expected = "p|/work/base/a\\b" },
+        .{ .value = "child", .base = "C:\\Users\\Me", .expected = "w|c:\\users\\me\\child" },
+        .{ .value = "a\\b/c", .base = "C:\\Users\\Me", .expected = "w|c:\\users\\me\\a\\b\\c" },
+        .{ .value = "..", .base = "D:\\", .expected = "w|d:\\" },
+        .{ .value = "child", .base = "\\\\Server\\Share\\Dir", .expected = "w|\\\\server\\share\\dir\\child" },
+    };
+    for (cases) |case| {
+        var diagnostic: []const u8 = "";
+        const filter = try CwdFilter.parse(alloc, case.value, case.base, &diagnostic);
+        try std.testing.expectEqualStrings(case.expected, filter.keys[0]);
+    }
+}
+
+test "unreadable values are loud errors" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const values = [_][]const u8{ "", "   ", "C:", "C:project", "\\rooted", "\\\\server", "/x\x00y" };
+    for (values) |value| {
+        var diagnostic: []const u8 = "";
+        try std.testing.expectError(error.Unreadable, CwdFilter.parse(alloc, value, "/work/base", &diagnostic));
+        try std.testing.expect(diagnostic.len > 0);
+    }
+    const invokings = [_]?[]const u8{ null, "", "relative", "C:" };
+    for (invokings) |invoking| {
+        var diagnostic: []const u8 = "";
+        try std.testing.expectError(error.Unreadable, CwdFilter.parse(alloc, "child", invoking, &diagnostic));
+    }
+    var args = [_][]const u8{ "needle", "--cwd", "C:\\Dev" };
+    try std.testing.expectError(error.OutOfMemory, parseArgs(std.testing.failing_allocator, &args));
+}
+
+test "recorded directories that are not absolute never match" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const any = try testFilter(alloc, "/work/base");
+    for ([_][]const u8{ "", "   ", "relative/dir", "C:", "\\rooted" }) |recorded| {
+        try std.testing.expect(!any.matches(alloc, recorded));
+    }
+}
+
+test "the process working directory is an absolute path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const directory = currentDirectory(alloc) orelse return error.SkipZigTest;
+    var diagnostic: []const u8 = "";
+    const filter = try CwdFilter.parse(alloc, ".", directory, &diagnostic);
+    try std.testing.expect(filter.matches(alloc, directory));
+    try std.testing.expect(rootReadable(alloc, directory));
+    try std.testing.expect(!rootReadable(alloc, "/no/such/walker/root"));
+}
+
+test "directory selection keeps codex files and checks the rest" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    const lines = [_][]const u8{
+        "not json \"cwd\"",
+        "{\"type\":\"summary\"}",
+        "{\"cwd\":7}",
+        "{\"cwd\":\"/work/alpha\"}",
+        "{\"message\":{\"cwd\":\"/work/nested\"}}",
+        "{\"cwd\":\"/work/beta\"}",
+    };
+    try directory.dir.writeFile(std.testing.io, .{ .sub_path = "session.jsonl", .data = try std.mem.join(alloc, "\n", &lines) });
+    const folder = try directory.dir.realPathFileAlloc(std.testing.io, ".", alloc);
+    const transcript = try std.fmt.allocPrint(alloc, "{s}{c}session.jsonl", .{ folder, PATH_SEP });
+    const never_read = try std.fmt.allocPrint(alloc, "{s}{c}never-read.jsonl", .{ folder, PATH_SEP });
+    var candidates = [_]DiscoveredFile{
+        .{ .path = transcript, .slug = "s", .session_id = "claude", .host_root = "", .format = .claude_code },
+        .{ .path = transcript, .slug = "s", .session_id = "qwen", .host_root = "", .format = .qwen_code },
+        .{ .path = never_read, .slug = "s", .session_id = "codex", .host_root = "", .format = .codex },
+    };
+    const beta = try selectByRecordedDirectory(std.testing.allocator, alloc, &candidates, try testFilter(alloc, "/work/beta"));
+    try std.testing.expectEqual(@as(usize, 3), beta.len);
+    const nested = try selectByRecordedDirectory(std.testing.allocator, alloc, &candidates, try testFilter(alloc, "/work/nested"));
+    try std.testing.expectEqual(@as(usize, 1), nested.len);
+    try std.testing.expectEqualStrings("codex", nested[0].session_id);
+    const alpha = try testFilter(alloc, "/work/alpha");
+    try std.testing.expect(transcriptRecordsDirectory(std.testing.allocator, transcript, alpha));
+    try std.testing.expect(!transcriptRecordsDirectory(std.testing.allocator, never_read, alpha));
 }

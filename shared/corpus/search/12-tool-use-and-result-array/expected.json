@@ -23,7 +23,7 @@
       "flags": [
         "--include-tool-blocks",
         "--cwd",
-        "12-tool-use-and-result-array",
+        "/work/12-tool-use-and-result-array",
         "--role",
         "user"
       ],

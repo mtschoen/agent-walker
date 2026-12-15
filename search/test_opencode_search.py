@@ -5,12 +5,30 @@ Legacy and V2 fixtures stay together to exercise the same search contract.
 
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
 
 import opencode_search
-from opencode_search import OpenCodeSearchError, SearchOptions, resolve_database, search
+from opencode_search import (
+    CwdFilterError,
+    OpenCodeSearchError,
+    SearchOptions,
+    parse_cwd_filter,
+    recorded_directory_key,
+    resolve_database,
+    search,
+)
+
+SHARED = Path(__file__).resolve().parent.parent / "shared"
+sys.path.insert(0, str(SHARED))
+
+from generate_search_corpus import build_opencode_database  # noqa: E402
+
+CWD_CASES = json.loads(
+    (SHARED / "corpus" / "search_cwd" / "cases.json").read_text(encoding="utf-8")
+)
 
 
 def _json(value):
@@ -194,7 +212,7 @@ def test_filters_count_and_truncation(searchable_db):
         SearchOptions(
             pattern="remember",
             role="user",
-            cwd="alpha",
+            cwd="/work/alpha",
             db_path=str(searchable_db),
             since="2023-01-01T00:00:00Z",
             until="2024-01-01T00:00:00Z",
@@ -408,7 +426,7 @@ def test_relative_time_and_filters_exclude_messages(searchable_db, monkeypatch):
         SearchOptions(
             pattern="violet lighthouse",
             since="180d",
-            cwd="beta",
+            cwd="/work/beta",
             db_path=str(searchable_db),
         )
     )
@@ -416,7 +434,7 @@ def test_relative_time_and_filters_exclude_messages(searchable_db, monkeypatch):
     cwd_filtered = search(
         SearchOptions(
             pattern="remember",
-            cwd="beta",
+            cwd="/work/beta",
             db_path=str(searchable_db),
         )
     )
@@ -561,3 +579,132 @@ def test_schema_results_respect_limit(searchable_db, count_only):
     assert [hit["session_id"] for hit in result["hits"]] == (
         [] if count_only else ["ses_new"]
     )
+
+
+@pytest.fixture
+def cwd_db(tmp_path: Path) -> Path:
+    path = tmp_path / "cwd.db"
+    build_opencode_database(
+        path, [(entry["id"], entry["directory"]) for entry in CWD_CASES["projects"]]
+    )
+    return path
+
+
+@pytest.mark.parametrize("case", CWD_CASES["cases"], ids=lambda case: case["name"])
+def test_shared_path_cases_select_the_expected_sessions(cwd_db, case):
+    result = search(
+        SearchOptions(
+            pattern=CWD_CASES["pattern"],
+            cwd=case["cwd"],
+            db_path=str(cwd_db),
+            context_turns=0,
+            limit=100,
+        )
+    )
+    assert sorted(hit["session_id"] for hit in result["hits"]) == sorted(
+        f"{project}-opencode" for project in case["projects"]
+    )
+    assert ("--cwd" in (result["note"] or "")) == (not case["projects"])
+
+
+def test_matching_directory_without_searchable_text_is_not_reported_missing(cwd_db):
+    result = search(
+        SearchOptions(
+            pattern=CWD_CASES["pattern"],
+            cwd=CWD_CASES["silent_directories"][0],
+            db_path=str(cwd_db),
+        )
+    )
+    assert result["hits"] == []
+    assert result["note"] is None
+
+
+def test_matching_project_without_matching_text_is_not_reported_missing(cwd_db):
+    result = search(
+        SearchOptions(pattern="absentneedle", cwd="/work/Project", db_path=str(cwd_db))
+    )
+    assert result["hits"] == []
+    assert result["note"] is None
+
+
+@pytest.mark.parametrize("case", CWD_CASES["invalid"], ids=lambda case: case["name"])
+def test_invalid_cwd_fails_before_the_database_is_read(tmp_path, case):
+    with pytest.raises(CwdFilterError, match="--cwd"):
+        search(
+            SearchOptions(
+                pattern="x", cwd=case["cwd"], db_path=str(tmp_path / "missing.db")
+            )
+        )
+
+
+def test_cwd_with_embedded_nul_is_rejected():
+    with pytest.raises(CwdFilterError, match="NUL"):
+        parse_cwd_filter("/work/pro\0ject")
+
+
+@pytest.mark.parametrize(
+    ("value", "invoking", "expected"),
+    [
+        (".", "/work/base", "/work/base"),
+        ("child", "/work/base", "/work/base/child"),
+        ("a/../b/./c", "/work/base", "/work/base/b/c"),
+        ("../../../..", "/work/base", "/"),
+        ("child", "C:\\Dev\\Me", "c:\\dev\\me\\child"),
+        ("a\\b/c", "C:\\Dev\\Me", "c:\\dev\\me\\a\\b\\c"),
+        ("..", "D:\\", "d:\\"),
+        ("a\\b", "/work/base", "/work/base/a\\b"),
+        ("child", "\\\\Server\\Share\\Dir", "\\\\server\\share\\dir\\child"),
+    ],
+)
+def test_relative_values_resolve_in_the_invoking_directorys_syntax(
+    value, invoking, expected
+):
+    (key,) = parse_cwd_filter(value, invoking)
+    assert key[2:] == expected
+
+
+@pytest.mark.parametrize("invoking", ["", "relative/dir", "C:"])
+def test_relative_value_needs_an_absolute_invoking_directory(invoking):
+    with pytest.raises(CwdFilterError, match="--cwd"):
+        parse_cwd_filter("child", invoking)
+
+
+def test_unavailable_working_directory_is_a_loud_error(monkeypatch):
+    def unavailable():
+        raise FileNotFoundError
+
+    monkeypatch.setattr(opencode_search.os, "getcwd", unavailable)
+    with pytest.raises(CwdFilterError, match="unavailable"):
+        parse_cwd_filter("child")
+    monkeypatch.undo()
+    assert parse_cwd_filter("child")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("C:\\Dir\\\u00c9t\u00e9", "c:/dir/\u00e9t\u00e9"),
+        ("C:\\\u0141\u00f3d\u017a", "c:\\\u0142\u00f3d\u017a"),
+        ("C:\\\u0178", "C:\\\u00ff"),
+        ("C:\\\u0391\u0392", "C:\\\u03b1\u03b2"),
+        ("C:\\\u0416\u0401", "C:\\\u0436\u0451"),
+        ("D:\\\u0130", "D:\\\u0130"),
+    ],
+)
+def test_windows_case_folding_covers_the_documented_alphabets(first, second):
+    assert parse_cwd_filter(first) == parse_cwd_filter(second)
+
+
+def test_posix_case_and_unrelated_alphabets_stay_distinct():
+    assert parse_cwd_filter("/work/\u00c9") != parse_cwd_filter("/work/\u00e9")
+    assert parse_cwd_filter("C:\\\u00d7") != parse_cwd_filter("C:\\\u00f7")
+    assert parse_cwd_filter("C:\\\u0138") == parse_cwd_filter("c:\\\u0138")
+
+
+def test_recorded_directories_are_read_literally_and_best_effort():
+    assert recorded_directory_key("") is None
+    assert recorded_directory_key("relative/dir") is None
+    assert recorded_directory_key("C:") is None
+    assert recorded_directory_key("\\rooted") is None
+    assert recorded_directory_key("/c/Dev/X") == "p|/c/Dev/X"
+    assert recorded_directory_key("C:\\Dev\\X") in parse_cwd_filter("/c/dev/x")

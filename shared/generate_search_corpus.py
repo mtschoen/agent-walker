@@ -20,6 +20,8 @@ so the time-window scenario is reproducible.
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
@@ -30,6 +32,7 @@ CORPUS_SEARCH_MULTI_ROOT = ROOT / "corpus" / "search_multi_root"
 CORPUS_SEARCH_CODEX = ROOT / "corpus" / "search_codex"
 CORPUS_SEARCH_QWEN = ROOT / "corpus" / "search_qwen"
 CORPUS_SEARCH_ARCHIVE = ROOT / "corpus" / "search_archive"
+CORPUS_SEARCH_CWD = ROOT / "corpus" / "search_cwd"
 OUTPUT_NEWLINE = "\n"
 
 NOW_UNIX = 1778414400.0  # 2026-05-09 12:00:00 UTC -- matches beacon corpus
@@ -61,6 +64,11 @@ def assistant_text(unix_ts: float, msg_id: str, text: str) -> dict:
             },
         },
     }
+
+
+def with_cwd(entry: dict, cwd: str) -> dict:
+    """Record the working directory the way Claude Code does: a top-level `cwd`."""
+    return {**entry, "cwd": cwd}
 
 
 def user_text_array(unix_ts: float, text: str) -> dict:
@@ -1093,6 +1101,7 @@ def scenario_12_tool_use_and_result_array():
     pure tool_result-array, default-skipped via is_only_tool_blocks.
     """
     scenario = "12-tool-use-and-result-array"
+    scenario_cwd = f"/work/{scenario}"
     t_a, t_c = NOW_UNIX - 3000, NOW_UNIX - 1000
 
     text_a = "ok"
@@ -1101,17 +1110,22 @@ def scenario_12_tool_use_and_result_array():
 
     files = {
         "sid_a.jsonl": [
-            assistant_with_tool_use(
-                t_a,
-                "msg_12_a",
-                text_a,
-                "toolu_12_a",
-                "fake_tool",
-                string_input,
+            with_cwd(
+                assistant_with_tool_use(
+                    t_a,
+                    "msg_12_a",
+                    text_a,
+                    "toolu_12_a",
+                    "fake_tool",
+                    string_input,
+                ),
+                scenario_cwd,
             ),
         ],
         "sid_c.jsonl": [
-            user_tool_result_array(t_c, "toolu_12_c", arr_texts),
+            with_cwd(
+                user_tool_result_array(t_c, "toolu_12_c", arr_texts), scenario_cwd
+            ),
         ],
     }
 
@@ -1143,7 +1157,7 @@ def scenario_12_tool_use_and_result_array():
             "tool_result.content text-block array (sid_c only; "
             "sid_a's tool_use input snippet is per-impl).",
             "pattern": "needle",
-            "flags": ["--include-tool-blocks", "--cwd", scenario, "--role", "user"],
+            "flags": ["--include-tool-blocks", "--cwd", scenario_cwd, "--role", "user"],
             "hits": [hit_c],
             "summary": summary(hits=1, sessions_matched=1),
         },
@@ -2222,17 +2236,21 @@ def scenario_25_context_rich():
 
 
 def multi_root_scenario_02_cwd_filter():
-    """--cwd over a primary root holding TWO slug dirs: the filter must skip
-    the non-matching slug during discovery (the single-slug scenarios never
-    exercise the mismatch arm). Returns the multi-root layout with no extra
+    """--cwd over a primary root holding TWO projects: the filter must skip
+    the transcript recording the other directory during discovery (the
+    single-project scenarios never exercise the mismatch arm). Returns the multi-root layout with no extra
     roots."""
     scenario = "02-cwd-filter"
     t_one, t_two = NOW_UNIX - 2000, NOW_UNIX - 1000
     text_one = "needle in slug one"
     text_two = "needle in slug two"
     files = {
-        "primary/slug-one/sid1.jsonl": [assistant_text(t_one, "msg_cwd_1", text_one)],
-        "primary/slug-two/sid2.jsonl": [assistant_text(t_two, "msg_cwd_2", text_two)],
+        "primary/slug-one/sid1.jsonl": [
+            with_cwd(assistant_text(t_one, "msg_cwd_1", text_one), "/work/slug-one")
+        ],
+        "primary/slug-two/sid2.jsonl": [
+            with_cwd(assistant_text(t_two, "msg_cwd_2", text_two), "/work/slug-two")
+        ],
     }
     o1 = find_offset(text_one, "needle")
     o2 = find_offset(text_two, "needle")
@@ -2263,9 +2281,9 @@ def multi_root_scenario_02_cwd_filter():
             "summary": summary(hits=2, sessions_matched=2),
         },
         "cwd-one": {
-            "description": "--cwd slug-one drops the other slug at discovery.",
+            "description": "--cwd /work/slug-one drops the other project at discovery.",
             "pattern": "needle",
-            "flags": ["--cwd", "slug-one"],
+            "flags": ["--cwd", "/work/slug-one"],
             "hits": [hit_one],
             "summary": summary(hits=1, sessions_matched=1),
         },
@@ -3152,12 +3170,18 @@ def generate_qwen(
 ) -> None:
     """Synthetic Qwen recorder shapes, including non-prose and damaged records."""
 
-    def record(kind: str, role: str, parts: object, age: int = 3600) -> dict:
+    def record(
+        kind: str,
+        role: str,
+        parts: object,
+        age: int = 3600,
+        cwd: str = "/work/project",
+    ) -> dict:
         return {
             "uuid": f"qwen-{kind}-{age}",
             "parentUuid": None,
             "sessionId": "qwen-session",
-            "cwd": "/work/project",
+            "cwd": cwd,
             "timestamp": iso(NOW_UNIX - age),
             "type": kind,
             "message": {"role": role, "parts": parts},
@@ -3203,7 +3227,15 @@ def generate_qwen(
         write_jsonl(corpus / "-work-project/chats/qwen-session.jsonl", lines)
         write_jsonl(
             corpus / "-work-other/chats/other.jsonl",
-            [record("assistant", "model", [{"text": "other-project"}], 7200)],
+            [
+                record(
+                    "assistant",
+                    "model",
+                    [{"text": "other-project"}],
+                    7200,
+                    "/work/other",
+                )
+            ],
         )
     for name in ("meta.json", "qwen-session.runtime.json", "decoy.jsonl"):
         write_jsonl(corpus / "-work-project" / name, [lines[0]])
@@ -3230,6 +3262,324 @@ def generate_qwen(
     )
 
 
+CWD_PATTERN = "pathneedle"
+CWD_PROVIDERS = ("claude", "codex", "qwen", "opencode")
+
+# Each project records one session per provider, named `<id>-<provider>`.
+CWD_PROJECTS = (
+    ("win", "C:\\Dev\\Example\\Project"),
+    ("posix", "/work/Project"),
+    ("unc", "\\\\server\\share\\Project"),
+    ("gitbash", "/c/Dev/Example/Project"),
+    ("win-unicode", "C:\\Dev\\Zo\u00eb M\u00fcller\\\u00dcn\u00ef Projekt"),
+    ("posix-unicode", "/work/Zo\u00eb M\u00fcller/\u00dcn\u00ef Projekt"),
+    ("slug-a", "/work/my/app"),
+    ("slug-b", "/work/my-app"),
+)
+# Directories OpenCode records for sessions that hold no searchable text.
+CWD_SILENT_DIRECTORIES = ("/work/silent",)
+
+# (name, --cwd value, project ids that must be selected)
+CWD_CASES = (
+    ("win-recorded-spelling", "C:\\Dev\\Example\\Project", ["win"]),
+    ("win-forward-slashes", "C:/Dev/Example/Project", ["win"]),
+    ("win-lowercase", "c:\\dev\\example\\project", ["win"]),
+    ("win-trailing-separator", "C:\\Dev\\Example\\Project\\", ["win"]),
+    ("win-repeated-trailing-separators", "C:/Dev/Example/Project//", ["win"]),
+    ("win-dot-segments", "C:\\Dev\\Example\\other\\..\\.\\Project", ["win"]),
+    ("win-uppercase", "C:\\DEV\\EXAMPLE\\PROJECT", ["win"]),
+    ("git-bash-both-readings", "/c/Dev/Example/Project", ["win", "gitbash"]),
+    ("git-bash-lowercase-window-only", "/c/dev/example/project", ["win"]),
+    ("git-bash-trailing-separator", "/c/Dev/Example/Project/", ["win", "gitbash"]),
+    ("posix-recorded-spelling", "/work/Project", ["posix"]),
+    ("posix-trailing-separator", "/work/Project/", ["posix"]),
+    ("posix-dot-segment", "/work/./Project", ["posix"]),
+    ("posix-dot-dot-segment", "/work/other/../Project", ["posix"]),
+    ("posix-leading-double-slash", "//work/Project", ["posix"]),
+    ("posix-case-differs", "/work/project", []),
+    ("posix-ancestor", "/work", []),
+    ("posix-prefix-sibling", "/work/Project-extra", []),
+    ("unc-recorded-spelling", "\\\\server\\share\\Project", ["unc"]),
+    ("unc-forward-slashes-any-case", "//SERVER/share/project/", ["unc"]),
+    ("unc-uppercase", "\\\\SERVER\\SHARE\\PROJECT\\", ["unc"]),
+    (
+        "win-unicode-recorded-spelling",
+        "C:\\Dev\\Zo\u00eb M\u00fcller\\\u00dcn\u00ef Projekt",
+        ["win-unicode"],
+    ),
+    (
+        "win-unicode-case-pair",
+        "c:/dev/zo\u00eb m\u00fcller/\u00fcn\u00ef projekt",
+        ["win-unicode"],
+    ),
+    (
+        "posix-unicode-recorded-spelling",
+        "/work/Zo\u00eb M\u00fcller/\u00dcn\u00ef Projekt",
+        ["posix-unicode"],
+    ),
+    (
+        "posix-unicode-case-negative",
+        "/work/zo\u00eb m\u00fcller/\u00fcn\u00ef projekt",
+        [],
+    ),
+    ("same-slug-first-project", "/work/my/app", ["slug-a"]),
+    ("same-slug-second-project", "/work/my-app", ["slug-b"]),
+    ("never-existed-locally", "/nowhere/at/all", []),
+)
+
+# --cwd values that cannot be read as a path: native exit 2, wrapper exit 1.
+CWD_INVALID = (
+    ("empty", ""),
+    ("blank", "   "),
+    ("drive-without-directory", "C:"),
+    ("drive-relative", "C:project"),
+    ("backslash-rooted", "\\work\\project"),
+    ("incomplete-unc", "\\\\server"),
+)
+
+# Claude-only transcript shapes; the hit session ids are expected sorted.
+CWD_CLAUDE_ONLY_CASES = (
+    (
+        "unfiltered",
+        None,
+        [
+            "agent-parent",
+            "agent-parent",
+            "dup",
+            "late",
+            "multi",
+            "multi",
+            "nometa",
+            "zsess",
+        ],
+    ),
+    ("metadata-after-malformed-first-lines", "/work/late-meta", ["late"]),
+    ("first-of-two-recorded-directories", "/work/alpha", ["multi", "multi"]),
+    ("second-of-two-recorded-directories", "/work/beta", ["multi", "multi"]),
+    ("no-metadata-never-matches", "/work/nometa", []),
+    ("parent-and-subagent", "/work/agents", ["agent-parent", "agent-parent"]),
+    ("compressed-archive", "/work/zst", ["zsess"]),
+    ("live-copy-wins", "/work/dup-live", ["dup"]),
+    ("shadowed-archive-copy-ignored", "/work/dup-archive", []),
+)
+
+
+def claude_slug(directory: str) -> str:
+    """Claude Code names a project folder by replacing non-alphanumerics."""
+    return re.sub(r"[^A-Za-z0-9]", "-", directory)
+
+
+def cwd_session(project: str, provider: str) -> str:
+    return f"{project}-{provider}"
+
+
+def build_opencode_database(path: Path, projects: Sequence[tuple[str, str]]) -> None:
+    """Write a legacy-schema OpenCode database describing `projects`, plus one
+    text-less session per silent directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE session (id TEXT PRIMARY KEY, slug TEXT NOT NULL,
+                directory TEXT NOT NULL, title TEXT NOT NULL);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL, time_created INTEGER NOT NULL,
+                data TEXT NOT NULL);
+            """
+        )
+        for index, (project, directory) in enumerate(projects):
+            session = cwd_session(project, "opencode")
+            milliseconds = int((NOW_UNIX - 1000 - index * 10) * 1000)
+            connection.execute(
+                "INSERT INTO session VALUES (?, ?, ?, ?)",
+                (session, f"slug-{project}", directory, f"Title {project}"),
+            )
+            connection.execute(
+                "INSERT INTO message VALUES (?, ?, ?, ?)",
+                (f"msg-{session}", session, milliseconds, json.dumps({"role": "user"})),
+            )
+            connection.execute(
+                "INSERT INTO part VALUES (?, ?, ?, ?, ?)",
+                (
+                    f"part-{session}",
+                    f"msg-{session}",
+                    session,
+                    milliseconds,
+                    json.dumps({"type": "text", "text": f"{CWD_PATTERN} {session}"}),
+                ),
+            )
+        for index, directory in enumerate(CWD_SILENT_DIRECTORIES):
+            connection.execute(
+                "INSERT INTO session VALUES (?, ?, ?, ?)",
+                (f"silent-{index}", f"slug-silent-{index}", directory, "Silent"),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def write_cwd_provider_fixtures(
+    home: Path, projects: Sequence[tuple[str, str]]
+) -> None:
+    """Write Claude, Codex and Qwen transcripts for `projects` under `home`."""
+    for index, (project, directory) in enumerate(projects):
+        timestamp = NOW_UNIX - 1000 - index * 10
+        claude_session = cwd_session(project, "claude")
+        write_jsonl(
+            home
+            / ".claude"
+            / "projects"
+            / claude_slug(directory)
+            / f"{claude_session}.jsonl",
+            [
+                with_cwd(
+                    assistant_text(
+                        timestamp,
+                        f"msg-{claude_session}",
+                        f"{CWD_PATTERN} {claude_session}",
+                    ),
+                    directory,
+                )
+            ],
+        )
+        codex_session = cwd_session(project, "codex")
+        write_jsonl(
+            home
+            / ".codex"
+            / "sessions"
+            / "2026"
+            / "05"
+            / "09"
+            / f"rollout-2026-05-09T11-00-00-{codex_session}.jsonl",
+            [
+                codex_session_meta(timestamp, codex_session, directory),
+                codex_event(
+                    timestamp + 1,
+                    "agent_message",
+                    f"{CWD_PATTERN} {codex_session}",
+                ),
+            ],
+        )
+        qwen_session = cwd_session(project, "qwen")
+        write_jsonl(
+            home
+            / ".qwen"
+            / "projects"
+            / claude_slug(directory)
+            / "chats"
+            / f"{qwen_session}.jsonl",
+            [
+                {
+                    "uuid": f"qwen-{qwen_session}",
+                    "parentUuid": None,
+                    "sessionId": qwen_session,
+                    "cwd": directory,
+                    "timestamp": iso(timestamp),
+                    "type": "assistant",
+                    "message": {
+                        "role": "model",
+                        "parts": [{"text": f"{CWD_PATTERN} {qwen_session}"}],
+                    },
+                }
+            ],
+        )
+
+
+def write_cwd_claude_only(root: Path) -> None:
+    """Claude shapes the path filter must read: metadata that is not on the
+    first line, several recorded directories, none, subagents and archives."""
+    live = root / "live"
+    archive = root / "archive" / "host"
+
+    def entry(offset: int, message_id: str, directory: str | None) -> dict:
+        record = assistant_text(
+            NOW_UNIX - offset, f"msg-{message_id}", f"{CWD_PATTERN} {message_id}"
+        )
+        return record if directory is None else with_cwd(record, directory)
+
+    write_jsonl(
+        live / "late-slug" / "late.jsonl",
+        [
+            "{not json",
+            {"type": "summary", "summary": "no directory here"},
+            user_text_array(NOW_UNIX - 900, "no directory on this user line"),
+            entry(800, "late", "/work/late-meta"),
+        ],
+    )
+    write_jsonl(
+        live / "multi-slug" / "multi.jsonl",
+        [entry(700, "multi-one", "/work/alpha"), entry(690, "multi-two", "/work/beta")],
+    )
+    write_jsonl(live / "nometa-slug" / "nometa.jsonl", [entry(600, "nometa", None)])
+    write_jsonl(
+        live / "agents-slug" / "agent-parent.jsonl",
+        [entry(500, "agent-parent", "/work/agents")],
+    )
+    write_jsonl(
+        live / "agents-slug" / "agent-parent" / "subagents" / "agent-one.jsonl",
+        [entry(490, "agent-sub", "/work/agents")],
+    )
+    write_jsonl_zst(
+        archive / "zst-slug" / "zsess.jsonl.zst", [entry(400, "zsess", "/work/zst")]
+    )
+    write_jsonl(
+        live / "dup-slug" / "dup.jsonl", [entry(300, "dup-live", "/work/dup-live")]
+    )
+    write_jsonl_zst(
+        archive / "dup-slug" / "dup.jsonl.zst",
+        [entry(290, "dup-archive", "/work/dup-archive")],
+    )
+
+
+def generate_cwd(corpus: Path = CORPUS_SEARCH_CWD) -> None:
+    """Cross-provider --cwd fixtures: one project table, every provider."""
+    if corpus.exists():
+        for path in sorted(corpus.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+            else:
+                path.rmdir()
+        corpus.rmdir()
+    write_cwd_provider_fixtures(corpus / "providers", CWD_PROJECTS)
+    write_cwd_claude_only(corpus / "claude_only")
+    (corpus / "cases.json").write_text(
+        json.dumps(
+            {
+                "_meta": {
+                    "now_unix": NOW_UNIX,
+                    "note": "Generated by generate_search_corpus.py. Do not hand-edit.",
+                },
+                "pattern": CWD_PATTERN,
+                "providers": list(CWD_PROVIDERS),
+                "projects": [
+                    {"id": project, "directory": directory}
+                    for project, directory in CWD_PROJECTS
+                ],
+                "silent_directories": list(CWD_SILENT_DIRECTORIES),
+                "cases": [
+                    {"name": name, "cwd": cwd, "projects": selected}
+                    for name, cwd, selected in CWD_CASES
+                ],
+                "invalid": [{"name": name, "cwd": cwd} for name, cwd in CWD_INVALID],
+                "claude_only": [
+                    {"name": name, "cwd": cwd, "sessions": sessions}
+                    for name, cwd, sessions in CWD_CLAUDE_ONLY_CASES
+                ],
+            },
+            indent=2,
+            ensure_ascii=True,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline=OUTPUT_NEWLINE,
+    )
+    print(f"Wrote cross-provider --cwd fixtures under {corpus}")
+
+
 if __name__ == "__main__":
     main()
     generate_qwen()
+    generate_cwd()

@@ -27,6 +27,11 @@ agent-walker-search --query "cache decision" --providers claude codex --limit 10
 The structured result contains `hits`, `summary`, and `note`. See
 [`SPEC.md`](SPEC.md) for every flag and the output contract.
 
+`--cwd` takes a real project path (`C:\Dev\app`, `C:/Dev/app`, `/home/me/app`,
+`/c/Dev/app` or a relative path) and matches each session's recorded working
+directory by the path's own syntax on every host; an unreadable value is an
+error, and a well-formed path that matches nothing succeeds with a `note`.
+
 OpenCode discovery uses `~/.local/share/opencode/opencode.db`. Override it with
 the CLI's `--opencode-db` flag or `AGENT_WALKER_OPENCODE_DB`. The provider
 opens SQLite read-only and validates legacy `session` / `message` / `part`

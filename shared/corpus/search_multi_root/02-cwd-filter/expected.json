@@ -55,11 +55,11 @@
       }
     },
     "cwd-one": {
-      "description": "--cwd slug-one drops the other slug at discovery.",
+      "description": "--cwd /work/slug-one drops the other project at discovery.",
       "pattern": "needle",
       "flags": [
         "--cwd",
-        "slug-one"
+        "/work/slug-one"
       ],
       "hits": [
         {

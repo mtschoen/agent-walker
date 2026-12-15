@@ -321,7 +321,9 @@ void test_codex_discovery() {
 
   walker::TranscriptRoot tagged{root, walker::TranscriptFormat::Codex};
   std::string exact = "/work/exact";
-  auto files = walker::search::discoverFiles(tagged, std::nullopt, &exact);
+  auto exact_filter = walker::search::CwdFilter::parse(exact, std::nullopt);
+  auto files =
+      walker::search::discoverFiles(tagged, std::nullopt, &exact_filter);
   expect(files.size() == 1,
          "Codex discovery requires YYYY/MM/DD rollout files and metadata");
   if (files.size() == 1) {
@@ -331,9 +333,9 @@ void test_codex_discovery() {
            "Codex discovery reads id alias and cwd from first metadata line");
   }
 
-  std::string prefix = "/work";
+  auto prefix_filter = walker::search::CwdFilter::parse("/work", std::nullopt);
   auto prefix_files =
-      walker::search::discoverFiles(tagged, std::nullopt, &prefix);
+      walker::search::discoverFiles(tagged, std::nullopt, &prefix_filter);
   expect(prefix_files.empty(), "Codex cwd filtering is exact");
   fs::remove_all(root);
 }
@@ -1537,6 +1539,204 @@ void test_beacons_fast_path_decoy_counts() {
   fs::remove_all(root);
 }
 
+walker::search::CwdFilter cwd_filter(const std::string &value) {
+  return walker::search::CwdFilter::parse(value, std::string("/work/base"));
+}
+
+std::vector<std::string> cwd_keys(const std::string &value,
+                                  const std::string &invoking) {
+  return walker::search::CwdFilter::parse(value, invoking).keys;
+}
+
+bool cwd_rejected(const std::string &value,
+                  const std::optional<std::string> &invoking) {
+  try {
+    walker::search::CwdFilter::parse(value, invoking);
+  } catch (const std::runtime_error &) {
+    return true;
+  }
+  return false;
+}
+
+void test_cwd_windows_and_posix_matching() {
+  const std::string recorded = "C:\\Dev\\Example\\Project";
+  for (const char *spelling :
+       {"C:\\Dev\\Example\\Project", "C:/Dev/Example/Project",
+        "c:\\dev\\example\\project", "C:\\Dev\\Example\\Project\\",
+        "C:/Dev/Example/Project//", "C:\\Dev\\Example\\other\\..\\.\\Project"})
+    expect(cwd_filter(spelling).matches(recorded), "Windows spellings match");
+  expect(!cwd_filter("C:\\Dev\\Example").matches(recorded),
+         "ancestor does not match");
+  expect(!cwd_filter("D:\\Dev\\Example\\Project").matches(recorded),
+         "other drive does not match");
+  for (const char *spelling : {"/work/Project", "/work/Project/",
+                               "/work/./Project", "/work/x/../Project",
+                               "//work/Project"})
+    expect(cwd_filter(spelling).matches("/work/Project"),
+           "POSIX spellings match");
+  for (const char *spelling :
+       {"/work/project", "/work", "/work/Project-extra", "/"})
+    expect(!cwd_filter(spelling).matches("/work/Project"),
+           "POSIX stays exact and case-sensitive");
+  expect(cwd_keys("/..", "/work/base") == std::vector<std::string>{"p|/"},
+         "dot-dot never climbs above the root");
+}
+
+void test_cwd_git_bash_and_unc() {
+  auto both = cwd_filter("/c/Dev/Example/Project");
+  expect(both.matches("C:\\Dev\\Example\\Project"), "Git Bash drive reading");
+  expect(both.matches("/c/Dev/Example/Project"), "Git Bash literal reading");
+  expect(!both.matches("/c/dev/example/project"), "literal reading is exact");
+  expect(cwd_filter("/c").matches("C:\\"), "bare drive alias");
+  expect(cwd_filter("/cc/x").keys.size() == 1, "two-letter first component");
+  expect(!cwd_filter("C:\\Dev\\Example\\Project").matches("/c/Dev/Example/Project"),
+         "recorded side is literal");
+  const std::string unc = "\\\\server\\share\\Project";
+  for (const char *spelling : {"\\\\server\\share\\Project",
+                               "//SERVER/share/project/",
+                               "\\\\SERVER\\\\SHARE\\Project\\"})
+    expect(cwd_filter(spelling).matches(unc), "UNC spellings match");
+  expect(!cwd_filter("\\\\server\\share\\Other").matches(unc), "UNC differs");
+  expect(cwd_filter("//server").keys ==
+             std::vector<std::string>{"p|/server"},
+         "double slash with one component is POSIX only");
+  expect(cwd_filter("///xy/z").keys == std::vector<std::string>{"p|/xy/z"},
+         "triple slash is not UNC");
+  expect(cwd_filter("//ab/cd").keys.size() == 2, "double slash reads as UNC too");
+  expect(cwd_filter("//a/b").keys.size() == 3, "all three readings");
+}
+
+void test_cwd_case_folding() {
+  const std::pair<const char *, const char *> pairs[] = {
+      {"\xC3\x89t\xC3\xA9", "\xC3\xA9t\xC3\xA9"},
+      {"\xC5\x81\xC3\xB3" "d\xC5\xBA", "\xC5\x82\xC3\xB3" "d\xC5\xBA"},
+      {"\xC5\xB8", "\xC3\xBF"},
+      {"\xC4\xB9\xC5\xB9", "\xC4\xBA\xC5\xBA"},
+      {"\xCE\x91\xCE\x92", "\xCE\xB1\xCE\xB2"},
+      {"\xD0\x96\xD0\x81", "\xD0\xB6\xD1\x91"},
+      {"\xC4\xB0", "\xC4\xB0"}};
+  for (const auto &[upper, lower] : pairs)
+    expect(cwd_keys(std::string("C:\\") + upper, "/x") ==
+               cwd_keys(std::string("c:\\") + lower, "/x"),
+           "Windows case folding covers the documented alphabets");
+  expect(cwd_keys("/work/\xC3\x89", "/x") != cwd_keys("/work/\xC3\xA9", "/x"),
+         "POSIX keeps case");
+  expect(cwd_keys("C:\\\xC3\x97", "/x") != cwd_keys("C:\\\xC3\xB7", "/x"),
+         "multiplication sign is not a letter");
+  expect(walker::search::foldCodePoint(0x3A2) == 0x3A2, "unassigned Greek");
+  expect(walker::search::foldCodePoint(0x138) == 0x138, "kra is unchanged");
+  expect(walker::search::foldWindows("\xFF\xC3") == "\xFF\xC3",
+         "invalid UTF-8 bytes are left as written");
+  expect(walker::search::foldWindows("A\xF0\x9F\x98\x80") ==
+             "a\xF0\x9F\x98\x80",
+         "four-byte sequences survive folding");
+  expect(walker::search::foldWindows("\xE2\x82\xAC") == "\xE2\x82\xAC",
+         "three-byte sequences survive folding");
+}
+
+void test_cwd_relative_and_errors() {
+  expect(cwd_keys(".", "/work/base") == std::vector<std::string>{"p|/work/base"},
+         "dot is the invoking directory");
+  expect(cwd_keys("a/../b/./c", "/work/base") ==
+             std::vector<std::string>{"p|/work/base/b/c"},
+         "relative path is normalized");
+  expect(cwd_keys("../../../..", "/work/base") ==
+             std::vector<std::string>{"p|/"},
+         "relative climb stops at the root");
+  expect(cwd_keys("a\\b", "/work/base") ==
+             std::vector<std::string>{"p|/work/base/a\\b"},
+         "POSIX base keeps backslashes");
+  expect(cwd_keys("child", "C:\\Users\\Me") ==
+             std::vector<std::string>{"w|c:\\users\\me\\child"},
+         "Windows base folds");
+  expect(cwd_keys("a\\b/c", "C:\\Users\\Me") ==
+             std::vector<std::string>{"w|c:\\users\\me\\a\\b\\c"},
+         "Windows base splits both separators");
+  expect(cwd_keys("..", "D:\\") == std::vector<std::string>{"w|d:\\"},
+         "Windows root stays");
+  expect(cwd_keys("child", "\\\\Server\\Share\\Dir") ==
+             std::vector<std::string>{"w|\\\\server\\share\\dir\\child"},
+         "UNC base");
+  for (const char *value : {"", "   ", "C:", "C:project", "\\rooted",
+                            "\\\\server"})
+    expect(cwd_rejected(value, std::string("/work/base")),
+           "unreadable value is rejected");
+  expect(cwd_rejected(std::string("/x\0y", 4), std::string("/work/base")),
+         "NUL is rejected");
+  expect(cwd_rejected("child", std::nullopt), "no working directory");
+  expect(cwd_rejected("child", std::string("")), "empty working directory");
+  expect(cwd_rejected("child", std::string("relative")),
+         "relative working directory");
+  expect(cwd_rejected("child", std::string("C:")), "drive-only working directory");
+  auto any = cwd_filter("/work/base");
+  for (const char *recorded : {"", "   ", "relative/dir", "C:", "\\rooted"})
+    expect(!any.matches(recorded), "non-absolute recorded never matches");
+  bool threw = false;
+  try {
+    walker::search::parseArgs({"needle", "--cwd", "C:"});
+  } catch (const std::runtime_error &error) {
+    threw = std::string(error.what()).rfind("--cwd:", 0) == 0;
+  }
+  expect(threw, "parseArgs reports an unreadable --cwd");
+  bool relative_ok = false;
+  try {
+    auto parsed = walker::search::parseArgs({"needle", "--cwd", "."});
+    relative_ok = parsed.cwd.has_value();
+  } catch (const std::runtime_error &) {
+  }
+  expect(relative_ok, "parseArgs resolves a relative --cwd");
+}
+
+void test_cwd_directory_selection() {
+  fs::path dir = make_temp_dir("cwd-selection");
+  fs::path transcript = dir / "session.jsonl";
+  write_file(transcript, "not json \"cwd\"\n"
+                         "{\"type\":\"summary\"}\n"
+                         "{\"cwd\":7}\n"
+                         "{\"cwd\":\"/work/alpha\"}\n"
+                         "{\"message\":{\"cwd\":\"/work/nested\"}}\n"
+                         "{\"cwd\":\"/work/beta\"}");
+  expect(walker::search::transcriptRecordsDirectory(transcript,
+                                                    cwd_filter("/work/alpha")),
+         "first recorded directory selects the file");
+  expect(walker::search::transcriptRecordsDirectory(transcript,
+                                                    cwd_filter("/work/beta")),
+         "later recorded directory selects the file");
+  expect(!walker::search::transcriptRecordsDirectory(
+             transcript, cwd_filter("/work/nested")),
+         "nested cwd is not a recorded directory");
+  expect(!walker::search::transcriptRecordsDirectory(dir / "absent.jsonl",
+                                                     cwd_filter("/work/alpha")),
+         "unreadable transcript never matches");
+  auto candidate = [&](const fs::path &path, const char *session,
+                       walker::TranscriptFormat format) {
+    walker::search::DiscoveredFile file;
+    file.path = path;
+    file.session_id = session;
+    file.format = format;
+    return file;
+  };
+  auto selected = [&](const char *wanted) {
+    std::vector<walker::search::DiscoveredFile> files;
+    files.push_back(
+        candidate(transcript, "claude", walker::TranscriptFormat::ClaudeCode));
+    files.push_back(
+        candidate(transcript, "qwen", walker::TranscriptFormat::QwenCode));
+    files.push_back(candidate(dir / "never-read.jsonl", "codex",
+                              walker::TranscriptFormat::Codex));
+    std::string joined;
+    for (const auto &file : walker::search::selectByRecordedDirectory(
+             std::move(files), cwd_filter(wanted)))
+      joined += file.session_id + ",";
+    return joined;
+  };
+  expect(selected("/work/beta") == "claude,qwen,codex,",
+         "selection keeps matching files and Codex files");
+  expect(selected("/work/nested") == "codex,",
+         "selection drops non-matching Claude and Qwen files");
+  fs::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
@@ -1567,6 +1767,11 @@ int main() {
   test_nudge_to_whitespace_bounds();
   test_codex_scan_messages();
   test_codex_discovery();
+  test_cwd_windows_and_posix_matching();
+  test_cwd_git_bash_and_unc();
+  test_cwd_case_folding();
+  test_cwd_relative_and_errors();
+  test_cwd_directory_selection();
   test_archive_name_classification();
   test_archive_root_expansion_is_sorted();
   test_load_transcript_inflates_and_rejects();

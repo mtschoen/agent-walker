@@ -1,0 +1,2 @@
+{"timestamp": "2026-05-10T11:42:10.000Z", "type": "session_meta", "payload": {"session_id": "slug-b-codex", "cwd": "/work/my-app"}}
+{"timestamp": "2026-05-10T11:42:11.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "pathneedle slug-b-codex"}}

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -501,6 +502,255 @@ static std::vector<ScanMessage> scanFile(const fs::path &path,
   return out;
 }
 
+// === --cwd paths ===
+// A lexically normalized absolute directory in its own path syntax (SPEC.md
+// "--cwd paths"). Windows paths fold case with a fixed rule set on every host.
+
+struct Location {
+  bool windows = false;
+  std::string root;
+  std::vector<std::string> components;
+
+  std::string key() const {
+    const char *separator = windows ? "\\" : "/";
+    std::string out = windows ? "w|" : "p|";
+    out += root;
+    out += separator;
+    for (size_t i = 0; i < components.size(); ++i) {
+      if (i != 0)
+        out += separator;
+      out += components[i];
+    }
+    return out;
+  }
+};
+
+static uint32_t foldCodePoint(uint32_t code) {
+  if ((code >= 0x41 && code <= 0x5A) || (code >= 0xC0 && code <= 0xD6) ||
+      (code >= 0xD8 && code <= 0xDE))
+    return code + 0x20;
+  if ((code >= 0x100 && code <= 0x12F) || (code >= 0x132 && code <= 0x137) ||
+      (code >= 0x14A && code <= 0x177))
+    return code | 1;
+  if (((code >= 0x139 && code <= 0x148) || (code >= 0x179 && code <= 0x17E)) &&
+      code % 2 == 1)
+    return code + 1;
+  if (code == 0x178)
+    return 0xFF;
+  if ((code >= 0x391 && code <= 0x3A1) || (code >= 0x3A3 && code <= 0x3A9))
+    return code + 0x20;
+  if (code >= 0x400 && code <= 0x40F)
+    return code + 0x50;
+  if (code >= 0x410 && code <= 0x42F)
+    return code + 0x20;
+  return code;
+}
+
+// Decodes one well-formed UTF-8 sequence at `index`; returns its length, or 0
+// when the bytes there are not valid UTF-8.
+static size_t decodeCodePoint(std::string_view text, size_t index,
+                              uint32_t &code) {
+  const auto byte = [&](size_t offset) {
+    return static_cast<unsigned char>(text[index + offset]);
+  };
+  const unsigned char lead = byte(0);
+  size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2
+                  : (lead >> 4) == 0xE                  ? 3
+                  : (lead >> 3) == 0x1E                 ? 4
+                                                        : 0;
+  if (length == 0 || index + length > text.size())
+    return 0;
+  code = length == 1 ? lead : lead & (0xFFU >> (length + 1));
+  for (size_t i = 1; i < length; ++i) {
+    if ((byte(i) & 0xC0U) != 0x80U)
+      return 0;
+    code = (code << 6) | (byte(i) & 0x3FU);
+  }
+  return length;
+}
+
+static void appendCodePoint(std::string &out, uint32_t code) {
+  if (code < 0x80) {
+    out.push_back(static_cast<char>(code));
+  } else if (code < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+  } else if (code < 0x10000) {
+    out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+  } else {
+    out.push_back(static_cast<char>(0xF0 | (code >> 18)));
+    out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+  }
+}
+
+static std::string foldWindows(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (size_t index = 0; index < text.size();) {
+    uint32_t code = 0;
+    size_t length = decodeCodePoint(text, index, code);
+    if (length == 0) {
+      out.push_back(text[index++]);
+      continue;
+    }
+    appendCodePoint(out, foldCodePoint(code));
+    index += length;
+  }
+  return out;
+}
+
+static std::vector<std::string> splitComponents(std::string_view text,
+                                                bool windows) {
+  std::vector<std::string> parts(1);
+  for (char character : text) {
+    if (character == '/' || (windows && character == '\\'))
+      parts.emplace_back();
+    else
+      parts.back().push_back(character);
+  }
+  return parts;
+}
+
+static Location makeLocation(bool windows, std::string_view root,
+                             const std::vector<std::string> &components) {
+  Location location;
+  location.windows = windows;
+  location.root = windows ? foldWindows(root) : std::string(root);
+  for (const std::string &component : components) {
+    if (component.empty() || component == ".")
+      continue;
+    if (component == "..") {
+      if (!location.components.empty())
+        location.components.pop_back();
+      continue;
+    }
+    location.components.push_back(windows ? foldWindows(component) : component);
+  }
+  return location;
+}
+
+static bool isAsciiLetter(char character) {
+  return (character >= 'a' && character <= 'z') ||
+         (character >= 'A' && character <= 'Z');
+}
+
+static std::optional<Location> uncLocation(std::string_view text) {
+  std::string_view rest = text.substr(2);
+  if (!rest.empty() && (rest[0] == '/' || rest[0] == '\\'))
+    return std::nullopt;
+  std::vector<std::string> components;
+  for (std::string &part : splitComponents(rest, true)) {
+    if (!part.empty())
+      components.push_back(std::move(part));
+  }
+  if (components.size() < 2)
+    return std::nullopt;
+  std::string root = "\\\\" + components[0] + "\\" + components[1];
+  return makeLocation(true, root, {components.begin() + 2, components.end()});
+}
+
+// Every reading of an absolute path, or nullopt for a relative path. The first
+// location is the literal reading; later ones are aliases: the Git Bash drive
+// spelling (/c/...) and the UNC reading of a leading double slash.
+static std::optional<std::vector<Location>>
+absoluteLocations(std::string_view text) {
+  if (text.size() >= 2 && isAsciiLetter(text[0]) && text[1] == ':') {
+    if (text.size() == 2 || (text[2] != '/' && text[2] != '\\'))
+      throw std::runtime_error("\"" + std::string(text) +
+                               "\" names a drive without a directory; give "
+                               "the full path");
+    return std::vector<Location>{
+        makeLocation(true, text.substr(0, 2), splitComponents(text.substr(3), true))};
+  }
+  std::vector<Location> readings;
+  if (!text.empty() && text[0] == '/') {
+    Location literal = makeLocation(false, "", splitComponents(text, false));
+    readings.push_back(literal);
+    if (!literal.components.empty()) {
+      const std::string &first = literal.components[0];
+      if (first.size() == 1 && isAsciiLetter(first[0])) {
+        readings.push_back(
+            makeLocation(true, first + ":",
+                         {literal.components.begin() + 1,
+                          literal.components.end()}));
+      }
+    }
+  }
+  if (text.substr(0, 2) == "//" || text.substr(0, 2) == "\\\\") {
+    if (auto unc = uncLocation(text))
+      readings.push_back(std::move(*unc));
+  }
+  if (!readings.empty())
+    return readings;
+  if (!text.empty() && text[0] == '\\')
+    throw std::runtime_error("\"" + std::string(text) +
+                             "\" starts with a backslash but names no drive "
+                             "or UNC share");
+  return std::nullopt;
+}
+
+static bool isBlank(std::string_view text) {
+  return std::all_of(text.begin(), text.end(), [](unsigned char character) {
+    return std::isspace(character) != 0;
+  });
+}
+
+// The directories a --cwd value names, as normalized comparison keys.
+struct CwdFilter {
+  std::string spelling;
+  std::vector<std::string> keys;
+
+  // Relative values resolve against `invoking_directory` in that directory's
+  // own path syntax. Throws when the value cannot be read as a path.
+  static CwdFilter parse(const std::string &value,
+                         const std::optional<std::string> &invoking_directory) {
+    if (isBlank(value))
+      throw std::runtime_error("value must not be empty");
+    if (value.find('\0') != std::string::npos)
+      throw std::runtime_error("value must not contain a NUL character");
+    CwdFilter filter;
+    filter.spelling = value;
+    if (auto readings = absoluteLocations(value)) {
+      for (const Location &reading : *readings)
+        filter.keys.push_back(reading.key());
+      return filter;
+    }
+    std::optional<std::vector<Location>> base;
+    if (invoking_directory && !invoking_directory->empty())
+      base = absoluteLocations(*invoking_directory);
+    if (!base || base->empty())
+      throw std::runtime_error(
+          "\"" + value +
+          "\" is relative and the working directory is not an absolute path");
+    const Location &anchor = (*base)[0];
+    std::vector<std::string> joined = anchor.components;
+    for (std::string &part : splitComponents(value, anchor.windows))
+      joined.push_back(std::move(part));
+    filter.keys.push_back(makeLocation(anchor.windows, anchor.root, joined).key());
+    return filter;
+  }
+
+  // True when a recorded directory, read literally, is one of the filter's
+  // directories. A recorded path that is not absolute never matches.
+  bool matches(std::string_view recorded) const {
+    if (isBlank(recorded))
+      return false;
+    try {
+      auto readings = absoluteLocations(recorded);
+      if (!readings)
+        return false;
+      return std::find(keys.begin(), keys.end(), (*readings)[0].key()) !=
+             keys.end();
+    } catch (const std::runtime_error &) {
+      return false;
+    }
+  }
+};
+
 // === Discovery ===
 
 struct DiscoveredFile {
@@ -526,8 +776,7 @@ static bool isNumericDateComponent(const fs::path &path,
 // other mode (the old local mtimeAtOrAfter used fractional seconds while
 // common.hpp truncates - a latent cross-mode divergence, now gone).
 static std::vector<DiscoveredFile>
-discoverQwenFiles(const TranscriptRoot &root, std::optional<double> since,
-                  const std::string *cwd_filter) {
+discoverQwenFiles(const TranscriptRoot &root, std::optional<double> since) {
   std::vector<DiscoveredFile> out;
   std::error_code project_error;
   for (const auto &project : fs::directory_iterator(root.path, project_error)) {
@@ -535,8 +784,6 @@ discoverQwenFiles(const TranscriptRoot &root, std::optional<double> since,
     if (!project.is_directory(type_error))
       continue;
     std::string slug = project.path().filename().string();
-    if (cwd_filter && slug != *cwd_filter)
-      continue;
     std::error_code chat_error;
     for (const auto &chat : fs::directory_iterator(project.path() / "chats", chat_error)) {
       std::error_code file_error;
@@ -558,7 +805,7 @@ discoverQwenFiles(const TranscriptRoot &root, std::optional<double> since,
 
 static std::vector<DiscoveredFile>
 discoverCodexFiles(const TranscriptRoot &root, std::optional<double> since,
-                   const std::string *cwd_filter) {
+                   const CwdFilter *cwd_filter) {
   std::vector<DiscoveredFile> out;
   std::error_code year_iterator_error;
   for (const auto &year :
@@ -615,7 +862,7 @@ discoverCodexFiles(const TranscriptRoot &root, std::optional<double> since,
           std::string_view cwd;
           if (payload["cwd"].get_string().get(cwd) != simdjson::SUCCESS)
             continue;
-          if (cwd_filter && cwd != *cwd_filter)
+          if (cwd_filter && !cwd_filter->matches(cwd))
             continue;
           std::string_view session_id;
           if (payload["session_id"].get_string().get(session_id) !=
@@ -639,17 +886,17 @@ discoverCodexFiles(const TranscriptRoot &root, std::optional<double> since,
 
 static std::vector<DiscoveredFile>
 discoverFiles(const TranscriptRoot &root, std::optional<double> since,
-              const std::string *cwd_slug,
+              const CwdFilter *cwd_filter,
               std::unordered_set<std::string> &claimed) {
   if (root.format == TranscriptFormat::Codex)
-    return discoverCodexFiles(root, since, cwd_slug);
+    return discoverCodexFiles(root, since, cwd_filter);
   if (root.format == TranscriptFormat::QwenCode)
-    return discoverQwenFiles(root, since, cwd_slug);
+    return discoverQwenFiles(root, since);
 
   std::vector<DiscoveredFile> out;
   walker::for_each_transcript(
       std::vector<walker::ResolvedRoot>{{root.path, root.from_archive}},
-      cwd_slug,
+      nullptr,
       [&](const fs::path &, const std::string &slug,
           const std::string &session_id, const std::string &agent_id,
           const fs::directory_entry &entry) {
@@ -675,9 +922,53 @@ discoverFiles(const TranscriptRoot &root, std::optional<double> since,
 
 static std::vector<DiscoveredFile>
 discoverFiles(const TranscriptRoot &root, std::optional<double> since,
-              const std::string *cwd_slug) {
+              const CwdFilter *cwd_filter) {
   std::unordered_set<std::string> claimed;
-  return discoverFiles(root, since, cwd_slug, claimed);
+  return discoverFiles(root, since, cwd_filter, claimed);
+}
+
+// True when any record of a Claude or Qwen transcript carries a top-level
+// `cwd` naming the filter's directory. Reads the whole file through the
+// archive-aware loader, independent of the literal-text prefilter.
+static bool transcriptRecordsDirectory(const fs::path &path,
+                                       const CwdFilter &filter) {
+  auto loaded = walker::load_transcript(path);
+  if (!loaded)
+    return false;
+  std::string_view data(loaded->data(), loaded->size());
+  simdjson::dom::parser parser;
+  size_t start = 0;
+  while (start <= data.size()) {
+    size_t end = data.find('\n', start);
+    if (end == std::string_view::npos)
+      end = data.size();
+    std::string_view line = data.substr(start, end - start);
+    start = end + 1;
+    if (line.find("\"cwd\"") == std::string_view::npos)
+      continue;
+    simdjson::dom::element record;
+    if (parser.parse(line.data(), line.size()).get(record) != simdjson::SUCCESS)
+      continue;
+    std::string_view recorded;
+    if (record["cwd"].get_string().get(recorded) == simdjson::SUCCESS &&
+        filter.matches(recorded))
+      return true;
+  }
+  return false;
+}
+
+// Keeps Codex files (already matched on their session metadata) and the Claude
+// and Qwen files whose records name the filter's directory.
+static std::vector<DiscoveredFile>
+selectByRecordedDirectory(std::vector<DiscoveredFile> files,
+                          const CwdFilter &filter) {
+  std::vector<DiscoveredFile> kept;
+  for (DiscoveredFile &file : files) {
+    if (file.format == TranscriptFormat::Codex ||
+        transcriptRecordsDirectory(file.path, filter))
+      kept.push_back(std::move(file));
+  }
+  return kept;
 }
 
 // === Pattern matching ===
@@ -796,7 +1087,8 @@ struct Args {
   std::string role = "both";
   std::optional<double> since;
   std::optional<double> until;
-  std::string cwd;
+  std::optional<std::string> cwd_value;
+  std::optional<CwdFilter> cwd;
   bool any_cwd = false;
   uint32_t context = 1;
   uint32_t limit = 50;
@@ -870,7 +1162,7 @@ static Args parseArgs(const std::vector<std::string> &raw) {
     } else if (s == "--cwd") {
       if (++i >= raw.size())
         throw std::runtime_error("--cwd needs a value");
-      args.cwd = raw[i];
+      args.cwd_value = raw[i];
     } else if (s == "--any-cwd")
       args.any_cwd = true;
     else if (s == "--context") {
@@ -958,8 +1250,20 @@ static Args parseArgs(const std::vector<std::string> &raw) {
     throw std::runtime_error("pattern must be non-empty");
   // cwd empty + any_cwd set -> match all cwds (the default; nothing to do
   // here).
-  if (!args.cwd.empty() && args.any_cwd)
+  if (args.cwd_value && args.any_cwd)
     throw std::runtime_error("--cwd and --any-cwd are mutually exclusive");
+  if (args.cwd_value) {
+    std::error_code directory_error;
+    fs::path invoking = fs::current_path(directory_error);
+    std::optional<std::string> invoking_text;
+    if (!directory_error)
+      invoking_text = invoking.string();
+    try {
+      args.cwd = CwdFilter::parse(*args.cwd_value, invoking_text);
+    } catch (const std::runtime_error &error) {
+      throw std::runtime_error(std::string("--cwd: ") + error.what());
+    }
+  }
   args.now = now_override.value_or(current_unix());
   if (since_raw)
     args.since = parseTimeArg(*since_raw, args.now);
@@ -1243,7 +1547,7 @@ int run(const std::vector<std::string> &argv) {
   // extras from ~/.claude/walker-roots.json). Each DiscoveredFile carries the
   // root it came from as host_root. Mirrors events.cpp / search.rs; the
   // perf-pass-2 search rewrite dropped this multi-root resolution.
-  std::string *cwd_slug_ptr = args.cwd.empty() ? nullptr : &args.cwd;
+  const CwdFilter *cwd_filter = args.cwd ? &*args.cwd : nullptr;
   std::vector<TranscriptRoot> roots = walker::resolve_search_roots(
       args.projects_root, args.extra_projects_roots, args.archive_roots,
       args.read_config);
@@ -1255,9 +1559,23 @@ int run(const std::vector<std::string> &argv) {
   std::vector<DiscoveredFile> files;
   std::unordered_set<std::string> claimed;
   for (const auto &root : roots) {
-    auto root_files = discoverFiles(root, args.since, cwd_slug_ptr, claimed);
+    auto root_files = discoverFiles(root, args.since, cwd_filter, claimed);
     files.insert(files.end(), std::make_move_iterator(root_files.begin()),
                  std::make_move_iterator(root_files.end()));
+  }
+  if (cwd_filter) {
+    files = selectByRecordedDirectory(std::move(files), *cwd_filter);
+    bool any_root_readable = std::any_of(
+        roots.begin(), roots.end(), [](const TranscriptRoot &root) {
+          std::error_code listing_error;
+          fs::directory_iterator listing(root.path, listing_error);
+          return !listing_error;
+        });
+    if (files.empty() && any_root_readable)
+      std::fprintf(stderr,
+                   "walker: search: no transcript under the reachable roots "
+                   "records a working directory matching --cwd %s\n",
+                   cwd_filter->spelling.c_str());
   }
   size_t files_walked = files.size();
   size_t roots_walked = roots.size();

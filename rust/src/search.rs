@@ -5,7 +5,8 @@
 
 use rayon::prelude::*;
 use regex::Regex;
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -41,7 +42,7 @@ struct SearchArgs {
     role: Role,
     since: Option<f64>,
     until: Option<f64>,
-    cwd: Option<String>,
+    cwd: Option<CwdFilter>,
     context: u32,
     limit: u32,
     count_only: bool,
@@ -193,6 +194,14 @@ fn parse_args(raw: &[String]) -> Result<SearchArgs, String> {
     if cwd.is_some() && any_cwd_explicit {
         return Err("--cwd and --any-cwd are mutually exclusive".into());
     }
+    let cwd = cwd
+        .map(|value| {
+            let invoking = std::env::current_dir()
+                .ok()
+                .map(|directory| directory.to_string_lossy().into_owned());
+            CwdFilter::parse(&value, invoking.as_deref()).map_err(|e| format!("--cwd: {e}"))
+        })
+        .transpose()?;
 
     let now = now_override.unwrap_or_else(current_unix);
     let since = match since_raw {
@@ -253,6 +262,195 @@ fn parse_time_arg(s: &str, now: f64) -> Result<f64, String> {
         }
     }
     parse_iso8601(trimmed).ok_or_else(|| format!("not RFC3339 or relative: {trimmed}"))
+}
+
+/// A lexically normalized absolute directory in its own path syntax.
+#[derive(Clone, Debug, PartialEq)]
+struct Location {
+    windows: bool,
+    root: String,
+    components: Vec<String>,
+}
+
+impl Location {
+    fn key(&self) -> String {
+        let separator = if self.windows { "\\" } else { "/" };
+        format!(
+            "{}|{}{}{}",
+            if self.windows { 'w' } else { 'p' },
+            self.root,
+            separator,
+            self.components.join(separator)
+        )
+    }
+}
+
+/// Windows paths fold case with this fixed rule set on every host (SPEC.md
+/// "--cwd paths"): ASCII, Latin-1, Latin Extended-A, basic Greek and Cyrillic
+/// simple lowercase pairs. Every implementation shares it so they agree.
+fn fold_code_point(character: char) -> char {
+    let code = character as u32;
+    let folded = match code {
+        0x41..=0x5A | 0xC0..=0xD6 | 0xD8..=0xDE => code + 0x20,
+        0x100..=0x12F | 0x132..=0x137 | 0x14A..=0x177 => code | 1,
+        0x139..=0x148 | 0x179..=0x17E if code % 2 == 1 => code + 1,
+        0x178 => 0xFF,
+        0x391..=0x3A1 | 0x3A3..=0x3A9 => code + 0x20,
+        0x400..=0x40F => code + 0x50,
+        0x410..=0x42F => code + 0x20,
+        _ => code,
+    };
+    char::from_u32(folded).unwrap_or(character)
+}
+
+fn fold_windows(text: &str) -> String {
+    text.chars().map(fold_code_point).collect()
+}
+
+fn split_components(text: &str, windows: bool) -> Vec<String> {
+    text.split(|character: char| character == '/' || (windows && character == '\\'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Drops empty and `.` components and applies `..` without climbing above the root.
+fn make_location(windows: bool, root: &str, components: &[String]) -> Location {
+    let mut kept: Vec<String> = Vec::new();
+    for component in components {
+        match component.as_str() {
+            "" | "." => {}
+            ".." => {
+                kept.pop();
+            }
+            _ if windows => kept.push(fold_windows(component)),
+            _ => kept.push(component.clone()),
+        }
+    }
+    Location {
+        windows,
+        root: if windows {
+            fold_windows(root)
+        } else {
+            root.to_string()
+        },
+        components: kept,
+    }
+}
+
+fn unc_location(text: &str) -> Option<Location> {
+    let rest = &text[2..];
+    if rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let components: Vec<String> = split_components(rest, true)
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    if components.len() < 2 {
+        return None;
+    }
+    let root = format!("\\\\{}\\{}", components[0], components[1]);
+    Some(make_location(true, &root, &components[2..]))
+}
+
+/// Every reading of an absolute path, or `None` for a relative path. The first
+/// location is the literal reading; later ones are aliases: the Git Bash drive
+/// spelling (`/c/...`) and the UNC reading of a leading `//`.
+fn absolute_locations(text: &str) -> Result<Option<Vec<Location>>, String> {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.len() == 2 || !matches!(bytes[2], b'/' | b'\\') {
+            return Err(format!(
+                "{text:?} names a drive without a directory; give the full path"
+            ));
+        }
+        return Ok(Some(vec![make_location(
+            true,
+            &text[..2],
+            &split_components(&text[3..], true),
+        )]));
+    }
+    let mut readings: Vec<Location> = Vec::new();
+    if text.starts_with('/') {
+        let literal = make_location(false, "", &split_components(text, false));
+        if let Some(first) = literal.components.first() {
+            if first.len() == 1 && first.as_bytes()[0].is_ascii_alphabetic() {
+                let drive = format!("{first}:");
+                let alias = make_location(true, &drive, &literal.components[1..]);
+                readings.push(literal.clone());
+                readings.push(alias);
+            }
+        }
+        if readings.is_empty() {
+            readings.push(literal);
+        }
+    }
+    if text.starts_with("//") || text.starts_with("\\\\") {
+        readings.extend(unc_location(text));
+    }
+    if !readings.is_empty() {
+        return Ok(Some(readings));
+    }
+    if text.starts_with('\\') {
+        return Err(format!(
+            "{text:?} starts with a backslash but names no drive or UNC share"
+        ));
+    }
+    Ok(None)
+}
+
+/// The directories a `--cwd` value names, as normalized comparison keys.
+struct CwdFilter {
+    spelling: String,
+    keys: Vec<String>,
+}
+
+impl CwdFilter {
+    /// Relative values resolve against `invoking_directory` in that directory's
+    /// own path syntax. Fails when the value cannot be read as a path.
+    fn parse(value: &str, invoking_directory: Option<&str>) -> Result<CwdFilter, String> {
+        if value.trim().is_empty() {
+            return Err("value must not be empty".into());
+        }
+        if value.contains('\0') {
+            return Err("value must not contain a NUL character".into());
+        }
+        let keys = match absolute_locations(value)? {
+            Some(readings) => readings.iter().map(Location::key).collect(),
+            None => {
+                let base = invoking_directory
+                    .filter(|directory| !directory.is_empty())
+                    .map(absolute_locations)
+                    .transpose()?
+                    .flatten()
+                    .and_then(|readings| readings.into_iter().next())
+                    .ok_or_else(|| {
+                        format!(
+                            "{value:?} is relative and the working directory is not an absolute path"
+                        )
+                    })?;
+                let mut joined = base.components.clone();
+                joined.extend(split_components(value, base.windows));
+                vec![make_location(base.windows, &base.root, &joined).key()]
+            }
+        };
+        Ok(CwdFilter {
+            spelling: value.to_string(),
+            keys,
+        })
+    }
+
+    /// True when a recorded directory, read literally, is one of the filter's
+    /// directories. A recorded path that is not absolute never matches.
+    fn matches(&self, recorded: &str) -> bool {
+        if recorded.trim().is_empty() {
+            return false;
+        }
+        match absolute_locations(recorded) {
+            Ok(Some(readings)) => self.keys.contains(&readings[0].key()),
+            _ => false,
+        }
+    }
 }
 
 /// serde_json's `arbitrary_precision` and `raw_value` features, enabled
@@ -539,17 +737,17 @@ fn mtime_pruned(entry: &DirEntry, since: Option<f64>) -> bool {
 fn discover_files(
     roots: &[TranscriptRoot],
     since: Option<f64>,
-    cwd_slug: Option<&str>,
+    cwd: Option<&CwdFilter>,
 ) -> Vec<DiscoveredFile> {
     let mut files: Vec<DiscoveredFile> = Vec::new();
     let mut claimed: HashSet<crate::transcript::SessionKey> = HashSet::new();
     for root in roots {
         if root.format == TranscriptFormat::QwenCode {
-            discover_qwen_files(root, since, cwd_slug, &mut files);
+            discover_qwen_files(root, since, &mut files);
             continue;
         }
         if root.format == TranscriptFormat::Codex {
-            discover_codex_files(root, since, cwd_slug, &mut files);
+            discover_codex_files(root, since, cwd, &mut files);
             continue;
         }
         let mut skipped_suffixes: u64 = 0;
@@ -563,11 +761,6 @@ fn discover_files(
                 continue;
             }
             let slug = slug_entry.file_name().to_string_lossy().to_string();
-            if let Some(want) = cwd_slug {
-                if slug != want {
-                    continue;
-                }
-            }
             let entries = match read_dir(slug_entry.path()) {
                 Ok(e) => e,
                 Err(_) => continue,
@@ -645,12 +838,7 @@ fn discover_files(
     files
 }
 
-fn discover_qwen_files(
-    root: &TranscriptRoot,
-    since: Option<f64>,
-    cwd: Option<&str>,
-    files: &mut Vec<DiscoveredFile>,
-) {
+fn discover_qwen_files(root: &TranscriptRoot, since: Option<f64>, files: &mut Vec<DiscoveredFile>) {
     for project in codex_directory_entries(&root.path) {
         if !project
             .file_type()
@@ -660,9 +848,6 @@ fn discover_qwen_files(
             continue;
         }
         let slug = project.file_name().to_string_lossy().into_owned();
-        if cwd.is_some_and(|wanted| wanted != slug) {
-            continue;
-        }
         for entry in codex_directory_entries(&project.path().join("chats")) {
             if !entry
                 .file_type()
@@ -690,7 +875,7 @@ fn discover_qwen_files(
 fn discover_codex_files(
     root: &TranscriptRoot,
     since: Option<f64>,
-    cwd_filter: Option<&str>,
+    cwd_filter: Option<&CwdFilter>,
     files: &mut Vec<DiscoveredFile>,
 ) {
     for year in codex_directory_entries(&root.path)
@@ -734,7 +919,7 @@ fn discover_codex_files(
                     let Some((session_id, cwd)) = read_codex_session_meta(&rollout.path()) else {
                         continue;
                     };
-                    if cwd_filter.is_some_and(|wanted| wanted != cwd) {
+                    if cwd_filter.is_some_and(|filter| !filter.matches(&cwd)) {
                         continue;
                     }
                     files.push(DiscoveredFile {
@@ -773,6 +958,28 @@ fn read_codex_session_meta(path: &Path) -> Option<(String, String)> {
         .or_else(|| payload.get("id"))
         .and_then(Value::as_str)?;
     Some((session_id.to_string(), cwd.to_string()))
+}
+
+#[derive(Deserialize)]
+struct RecordedDirectory {
+    cwd: Option<String>,
+}
+
+/// True when any record of a Claude or Qwen transcript carries a top-level
+/// `cwd` naming the filter's directory. Reads the whole file through the
+/// archive-aware reader, independent of the literal-text prefilter.
+fn transcript_records_directory(path: &Path, filter: &CwdFilter) -> bool {
+    let Some(data) = crate::archive::read_transcript(path) else {
+        return false;
+    };
+    data.split(|&byte| byte == b'\n').any(|raw| {
+        memchr::memmem::find(raw, b"\"cwd\"").is_some()
+            && std::str::from_utf8(raw)
+                .ok()
+                .and_then(|line| serde_json::from_str::<RecordedDirectory>(line.trim()).ok())
+                .and_then(|record| record.cwd)
+                .is_some_and(|recorded| filter.matches(&recorded))
+    })
 }
 
 fn codex_directory_entries(path: &Path) -> Vec<DirEntry> {
@@ -1203,6 +1410,21 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+/// Keeps Codex files (already matched on their session metadata) and the
+/// Claude and Qwen files whose records name the filter's directory.
+fn select_by_recorded_directory(
+    files: Vec<DiscoveredFile>,
+    filter: &CwdFilter,
+) -> Vec<DiscoveredFile> {
+    files
+        .into_par_iter()
+        .filter(|file| {
+            file.format == TranscriptFormat::Codex
+                || transcript_records_directory(&file.path, filter)
+        })
+        .collect()
+}
+
 pub fn run(raw: &[String]) {
     #[expect(
         clippy::disallowed_methods,
@@ -1239,7 +1461,16 @@ pub fn run(raw: &[String]) {
                 .is_none_or(|format| root.format == format)
         })
         .collect();
-    let files = discover_files(&roots, args.since, args.cwd.as_deref());
+    let mut files = discover_files(&roots, args.since, args.cwd.as_ref());
+    if let Some(filter) = &args.cwd {
+        files = select_by_recorded_directory(files, filter);
+        if files.is_empty() && roots.iter().any(|root| read_dir(&root.path).is_ok()) {
+            eprintln!(
+                "walker: search: no transcript under the reachable roots records a working directory matching --cwd {}",
+                filter.spelling
+            );
+        }
+    }
     let files_walked = files.len();
     let roots_walked = roots.len();
 
@@ -1346,6 +1577,228 @@ mod tests {
         p.push(format!("rust-search-test-{suffix}-{pid}-{nanos}"));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    fn filter(value: &str) -> CwdFilter {
+        CwdFilter::parse(value, Some("/work/base")).expect("readable path")
+    }
+
+    fn key_of(value: &str) -> String {
+        let filter = filter(value);
+        assert_eq!(filter.keys.len(), 1);
+        filter.keys[0].clone()
+    }
+
+    #[test]
+    fn windows_paths_ignore_separator_style_case_and_trailing_separators() {
+        let recorded = r"C:\Dev\Example\Project";
+        for spelling in [
+            r"C:\Dev\Example\Project",
+            "C:/Dev/Example/Project",
+            r"c:\dev\example\project",
+            r"C:\Dev\Example\Project\",
+            "C:/Dev/Example/Project//",
+            r"C:\Dev\Example\other\..\.\Project",
+        ] {
+            assert!(filter(spelling).matches(recorded), "{spelling}");
+        }
+        assert!(!filter(r"C:\Dev\Example").matches(recorded));
+        assert!(!filter(r"D:\Dev\Example\Project").matches(recorded));
+    }
+
+    #[test]
+    fn posix_paths_stay_case_sensitive_and_exact() {
+        let recorded = "/work/Project";
+        for spelling in [
+            "/work/Project",
+            "/work/Project/",
+            "/work/./Project",
+            "/work/x/../Project",
+            "//work/Project",
+        ] {
+            assert!(filter(spelling).matches(recorded), "{spelling}");
+        }
+        for spelling in ["/work/project", "/work", "/work/Project-extra", "/"] {
+            assert!(!filter(spelling).matches(recorded), "{spelling}");
+        }
+        assert_eq!(key_of("/.."), "p|/");
+    }
+
+    #[test]
+    fn git_bash_spelling_reads_both_ways() {
+        let both = filter("/c/Dev/Example/Project");
+        assert!(both.matches(r"C:\Dev\Example\Project"));
+        assert!(both.matches("/c/Dev/Example/Project"));
+        assert!(!both.matches("/c/dev/example/project"));
+        assert!(filter("/c").matches(r"C:\"));
+        assert_eq!(filter("/cc/x").keys.len(), 1);
+        // The alias is a query reading only: a recorded Git Bash path stays literal.
+        assert!(!filter(r"C:\Dev\Example\Project").matches("/c/Dev/Example/Project"));
+    }
+
+    #[test]
+    fn unc_paths_match_with_either_separator_and_any_case() {
+        let recorded = r"\\server\share\Project";
+        for spelling in [
+            r"\\server\share\Project",
+            "//SERVER/share/project/",
+            r"\\SERVER\\SHARE\Project\",
+        ] {
+            assert!(filter(spelling).matches(recorded), "{spelling}");
+        }
+        assert!(!filter(r"\\server\share\Other").matches(recorded));
+        // `//server` alone is a POSIX path; `///x` is not a UNC root either.
+        assert_eq!(filter("//server").keys, vec!["p|/server".to_string()]);
+        assert_eq!(filter("///xy/z").keys, vec!["p|/xy/z".to_string()]);
+        assert_eq!(filter("//ab/cd").keys.len(), 2);
+        assert_eq!(filter("//a/b").keys.len(), 3);
+    }
+
+    #[test]
+    fn windows_case_folding_covers_the_documented_alphabets() {
+        for (upper, lower) in [
+            ("\u{c9}t\u{e9}", "\u{e9}t\u{e9}"),
+            ("\u{141}\u{f3}d\u{17a}", "\u{142}\u{f3}d\u{17a}"),
+            ("\u{178}", "\u{ff}"),
+            ("\u{139}\u{179}", "\u{13a}\u{17a}"),
+            ("\u{391}\u{392}", "\u{3b1}\u{3b2}"),
+            ("\u{416}\u{401}", "\u{436}\u{451}"),
+            ("\u{130}", "\u{130}"),
+        ] {
+            assert_eq!(
+                key_of(&format!(r"C:\{upper}")),
+                key_of(&format!(r"c:\{lower}"))
+            );
+        }
+        assert_ne!(key_of("/work/\u{c9}"), key_of("/work/\u{e9}"));
+        assert_ne!(key_of(r"C:\\\u{d7}"), key_of(r"C:\\\u{f7}"));
+        assert_eq!(fold_code_point('\u{3a2}'), '\u{3a2}');
+        assert_eq!(fold_code_point('\u{138}'), '\u{138}');
+        assert_eq!(fold_code_point('\u{d7}'), '\u{d7}');
+    }
+
+    #[test]
+    fn relative_values_resolve_in_the_invoking_directorys_syntax() {
+        let resolve = |value: &str, base: &str| {
+            CwdFilter::parse(value, Some(base))
+                .expect("readable path")
+                .keys
+        };
+        assert_eq!(resolve(".", "/work/base"), vec!["p|/work/base"]);
+        assert_eq!(
+            resolve("a/../b/./c", "/work/base"),
+            vec!["p|/work/base/b/c"]
+        );
+        assert_eq!(resolve("../../../..", "/work/base"), vec!["p|/"]);
+        assert_eq!(resolve(r"a\b", "/work/base"), vec![r"p|/work/base/a\b"]);
+        assert_eq!(resolve("child", r"C:\Dev\Me"), vec![r"w|c:\dev\me\child"]);
+        assert_eq!(resolve(r"a\b/c", r"C:\Dev\Me"), vec![r"w|c:\dev\me\a\b\c"]);
+        assert_eq!(resolve("..", r"D:\"), vec![r"w|d:\"]);
+        assert_eq!(
+            resolve("child", r"\\Server\Share\Dir"),
+            vec![r"w|\\server\share\dir\child"]
+        );
+    }
+
+    #[test]
+    fn unreadable_values_are_loud_errors() {
+        for value in [
+            "",
+            "   ",
+            "C:",
+            "C:project",
+            r"\rooted",
+            r"\\server",
+            "/x\0y",
+        ] {
+            let error = CwdFilter::parse(value, Some("/work/base")).err();
+            assert!(error.is_some(), "{value:?}");
+        }
+        for invoking in [None, Some(""), Some("relative"), Some("C:")] {
+            assert!(CwdFilter::parse("child", invoking).is_err());
+        }
+        assert!(parse_args(&["needle".into(), "--cwd".into(), "C:".into()])
+            .err()
+            .is_some_and(|message| message.starts_with("--cwd:")));
+    }
+
+    #[test]
+    fn recorded_directories_that_are_not_absolute_never_match() {
+        let any = filter("/work/base");
+        for recorded in ["", "   ", "relative/dir", "C:", r"\rooted"] {
+            assert!(!any.matches(recorded), "{recorded:?}");
+        }
+    }
+
+    /// Writes a transcript recording several directories; returns its folder.
+    fn recorded_directories_folder(suffix: &str) -> PathBuf {
+        let dir = tempdir_path(suffix);
+        let transcript = dir.join("session.jsonl");
+        let lines = [
+            "not json \"cwd\"",
+            "{\"type\":\"summary\"}",
+            "{\"cwd\":7}",
+            "{\"cwd\":\"/work/alpha\"}",
+            "{\"message\":{\"cwd\":\"/work/nested\"}}",
+            "{\"cwd\":\"/work/beta\"}",
+        ];
+        fs::write(&transcript, lines.join("\n")).expect("write transcript");
+        dir
+    }
+
+    #[test]
+    fn transcript_directory_check_reads_any_top_level_record() {
+        let dir = recorded_directories_folder("cwd-any-record");
+        let transcript = dir.join("session.jsonl");
+        assert!(transcript_records_directory(
+            &transcript,
+            &filter("/work/alpha")
+        ));
+        assert!(transcript_records_directory(
+            &transcript,
+            &filter("/work/beta")
+        ));
+        assert!(!transcript_records_directory(
+            &transcript,
+            &filter("/work/nested")
+        ));
+        let absent = dir.join("absent.jsonl");
+        assert!(!transcript_records_directory(
+            &absent,
+            &filter("/work/alpha")
+        ));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn discovered(path: &Path, session_id: &str, format: TranscriptFormat) -> DiscoveredFile {
+        DiscoveredFile {
+            path: path.to_path_buf(),
+            slug: "slug".into(),
+            session_id: session_id.into(),
+            host_root: String::new(),
+            format,
+        }
+    }
+
+    #[test]
+    fn directory_selection_keeps_codex_files_and_checks_the_rest() {
+        let dir = recorded_directories_folder("cwd-selection");
+        let transcript = dir.join("session.jsonl");
+        let never_read = dir.join("never-read.jsonl");
+        let selected = |wanted: &str| -> Vec<String> {
+            let candidates = vec![
+                discovered(&transcript, "claude", TranscriptFormat::ClaudeCode),
+                discovered(&transcript, "qwen", TranscriptFormat::QwenCode),
+                discovered(&never_read, "codex", TranscriptFormat::Codex),
+            ];
+            select_by_recorded_directory(candidates, &filter(wanted))
+                .into_iter()
+                .map(|file| file.session_id)
+                .collect()
+        };
+        assert_eq!(selected("/work/beta"), ["claude", "qwen", "codex"]);
+        assert_eq!(selected("/work/nested"), ["codex"]);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

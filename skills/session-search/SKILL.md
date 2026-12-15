@@ -19,9 +19,16 @@ Scope recall to Claude Code and Codex, with two neighboring messages of context:
 agent-walker-search --query "migration rollback" --providers claude codex --context-turns 2 --limit 5 --json
 ```
 
-Use `--regex` for an RE2 pattern, `--case-sensitive` for exact case, `--role user|assistant|both` to select speakers, and `--since` or `--until` for RFC3339 or relative time bounds such as `7d` or `12h`. Use `--cwd` to narrow by project and `--count-only` to count matches without returning hits.
+Use `--regex` for an RE2 pattern, `--case-sensitive` for exact case, `--role user|assistant|both` to select speakers, and `--since` or `--until` for RFC3339 or relative time bounds such as `7d` or `12h`. Use `--count-only` to count matches without returning hits.
 
 The JSON result contains `hits`, `summary`, and `note`. Each hit retains its provider and source provenance. Per-provider availability and errors live under `summary.providers`; inspect them before treating an empty result as evidence that a conversation did not happen.
+
+Narrow to one project with `--cwd <path>`, a real directory path compared exactly with each session's recorded working directory. Spell it however is natural: `C:\Dev\me\proj`, `C:/Dev/me/proj` and `c:\dev\me\proj` select the same sessions (Windows paths ignore case and separator style on every host), `/home/me/proj` is case-sensitive, the Git Bash form `/c/Dev/me/proj` also reads as a Windows drive path, and a relative path such as `.` resolves against the current directory. A Claude project folder name such as `C--Dev-me-proj` is not a path and matches nothing. The value must be a path: an empty value, `C:` or a backslash-rooted path with no drive fails with an error naming `--cwd`. A well-formed path that matches no recorded session succeeds with zero hits and a `note` saying so:
+
+```bash
+agent-walker-search --query "migration rollback" --cwd "C:\Dev\me\proj" --json
+agent-walker-search --query "migration rollback" --cwd . --json
+```
 
 Select `--providers qwen` for Qwen Code prose under `~/.qwen/projects/*/chats/*.jsonl`; reasoning, tool payloads and attachments are excluded even with tool inclusion.
 

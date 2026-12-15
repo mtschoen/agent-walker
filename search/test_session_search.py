@@ -589,3 +589,60 @@ def test_cli_reports_search_errors_without_a_traceback(monkeypatch, capsys):
     assert captured.out == ""
     assert "all selected search providers failed" in captured.err
     assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "providers", [["claude"], ["codex"], ["qwen"], ["opencode"], None]
+)
+@pytest.mark.parametrize("value", ["", "C:", "\\\\server", "\\rooted"])
+def test_invalid_cwd_fails_before_any_provider_runs(monkeypatch, providers, value):
+    def forbidden(*arguments, **keywords):
+        raise AssertionError("a provider ran for an invalid --cwd")
+
+    monkeypatch.setattr(session_search, "_run_search", forbidden)
+    monkeypatch.setattr(session_search, "search_opencode", forbidden)
+    options = session_search.SearchOptions(pattern="needle", cwd=value)
+    with pytest.raises(ValueError, match="--cwd"):
+        session_search._run_agent_search(options, providers)
+
+
+def test_invalid_cwd_is_a_command_error_even_when_the_database_is_missing(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("AGENT_WALKER_OPENCODE_DB", str(tmp_path / "missing.db"))
+    exit_code = session_search.main(
+        ["--query", "needle", "--cwd", "C:project", "--json"]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "--cwd" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_valid_cwd_is_forwarded_verbatim_and_notes_survive_every_output(
+    monkeypatch, tmp_path
+):
+    forwarded = []
+
+    def fake_run_search(arguments):
+        forwarded.append(arguments)
+        return {
+            "hits": [],
+            "summary": {"type": "summary", "hits": 0, "sessions_matched": 0},
+            "note": "walker: search: no transcript matching --cwd C:/Work/Proj",
+        }
+
+    monkeypatch.setattr(session_search, "_run_search", fake_run_search)
+    monkeypatch.setenv("AGENT_WALKER_OPENCODE_DB", str(tmp_path / "missing.db"))
+    result = session_search._run_agent_search(
+        session_search.SearchOptions(pattern="needle", cwd="C:/Work/Proj"), None
+    )
+    assert all(
+        arguments[arguments.index("--cwd") + 1] == "C:/Work/Proj"
+        for arguments in forwarded
+    )
+    assert len(forwarded) == 3
+    assert "claude: walker: search: no transcript matching --cwd" in result["note"]
+    assert "note: " in session_search._format_human(result)
+    assert json.loads(json.dumps(result))["note"] == result["note"]

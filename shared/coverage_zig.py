@@ -75,6 +75,28 @@ def cov_zig() -> Result | None:
     wrapper.chmod(0o755)
     env = dict(os.environ, WALKER_BIN_ZIG=str(wrapper))
     ok, passed, failed = run_conformance("zig", env)
+    unit_test_bin = COVERAGE_DIR / "zig-unit-tests"
+    with phase("zig unit tests"):
+        run(
+            [
+                "zig",
+                "test",
+                "src/main.zig",
+                "-fllvm",
+                f"-femit-bin={unit_test_bin}",
+            ],
+            cwd=ZIG_DIR,
+        )
+        run(
+            [
+                kcov,
+                "--collect-only",
+                f"--include-path={ZIG_DIR / 'src'}",
+                str(runs_dir / "unit-tests"),
+                str(unit_test_bin),
+            ],
+            cwd=ZIG_DIR,
+        )
     run_dirs = sorted(str(p) for p in runs_dir.iterdir() if p.is_dir())
     if run_dirs:
         with phase(f"kcov merge ({len(run_dirs)} runs)"):

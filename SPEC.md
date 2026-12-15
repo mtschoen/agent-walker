@@ -788,7 +788,7 @@ pattern is an error.
 | `--case-sensitive` | false | Default is case-insensitive (the usual recall case). |
 | `--role <user\|assistant\|both>` | both | Restrict by message role. |
 | `--since <t>` / `--until <t>` | none / now | RFC3339 timestamp or relative (`7d`, `12h`). |
-| `--cwd <cwd>` | any | Restrict to one Claude/Qwen project slug or exact Codex `session_meta.payload.cwd`. |
+| `--cwd <path>` | any | Restrict to sessions whose recorded working directory is this real path (see `--cwd` paths below). |
 | `--context <N>` | 1 | Turns of context before AND after each hit (`0` = hit only). |
 | `--limit <N>` | 50 | Soft cap; overflow sets `truncated` and emits a stderr narrowing hint. |
 | `--count-only` | false | Emit only the summary record — a cheap pre-flight to size a query. |
@@ -804,8 +804,9 @@ roots, search walks parent transcripts (`<root>/<slug>/<sid>.jsonl`) AND
 subagent transcripts (`<root>/<slug>/<session>/subagents/agent-*.jsonl`) in
 every resolved root, mirroring `## Discovery`. A subagent hit reports `session_id` =
 the enclosing session directory name (its parent session), so subagent
-hits group with their parent in `sessions_matched`. `--cwd <slug>`
-restricts both forms; the `--since` mtime fast-path prune applies per
+hits group with their parent in `sessions_matched`. `--cwd <path>`
+restricts both forms by each transcript's recorded directories (see
+`--cwd` paths below); the `--since` mtime fast-path prune applies per
 file to parents and subagents alike.
 
 When `--transcript-format` is set, it filters format-tagged resolved roots
@@ -815,18 +816,69 @@ limit or count. For `codex` roots, search walks exactly
 `<root>/YYYY/MM/DD/rollout-<iso>-<uuid>.jsonl`; there is no slug directory and
 no subagent layout. The first record must be `type: "session_meta"`. Its
 `payload.session_id` (or legacy `payload.id`) is the result `session_id`, and
-its string `payload.cwd` is the result `cwd_slug` and the exact value matched
-by `--cwd`. Files without valid metadata or without the `rollout-*.jsonl` name
-are skipped.
+its string `payload.cwd` is the result `cwd_slug` and the recorded directory
+`--cwd` is matched against. Files without valid metadata or without the
+`rollout-*.jsonl` name are skipped.
 
 For `qwen-code` roots, search walks only direct files at
 `<root>/<slug>/chats/<session>.jsonl`. The filename stem supplies `session_id`,
 the project directory supplies `cwd_slug`, and the configured projects root
 supplies `host_root`. Metadata, runtime sidecars and JSONL files outside `chats`
-are not transcripts. Slug filtering and per-file mtime pruning apply.
+are not transcripts. Recorded-directory filtering and per-file mtime pruning
+apply.
 
-Filters apply cheapest-first per `## Filters`: file mtime, slug, role,
-tool-block exclusion, time window, then the pattern match.
+Filters apply cheapest-first per `## Filters`: file mtime, recorded
+directory, role, tool-block exclusion, time window, then the pattern match.
+
+**`--cwd` paths.** `--cwd` takes a real filesystem path; there is no slug mode.
+A transcript is selected when a recorded directory equals the filter path after
+lexical normalization. Comparison is exact equality of the normalized
+directory, never substring, basename, ancestor or glob matching, and never
+requires the directory to exist on the searching host.
+
+- *Recorded directories.* Codex: the first record's `payload.cwd`. Claude and
+  Qwen: the top-level string `cwd` of any record in the transcript, wherever the
+  record sits in the file and whatever its role or text; a file recording several
+  directories is selected when any one matches, and the selection covers the
+  whole file (parents, subagents and `.jsonl.zst` archives alike). A transcript
+  with no usable recorded `cwd` is searchable without `--cwd` but never matches
+  a `--cwd` filter. `cwd_slug` in results is unchanged.
+- *Syntax, not host.* A path is read by its own syntax on every host. A Windows
+  drive path (`C:\...` or `C:/...`) accepts either separator, any case and
+  trailing separators; a UNC path (`\\server\share\...`, or `//server/share/...`)
+  does the same. POSIX paths stay case-sensitive.
+- *Windows case folding* is a fixed rule set so every implementation agrees:
+  simple lowercase for ASCII `A-Z`, U+00C0-U+00DE (except U+00D7), the Latin
+  Extended-A pairs (U+0100-U+012F, U+0132-U+0137 and U+014A-U+0177 upper = even
+  code point; U+0139-U+0148 and U+0179-U+017E upper = odd code point; U+0178 to
+  U+00FF), Greek U+0391-U+03A9 (except U+03A2), and Cyrillic U+0400-U+042F.
+  Other characters compare as written.
+- *Normalization* is lexical: empty and `.` components are dropped, `..` removes
+  the previous component and never climbs above the root, trailing separators
+  are ignored, spaces and non-ASCII characters are preserved, and symlinks are
+  not resolved.
+- *Git Bash and double slashes.* `/c/Dev/x` is read both as the literal POSIX
+  path and as the Windows path `C:\Dev\x`; a leading `//server/share/...`
+  is read both as a POSIX path (`//` collapses) and as that UNC path. The
+  filter matches a recorded directory equal to any of its readings. The
+  recorded side is read once, literally, so a recorded `/c/Dev/x` does not
+  match the query `C:\Dev\x`.
+- *Relative values* (including `.`, `..` and bare names) resolve against the
+  process working directory in that directory's own syntax: a Windows working
+  directory splits on both separators, a POSIX one only on `/`. A string that
+  resembles an old project slug is an ordinary relative path.
+- *Errors (exit 2, `--cwd` named in the diagnostic).* An empty or blank value, a
+  NUL byte, a drive with no directory (`C:`, `C:project`), a backslash-rooted
+  path with no drive or UNC share (`\work`), a relative value when the working
+  directory is unavailable or not absolute. An omitted flag is the only way to
+  skip filtering; `--cwd ""` is an error.
+- *Misses.* A well-formed path that no recorded directory matches is a normal
+  success. When the filter selects no transcript while at least one root was
+  readable, search writes one stderr line
+  `walker: search: no transcript under the reachable roots records a working directory matching --cwd <value>`
+  (the wrapper carries it as `note`). The line is derived from directory
+  selection, never from zero text hits, so a matching project whose text does
+  not match the pattern produces none.
 
 **Content extraction.** `message.content` is sometimes a bare string (older
 user-prompt format) and sometimes an array of content blocks; parse it untyped
@@ -942,8 +994,8 @@ snippet text), not within the original message.
 
 Errors (exit 2, stderr diagnostic): empty pattern (`pattern must be
 non-empty`), unparseable regex (`bad regex: <why>`), unparseable
-`--since`/`--until` (`bad time: ...`). Malformed JSONL lines are skipped, never
-a panic.
+`--since`/`--until` (`bad time: ...`), unreadable `--cwd` (`--cwd: ...`).
+Malformed JSONL lines are skipped, never a panic.
 
 Decided constraints: the regex surface is RE2 (no lookaround/backreferences)
 across all four impls; substring matching treats newlines as whitespace and
@@ -990,11 +1042,18 @@ tracking, and every native bare-flag invocation remain Claude-specific.
   `--context-turns`, `--limit`, `--count-only`, `--include-tool-blocks`,
   `--opencode-db`, and `--json`. Defaults match the provider `SearchOptions`:
   role `both`, one context turn, limit 50, and all providers.
+- **`--cwd`:** a real path, read by the native contract above. The wrapper
+  validates it before any provider runs and forwards the original spelling to
+  the native walker. OpenCode compares each session's `directory` (legacy and
+  V2) with the same exact-equality rules; a filter that matches no recorded
+  session directory (including sessions without searchable text) adds a note.
 - **Output:** `--json` emits `{hits, summary, note}` with per-provider summaries
   under `summary.providers`. Without `--json`, the CLI prints each hit's
   provider, session, timestamp, and snippet, followed by hit and session counts,
   truncation state when true, and any note.
-- **Errors:** argument parsing failures exit 2. If every selected provider
+- **Errors:** argument parsing failures exit 2. An unreadable `--cwd` exits 1
+  before any provider runs, even if another provider would be unavailable or
+  empty. If every selected provider
   fails, the CLI prints the combined error to stderr and exits 1. A non-zero
   walker exit or 30 s subprocess timeout contributes the walker's stderr to
   that provider error. If another provider succeeds, the failed provider is

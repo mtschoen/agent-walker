@@ -1,0 +1,1 @@
+{"uuid": "qwen-win-qwen", "parentUuid": null, "sessionId": "win-qwen", "cwd": "C:\\Dev\\Example\\Project", "timestamp": "2026-05-10T11:43:20.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "pathneedle win-qwen"}]}}

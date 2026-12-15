@@ -345,10 +345,178 @@ def _match_offsets(pattern: re.Pattern[str], text: str) -> list[list[int]]:
     return offsets
 
 
-def _cwd_matches(directory: str, filter_value: str | None) -> bool:
-    if filter_value is None:
+class CwdFilterError(ValueError):
+    """A --cwd value cannot be read as a path."""
+
+
+@dataclass(frozen=True)
+class _Location:
+    """A lexically normalized absolute directory in its own path syntax."""
+
+    windows: bool
+    root: str
+    components: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        separator = "\\" if self.windows else "/"
+        return (
+            f"{'w' if self.windows else 'p'}|{self.root}{separator}"
+            + separator.join(self.components)
+        )
+
+
+# Windows paths fold case with this fixed rule set on every host (SPEC.md,
+# "--cwd paths"): ASCII, Latin-1, Latin Extended-A, basic Greek and Cyrillic
+# simple lowercase pairs. Every implementation shares it so they agree.
+def _fold_code_point(code_point: int) -> int:
+    if 0x41 <= code_point <= 0x5A or (
+        0xC0 <= code_point <= 0xDE and code_point != 0xD7
+    ):
+        return code_point + 0x20
+    if (
+        0x100 <= code_point <= 0x12F
+        or 0x132 <= code_point <= 0x137
+        or 0x14A <= code_point <= 0x177
+    ):
+        return code_point | 1
+    if 0x139 <= code_point <= 0x148 or 0x179 <= code_point <= 0x17E:
+        return (code_point + 1) if code_point % 2 else code_point
+    if code_point == 0x178:
+        return 0xFF
+    if 0x391 <= code_point <= 0x3A9 and code_point != 0x3A2:
+        return code_point + 0x20
+    if 0x400 <= code_point <= 0x40F:
+        return code_point + 0x50
+    if 0x410 <= code_point <= 0x42F:
+        return code_point + 0x20
+    return code_point
+
+
+def _fold_windows(text: str) -> str:
+    return "".join(chr(_fold_code_point(ord(character))) for character in text)
+
+
+def _split_components(text: str, windows: bool) -> list[str]:
+    separators = "/\\" if windows else "/"
+    components = [""]
+    for character in text:
+        if character in separators:
+            components.append("")
+        else:
+            components[-1] += character
+    return components
+
+
+def _make_location(windows: bool, root: str, components: list[str]) -> _Location:
+    """Drop empty and `.` components and apply `..` without climbing above the root."""
+    kept: list[str] = []
+    for component in components:
+        if component in ("", "."):
+            continue
+        if component == "..":
+            if kept:
+                kept.pop()
+            continue
+        kept.append(_fold_windows(component) if windows else component)
+    return _Location(windows, _fold_windows(root) if windows else root, tuple(kept))
+
+
+def _is_drive_letter(character: str) -> bool:
+    return character.isascii() and character.isalpha()
+
+
+def _unc_location(text: str) -> _Location | None:
+    rest = text[2:]
+    if rest[:1] in ("/", "\\"):
+        return None
+    components = [part for part in _split_components(rest, True) if part]
+    if len(components) < 2:
+        return None
+    return _make_location(True, f"\\\\{components[0]}\\{components[1]}", components[2:])
+
+
+def _absolute_locations(text: str) -> list[_Location] | None:
+    """Every reading of an absolute path, or None for a relative path.
+
+    The first location is the literal reading. Later ones are aliases: the Git
+    Bash drive spelling (`/c/...`) and the UNC reading of a leading `//`.
+    """
+    if len(text) >= 2 and _is_drive_letter(text[0]) and text[1] == ":":
+        if len(text) == 2 or text[2] not in "/\\":
+            raise CwdFilterError(
+                f"--cwd {text!r} names a drive without a directory; give the full path"
+            )
+        return [_make_location(True, text[:2], _split_components(text[3:], True))]
+    readings: list[_Location] = []
+    if text.startswith("/"):
+        literal = _make_location(False, "", _split_components(text, False))
+        readings.append(literal)
+        first = literal.components[0] if literal.components else ""
+        if len(first) == 1 and _is_drive_letter(first):
+            readings.append(
+                _make_location(True, first + ":", list(literal.components[1:]))
+            )
+    if text.startswith(("//", "\\\\")):
+        unc = _unc_location(text)
+        if unc is not None:
+            readings.append(unc)
+    if readings:
+        return readings
+    if text.startswith("\\"):
+        raise CwdFilterError(
+            f"--cwd {text!r} starts with a backslash but names no drive or UNC share"
+        )
+    return None
+
+
+def parse_cwd_filter(
+    value: str, invoking_directory: str | None = None
+) -> frozenset[str]:
+    """Interpret a --cwd value as the directory keys it names.
+
+    Relative values resolve against `invoking_directory` (default: the process
+    working directory) in that directory's own path syntax. Raises
+    CwdFilterError when the value cannot be read as a path.
+    """
+    if not value.strip():
+        raise CwdFilterError("--cwd must not be empty")
+    if "\0" in value:
+        raise CwdFilterError("--cwd must not contain a NUL character")
+    readings = _absolute_locations(value)
+    if readings is not None:
+        return frozenset(reading.key for reading in readings)
+    try:
+        base_text = (
+            invoking_directory if invoking_directory is not None else os.getcwd()
+        )
+    except OSError as error:
+        raise CwdFilterError(
+            f"--cwd {value!r} is relative and the working directory is unavailable"
+        ) from error
+    base = (_absolute_locations(base_text) or [None])[0] if base_text else None
+    if base is None:
+        raise CwdFilterError(
+            f"--cwd {value!r} is relative and the working directory is not an absolute path"
+        )
+    joined = [*base.components, *_split_components(value, base.windows)]
+    return frozenset({_make_location(base.windows, base.root, joined).key})
+
+
+def recorded_directory_key(directory: str) -> str | None:
+    """The literal reading of a recorded session directory, or None when it is
+    not an absolute path."""
+    try:
+        readings = _absolute_locations(directory) if directory.strip() else None
+    except CwdFilterError:
+        return None
+    return readings[0].key if readings else None
+
+
+def _cwd_matches(directory: str, filter_keys: frozenset[str] | None) -> bool:
+    if filter_keys is None:
         return True
-    return filter_value.casefold() in directory.casefold()
+    return recorded_directory_key(directory) in filter_keys
 
 
 def _context(
@@ -372,6 +540,7 @@ def _build_hits(
     pattern: re.Pattern[str],
     database: Path,
     now: float,
+    cwd_keys: frozenset[str] | None,
 ) -> tuple[list[dict[str, Any]], int]:
     since_ms = _parse_time(options.since, now)
     until_ms = _parse_time(options.until, now)
@@ -387,7 +556,7 @@ def _build_hits(
                 continue
             if until_ms is not None and message.timestamp_ms > until_ms:
                 continue
-            if not _cwd_matches(message.directory, options.cwd):
+            if not _cwd_matches(message.directory, cwd_keys):
                 continue
             text = message.searchable_text
             matches = list(pattern.finditer(text))
@@ -438,6 +607,7 @@ def search(options: SearchOptions) -> dict[str, Any]:
         raise OpenCodeSearchError("context_turns must not be negative")
     if options.role not in {"user", "assistant", "both"}:
         raise OpenCodeSearchError(f"unknown role: {options.role}")
+    cwd_keys = None if options.cwd is None else parse_cwd_filter(options.cwd)
     started = time.monotonic()  # noqa: TID251 - elapsed output only
     database = resolve_database(options.db_path)
     if database is None:
@@ -460,9 +630,16 @@ def search(options: SearchOptions) -> dict[str, Any]:
             "note": f"OpenCode database not found; looked in {candidates}",
         }
     pattern = _compile_pattern(options)
+    directories: list[str] = []
     try:
         with closing(_open_database(database)) as connection:
             legacy, v2 = _validate_schema(connection)
+            directories = [
+                row["directory"]
+                for table in (["session"] if legacy else [])
+                + (["session_v2"] if v2 else [])
+                for row in connection.execute(f"SELECT directory FROM {table}")
+            ]
             messages = (
                 _load_messages(connection, options.include_tool_blocks)
                 if legacy
@@ -490,9 +667,19 @@ def search(options: SearchOptions) -> dict[str, Any]:
         pattern,
         database,
         time.time(),  # noqa: TID251 - reference time for relative date filters
+        cwd_keys,
     )
+    notes: list[str] = []
+    if cwd_keys is not None and not any(
+        _cwd_matches(directory, cwd_keys) for directory in directories
+    ):
+        notes.append(f"no OpenCode session directory matches --cwd {options.cwd}")
     total_hits = len(all_hits)
     truncated = total_hits > options.limit
+    if truncated:
+        notes.append(
+            f"OpenCode search truncated to limit={options.limit}; narrow with since"
+        )
     returned_hits = [] if options.count_only else all_hits[: options.limit]
     elapsed_ms = int((time.monotonic() - started) * 1000)  # noqa: TID251 - elapsed output only
     summary_hits = total_hits if options.count_only else len(returned_hits)
@@ -510,9 +697,5 @@ def search(options: SearchOptions) -> dict[str, Any]:
             "elapsed_ms": elapsed_ms,
             "database": str(database),
         },
-        "note": (
-            f"OpenCode search truncated to limit={options.limit}; narrow with since"
-            if truncated
-            else None
-        ),
+        "note": "; ".join(notes) or None,
     }

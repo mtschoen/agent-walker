@@ -386,6 +386,7 @@ test {
     _ = turn_reader;
     _ = pace_hourly;
     _ = events;
+    _ = search;
 }
 
 test "a group walks its parent first, then the rest in byte order of logical file name" {
@@ -577,11 +578,9 @@ fn getArgsLinux(alloc: Allocator) ![][]const u8 {
     while (i < total) {
         var end = i;
         while (end < total and buf[end] != 0) end += 1;
-        if (end > i) {
-            if (!first)
-                try out.append(alloc, try alloc.dupe(u8, buf[i..end]));
-            first = false;
-        }
+        if (!first)
+            try out.append(alloc, try alloc.dupe(u8, buf[i..end]));
+        first = false;
         i = end + 1;
     }
     return out.toOwnedSlice(alloc);
@@ -602,10 +601,12 @@ fn getArgsWindows(alloc: Allocator) ![][]const u8 {
 
         var tok: std.ArrayList(u16) = .empty;
         var in_q = false;
+        var quoted = false;
         while (i < wlen) {
             const c = ws[i];
             if (c == '"') {
                 in_q = !in_q;
+                quoted = true;
                 i += 1;
             } else if (!in_q and (c == ' ' or c == '\t')) break else {
                 try tok.append(alloc, c);
@@ -613,7 +614,7 @@ fn getArgsWindows(alloc: Allocator) ![][]const u8 {
             }
         }
 
-        if (tok.items.len > 0 and !first)
+        if ((tok.items.len > 0 or quoted) and !first)
             try out.append(alloc, try std.unicode.utf16LeToUtf8Alloc(alloc, tok.items));
         first = false;
         tok.deinit(alloc);

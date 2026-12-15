@@ -1,0 +1,1 @@
+{"uuid": "qwen-gitbash-qwen", "parentUuid": null, "sessionId": "gitbash-qwen", "cwd": "/c/Dev/Example/Project", "timestamp": "2026-05-10T11:42:50.000Z", "type": "assistant", "message": {"role": "model", "parts": [{"text": "pathneedle gitbash-qwen"}]}}
