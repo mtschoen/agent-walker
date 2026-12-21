@@ -356,6 +356,46 @@
       "truncated": false
     }
   },
+  "leading_empty_anchor": {
+    "pattern": "^answer",
+    "hits": [],
+    "summary": {
+      "type": "summary",
+      "hits": 0,
+      "sessions_matched": 0,
+      "roots_walked": 2,
+      "truncated": false
+    }
+  },
+  "leading_empty_anchor_multiline": {
+    "pattern": "(?m)^answer",
+    "hits": [
+      {
+        "type": "hit",
+        "session_id": "019fb6bc-1111-7222-8333-444444444444",
+        "cwd_slug": "/worktrees/codex-project",
+        "line_number": 18,
+        "timestamp": "2026-05-10T11:30:00.000Z",
+        "role": "assistant",
+        "snippet": "\nanswer",
+        "match_offsets": [
+          [
+            1,
+            7
+          ]
+        ],
+        "context_before": [],
+        "context_after": []
+      }
+    ],
+    "summary": {
+      "type": "summary",
+      "hits": 1,
+      "sessions_matched": 1,
+      "roots_walked": 2,
+      "truncated": false
+    }
+  },
   "empty_blocks_context": {
     "pattern": "\n",
     "context": 1,

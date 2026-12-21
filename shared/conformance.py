@@ -1368,6 +1368,12 @@ def check_search_codex(lang: str, binary: Path) -> bool:
         ("record_policy", "record_policy", []),
         ("current_context", "current_context", ["--role", "assistant"]),
         ("leading_empty_newline", "leading_empty_newline", []),
+        ("leading_empty_anchor", "leading_empty_anchor", ["--regex"]),
+        (
+            "leading_empty_anchor_multiline",
+            "leading_empty_anchor_multiline",
+            ["--regex"],
+        ),
         ("empty_blocks_context", "empty_blocks_context", ["--role", "user"]),
     )
     for case_name, expected_key, flags in cases:
@@ -2719,11 +2725,11 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
             2,
             None,
         ),
-        # COVERAGE-GAPS.md A7 / SPEC §"Search" — unsupported regex
-        # metachars (grouping, alternation, bounded repetition) must reject
-        # with exit 2. Zig's hand-rolled engine silently accepted `(` as a
-        # literal pre-task-#13; that fix added explicit rejection so all four
-        # impls now parity-fail this case.
+        # COVERAGE-GAPS.md A7 / SPEC §"Search" - unsupported regex
+        # metachars (grouping, bounded repetition) must reject with exit 2.
+        # Zig's hand-rolled engine silently accepted `(` as a literal
+        # pre-task-#13; that fix added explicit rejection so all four impls
+        # now parity-fail this case.
         (
             "search: malformed regex (unsupported metachar)",
             ["search", "(", "--regex", "--no-config"],

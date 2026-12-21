@@ -1272,6 +1272,20 @@ static Args parseArgs(const std::vector<std::string> &raw) {
   return args;
 }
 
+// Compile an ECMAScript regex with subject-only ^/$ by default and explicit
+// leading (?m) mapped to std::regex::multiline (see SPEC.md "Regex semantics").
+static std::regex compileRegex(std::string_view pattern, bool case_sensitive) {
+  auto flags = std::regex::ECMAScript;
+  if (!case_sensitive)
+    flags |= std::regex::icase;
+  constexpr std::string_view multiline_prefix = "(?m)";
+  if (pattern.starts_with(multiline_prefix)) {
+    flags |= std::regex::multiline;
+    pattern.remove_prefix(multiline_prefix.size());
+  }
+  return std::regex(pattern.begin(), pattern.end(), flags);
+}
+
 // === Matcher ===
 //
 // MSVC's std::regex is materially slow even for trivial literal patterns,
@@ -1533,10 +1547,7 @@ int run(const std::vector<std::string> &argv) {
     }
   } else {
     try {
-      matcher.re = std::regex(
-          args.pattern, args.case_sensitive
-                            ? std::regex::ECMAScript
-                            : (std::regex::ECMAScript | std::regex::icase));
+      matcher.re = compileRegex(args.pattern, args.case_sensitive);
     } catch (const std::exception &e) {
       std::cerr << "walker: search: bad regex: " << e.what() << "\n";
       return 2;

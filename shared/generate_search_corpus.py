@@ -2464,6 +2464,140 @@ def scenario_29_discovery_oddities():
     return scenario, files, combos
 
 
+def scenario_30_regex_anchors():
+    """Regex anchors (^, $), branch-local alternation (|), leading (?m), and escapes."""
+    scenario = "30-regex-anchors"
+    texts = [
+        "answer\nsecond",
+        "\nanswer",
+        "first\nanswer",
+        "answer\n",
+        "first\nanswer needle",
+        "answer\nanswer needle\nneedle",
+        "needle\nfirst answer",
+        "needle\nanswer answer\nneedle",
+        "literal ^answer and answer$",
+    ]
+    timestamps = [NOW_UNIX - (len(texts) - idx) * 1000 for idx in range(len(texts))]
+    files = {
+        "sid1.jsonl": [
+            assistant_text(timestamps[idx], f"msg_30_a{idx + 1}", text)
+            for idx, text in enumerate(texts)
+        ],
+    }
+
+    def anchor_combo(
+        description: str, pattern: str, expected_by_line: dict[int, list[list[int]]]
+    ) -> dict:
+        hits = []
+        for line_no in sorted(expected_by_line.keys(), reverse=True):
+            idx = line_no - 1
+            hits.append(
+                hit(
+                    session_id="sid1",
+                    cwd_slug=scenario,
+                    line_number=line_no,
+                    timestamp=iso(timestamps[idx]),
+                    role="assistant",
+                    snippet=texts[idx],
+                    match_offsets=expected_by_line[line_no],
+                )
+            )
+        return {
+            "description": description,
+            "pattern": pattern,
+            "flags": ["--regex", "--context", "0"],
+            "hits": hits,
+            "summary": summary(hits=len(hits), sessions_matched=1 if hits else 0),
+        }
+
+    combos = {
+        "leading_anchor": anchor_combo(
+            "Default ^ matches only subject start, not interior newlines.",
+            "^answer",
+            {1: [[0, 6]], 4: [[0, 6]], 6: [[0, 6]]},
+        ),
+        "trailing_anchor": anchor_combo(
+            "Default $ matches only subject end, not interior or trailing newlines.",
+            "answer$",
+            {2: [[1, 7]], 3: [[6, 12]], 7: [[13, 19]]},
+        ),
+        "leading_anchor_alternation": anchor_combo(
+            "^answer|needle anchors only the first branch and collects repeated hits.",
+            "^answer|needle",
+            {
+                1: [[0, 6]],
+                4: [[0, 6]],
+                5: [[13, 19]],
+                6: [[0, 6], [14, 20], [21, 27]],
+                7: [[0, 6]],
+                8: [[0, 6], [21, 27]],
+            },
+        ),
+        "trailing_anchor_alternation": anchor_combo(
+            "answer|needle$ anchors only the second branch and collects repeated hits.",
+            "answer|needle$",
+            {
+                1: [[0, 6]],
+                2: [[1, 7]],
+                3: [[6, 12]],
+                4: [[0, 6]],
+                5: [[6, 12], [13, 19]],
+                6: [[0, 6], [7, 13], [21, 27]],
+                7: [[13, 19]],
+                8: [[7, 13], [14, 20], [21, 27]],
+                9: [[9, 15], [20, 26]],
+            },
+        ),
+        "multiline_leading_anchor": anchor_combo(
+            "Leading (?m) lets ^ match at start-of-subject and after \\n.",
+            "(?m)^answer",
+            {
+                1: [[0, 6]],
+                2: [[1, 7]],
+                3: [[6, 12]],
+                4: [[0, 6]],
+                5: [[6, 12]],
+                6: [[0, 6], [7, 13]],
+                8: [[7, 13]],
+            },
+        ),
+        "multiline_trailing_anchor": anchor_combo(
+            "Leading (?m) lets $ match at end-of-subject and before \\n.",
+            "(?m)answer$",
+            {
+                1: [[0, 6]],
+                2: [[1, 7]],
+                3: [[6, 12]],
+                4: [[0, 6]],
+                6: [[0, 6]],
+                7: [[13, 19]],
+                8: [[14, 20]],
+            },
+        ),
+        "multiline_alternation": anchor_combo(
+            "Leading (?m) combines multiline branch-local anchors with repeated hits.",
+            "(?m)^answer|needle$",
+            {
+                1: [[0, 6]],
+                2: [[1, 7]],
+                3: [[6, 12]],
+                4: [[0, 6]],
+                5: [[6, 12], [13, 19]],
+                6: [[0, 6], [7, 13], [14, 20], [21, 27]],
+                7: [[0, 6]],
+                8: [[0, 6], [7, 13], [21, 27]],
+            },
+        ),
+        "escaped_anchors": anchor_combo(
+            "Escaped \\^ and \\$ match literal characters across alternation.",
+            r"\^answer|answer\$",
+            {9: [[8, 15], [20, 27]]},
+        ),
+    }
+    return scenario, files, combos
+
+
 def search_archive_01_archive_only():
     """A needle that lives only in a compressed archive transcript."""
     scenario = "01-archive-only"
@@ -2672,6 +2806,7 @@ SCENARIOS = [
     scenario_27_padded_time_args,
     scenario_28_regex_backtrack,
     scenario_29_discovery_oddities,
+    scenario_30_regex_anchors,
 ]
 
 MULTI_ROOT_SCENARIOS = [
@@ -3135,6 +3270,26 @@ def main() -> None:
                     role="assistant",
                     snippet="\nanswer",
                     match_offsets=[[0, 7]],
+                ),
+            ],
+            "summary": summary(hits=1, sessions_matched=1, roots_walked=2),
+        },
+        "leading_empty_anchor": {
+            "pattern": "^answer",
+            "hits": [],
+            "summary": summary(hits=0, sessions_matched=0, roots_walked=2),
+        },
+        "leading_empty_anchor_multiline": {
+            "pattern": "(?m)^answer",
+            "hits": [
+                hit(
+                    session_id=session_id,
+                    cwd_slug=codex_cwd,
+                    line_number=18,
+                    timestamp=iso(NOW_UNIX - 1800),
+                    role="assistant",
+                    snippet="\nanswer",
+                    match_offsets=[[1, 7]],
                 ),
             ],
             "summary": summary(hits=1, sessions_matched=1, roots_walked=2),

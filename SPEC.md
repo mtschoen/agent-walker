@@ -784,7 +784,7 @@ pattern is an error.
 
 | Flag | Default | Notes |
 | ---- | ------- | ----- |
-| `--regex` | false | Treat pattern as an RE2 regex (no lookaround/backreferences). |
+| `--regex` | false | Treat pattern as a regex (subject-only `^`/`$` by default; leading `(?m)` enables multiline anchors; no lookaround/backreferences). |
 | `--case-sensitive` | false | Default is case-insensitive (the usual recall case). |
 | `--role <user\|assistant\|both>` | both | Restrict by message role. |
 | `--since <t>` / `--until <t>` | none / now | RFC3339 timestamp or relative (`7d`, `12h`). |
@@ -992,15 +992,38 @@ mid-codepoint would emit invalid UTF-8 in `snippet`. The emitted `match_offsets`
 are byte offsets **within the snippet** (the matcher is re-run against the
 snippet text), not within the original message.
 
+**Regex semantics (`--regex`).** Across all four implementations:
+
+- By default, `^` and `$` match only at the start and end of the subject text
+  (message or snippet), never at interior newlines.
+- An explicit leading `(?m)` enables multiline mode so `^` matches at
+  start-of-subject or immediately after `\n`, and `$` matches at end-of-subject
+  or immediately before `\n`.
+- Alternation (`|`) scopes anchors to their branch (for example,
+  `^answer|needle` anchors only `answer` and `answer|needle$` anchors only
+  `needle`), and matching continues across all non-overlapping hits.
+- Escaped `\^` and `\$` match literal `^` and `$`.
+
+Cross-implementation boundary: leading `(?m)` is the portable multiline form
+(mid-pattern or scoped inline flag groups such as `foo|(?m)^bar`, `(?m:...)`,
+or `(?-m)` are rejected with exit 2 in C++ and Zig). Rust and Go use RE2; C++
+uses ECMAScript `std::regex` (compiled with `_REGEX_LEGACY_MULTILINE_MODE=0` on
+MSVC 14.50+ and `std::regex::multiline` when leading `(?m)` is present, where
+ECMAScript multiline mode also treats `\r`, U+2028, and U+2029 as line
+terminators); Zig implements a minimal matcher supporting `^`/`$`, top-level
+`|`, leading `(?m)`, character classes, escapes, and `*`/`+`/`?`, while
+rejecting grouping `(...)`, bounded repetition `{m,n}`, quantified anchors, and
+lookaround/backreferences with exit 2.
+
 Errors (exit 2, stderr diagnostic): empty pattern (`pattern must be
 non-empty`), unparseable regex (`bad regex: <why>`), unparseable
 `--since`/`--until` (`bad time: ...`), unreadable `--cwd` (`--cwd: ...`).
 Malformed JSONL lines are skipped, never a panic.
 
-Decided constraints: the regex surface is RE2 (no lookaround/backreferences)
-across all four impls; substring matching treats newlines as whitespace and
-regex honors an explicit `(?m)` in the pattern. No on-disk index, no semantic
-search, no mutation.
+Decided constraints: substring matching treats newlines as whitespace and
+`--regex` follows the portable anchor, alternation, and leading `(?m)` rules
+above across all four impls (no lookaround/backreferences). No on-disk index,
+no semantic search, no mutation.
 
 ## Session-search CLI
 

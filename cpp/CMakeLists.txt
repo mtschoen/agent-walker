@@ -44,6 +44,8 @@ if(MSVC)
     # /GL + /LTCG = whole-program optimization (MSVC's LTO). Already enabled.
     target_compile_options(walker PRIVATE /W3 $<$<CONFIG:Release>:/O2 /GL>)
     target_link_options(walker PRIVATE $<$<CONFIG:Release>:/LTCG>)
+    # Lock standard ECMAScript non-multiline ^/$ behavior on MSVC STL (LWG-2503).
+    target_compile_definitions(walker PRIVATE _REGEX_LEGACY_MULTILINE_MODE=0)
     # UTF-8 activeCodePage manifest: argv and narrow path APIs arrive UTF-8
     # (rust/go/zig get this for free via wide-char argv APIs).
     target_sources(walker PRIVATE walker.manifest)
@@ -75,6 +77,9 @@ option(WALKER_BUILD_TESTS "Build the native unit-test binary" OFF)
 if(WALKER_BUILD_TESTS)
     add_executable(walker_unit_tests tests/unit_tests.cpp)
     target_link_libraries(walker_unit_tests PRIVATE simdjson::simdjson libzstd_static)
+    if(MSVC)
+        target_compile_definitions(walker_unit_tests PRIVATE _REGEX_LEGACY_MULTILINE_MODE=0)
+    endif()
     if(WALKER_COVERAGE)
         target_compile_options(walker_unit_tests PRIVATE -fprofile-instr-generate -fcoverage-mapping -O0 -g)
         target_link_options(walker_unit_tests PRIVATE -fprofile-instr-generate -fcoverage-mapping)

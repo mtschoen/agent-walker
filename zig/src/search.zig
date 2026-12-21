@@ -254,11 +254,11 @@ fn writeStderrFmt(alloc: Allocator, comptime fmt: []const u8, args: anytype) voi
 
 // ─── Minimal regex / literal matcher ─────────────────────────────────────────
 //
-// Compile pattern to a flat sequence of Items (Atom + Quantifier). Match is a
-// simple backtracking walker. Sufficient for the conformance fixtures
-// (`needle`, `foo\d+`) plus common escape classes; does NOT implement groups,
-// alternation, anchors, lookaround. That matches the documented scope —
-// production callers needing PCRE features should use the Rust or C++ binary.
+// Compile pattern to top-level alternation branches of Items (Atom + Quantifier)
+// with an optional leading `(?m)` multiline flag. Match is a simple backtracking
+// walker supporting anchors (`^`/`$`), top-level alternation (`|`), leading
+// `(?m)`, character classes, escapes, and `*`/`+`/`?`; does NOT implement
+// grouping `(...)`, bounded repetition `{m,n}`, or lookaround/backreferences.
 
 const Class = enum { digit, non_digit, word, non_word, space, non_space };
 
@@ -285,17 +285,23 @@ const Atom = union(enum) {
 
 const Quant = enum { one, opt, star, plus };
 
-const Item = struct {
-    atom: Atom,
-    quant: Quant,
+const Item = union(enum) {
+    anchor_start,
+    anchor_end,
+    match: struct {
+        atom: Atom,
+        quant: Quant,
+    },
 };
 
 const Program = struct {
-    items: []Item,
+    branches: [][]Item,
+    multiline: bool,
     alloc: Allocator,
 
     fn deinit(self: *Program) void {
-        self.alloc.free(self.items);
+        for (self.branches) |branch| self.alloc.free(branch);
+        self.alloc.free(self.branches);
     }
 };
 
@@ -336,17 +342,29 @@ fn compilePattern(alloc: Allocator, raw_pattern: []const u8, regex_mode: bool, c
             .alloc = alloc,
         };
     }
-    const items = try compileRegex(alloc, raw_pattern, case_sensitive);
+    const prog = try compileRegex(alloc, raw_pattern, case_sensitive);
     return Pattern{
         .mode = .regex,
         .literal_needle = &.{},
         .case_sensitive = case_sensitive,
-        .program = .{ .items = items, .alloc = alloc },
+        .program = prog,
         .alloc = alloc,
     };
 }
 
-fn compileRegex(alloc: Allocator, src: []const u8, case_sensitive: bool) ![]Item {
+fn compileRegex(alloc: Allocator, raw_src: []const u8, case_sensitive: bool) !Program {
+    var multiline = false;
+    var src = raw_src;
+    if (std.mem.startsWith(u8, src, "(?m)")) {
+        multiline = true;
+        src = src[4..];
+    }
+
+    var branches: std.ArrayList([]Item) = .empty;
+    errdefer {
+        for (branches.items) |branch| alloc.free(branch);
+        branches.deinit(alloc);
+    }
     var items: std.ArrayList(Item) = .empty;
     errdefer items.deinit(alloc);
 
@@ -354,7 +372,11 @@ fn compileRegex(alloc: Allocator, src: []const u8, case_sensitive: bool) ![]Item
     while (i < src.len) {
         var atom: Atom = undefined;
         const c = src[i];
-        if (c == '\\') {
+        if (c == '|') {
+            try branches.append(alloc, try items.toOwnedSlice(alloc));
+            i += 1;
+            continue;
+        } else if (c == '\\') {
             if (i + 1 >= src.len) return error.BadEscape;
             const esc = src[i + 1];
             switch (esc) {
@@ -373,12 +395,16 @@ fn compileRegex(alloc: Allocator, src: []const u8, case_sensitive: bool) ![]Item
         } else if (c == '.') {
             atom = .dot;
             i += 1;
-        } else if (c == '(' or c == ')' or c == '|' or c == '{' or c == '}') {
-            // Grouping/alternation/bounded-repetition not supported by this
-            // hand-rolled engine. Per SPEC.md §"Search subcommand" the regex
-            // surface is RE2; rather than silently treat these as literals
-            // (parity bug — Rust/C++/Go all reject them), emit a parse error
-            // that maps to exit 2 in run().
+        } else if (c == '^' or c == '$') {
+            i += 1;
+            if (i < src.len and (src[i] == '*' or src[i] == '+' or src[i] == '?')) {
+                return error.UnsupportedMetachar;
+            }
+            try items.append(alloc, if (c == '^') .anchor_start else .anchor_end);
+            continue;
+        } else if (c == '(' or c == ')' or c == '{' or c == '}') {
+            // Grouping and bounded repetition are not supported by this
+            // hand-rolled engine; reject with exit 2 in run().
             return error.UnsupportedMetachar;
         } else if (c == '[') {
             var cls = CharClass{ .negated = false };
@@ -452,9 +478,14 @@ fn compileRegex(alloc: Allocator, src: []const u8, case_sensitive: bool) ![]Item
                 else => {},
             }
         }
-        try items.append(alloc, .{ .atom = atom, .quant = q });
+        try items.append(alloc, .{ .match = .{ .atom = atom, .quant = q } });
     }
-    return items.toOwnedSlice(alloc);
+    try branches.append(alloc, try items.toOwnedSlice(alloc));
+    return Program{
+        .branches = try branches.toOwnedSlice(alloc),
+        .multiline = multiline,
+        .alloc = alloc,
+    };
 }
 
 fn atomMatch(atom: Atom, b: u8, case_sensitive: bool) bool {
@@ -475,39 +506,50 @@ fn atomMatch(atom: Atom, b: u8, case_sensitive: bool) bool {
 
 // Try to match items[idx..] at text[pos..]. Returns end position on success,
 // null on failure. Greedy quantifiers backtrack one byte at a time.
-fn matchHere(items: []const Item, idx: usize, text: []const u8, pos: usize, case_sensitive: bool) ?usize {
+fn matchHere(items: []const Item, idx: usize, text: []const u8, pos: usize, case_sensitive: bool, multiline: bool) ?usize {
     if (idx == items.len) return pos;
-    const it = items[idx];
-    switch (it.quant) {
-        .one => {
-            if (pos >= text.len) return null;
-            if (!atomMatch(it.atom, text[pos], case_sensitive)) return null;
-            return matchHere(items, idx + 1, text, pos + 1, case_sensitive);
+    switch (items[idx]) {
+        .anchor_start => {
+            const ok = pos == 0 or (multiline and text[pos - 1] == '\n');
+            if (!ok) return null;
+            return matchHere(items, idx + 1, text, pos, case_sensitive, multiline);
         },
-        .opt => {
-            if (pos < text.len and atomMatch(it.atom, text[pos], case_sensitive)) {
-                if (matchHere(items, idx + 1, text, pos + 1, case_sensitive)) |e| return e;
-            }
-            return matchHere(items, idx + 1, text, pos, case_sensitive);
+        .anchor_end => {
+            const ok = pos == text.len or (multiline and text[pos] == '\n');
+            if (!ok) return null;
+            return matchHere(items, idx + 1, text, pos, case_sensitive, multiline);
         },
-        .star => {
-            var end = pos;
-            while (end < text.len and atomMatch(it.atom, text[end], case_sensitive)) end += 1;
-            while (true) {
-                if (matchHere(items, idx + 1, text, end, case_sensitive)) |e| return e;
+        .match => |it| switch (it.quant) {
+            .one => {
+                if (pos >= text.len) return null;
+                if (!atomMatch(it.atom, text[pos], case_sensitive)) return null;
+                return matchHere(items, idx + 1, text, pos + 1, case_sensitive, multiline);
+            },
+            .opt => {
+                if (pos < text.len and atomMatch(it.atom, text[pos], case_sensitive)) {
+                    if (matchHere(items, idx + 1, text, pos + 1, case_sensitive, multiline)) |e| return e;
+                }
+                return matchHere(items, idx + 1, text, pos, case_sensitive, multiline);
+            },
+            .star => {
+                var end = pos;
+                while (end < text.len and atomMatch(it.atom, text[end], case_sensitive)) end += 1;
+                while (true) {
+                    if (matchHere(items, idx + 1, text, end, case_sensitive, multiline)) |e| return e;
+                    if (end == pos) return null;
+                    end -= 1;
+                }
+            },
+            .plus => {
+                var end = pos;
+                while (end < text.len and atomMatch(it.atom, text[end], case_sensitive)) end += 1;
                 if (end == pos) return null;
-                end -= 1;
-            }
-        },
-        .plus => {
-            var end = pos;
-            while (end < text.len and atomMatch(it.atom, text[end], case_sensitive)) end += 1;
-            if (end == pos) return null;
-            while (true) {
-                if (matchHere(items, idx + 1, text, end, case_sensitive)) |e| return e;
-                if (end == pos + 1) return null;
-                end -= 1;
-            }
+                while (true) {
+                    if (matchHere(items, idx + 1, text, end, case_sensitive, multiline)) |e| return e;
+                    if (end == pos + 1) return null;
+                    end -= 1;
+                }
+            },
         },
     }
 }
@@ -548,7 +590,14 @@ fn findAllMatches(alloc: Allocator, pattern: *const Pattern, text: []const u8) !
     const prog = pattern.program orelse return out.toOwnedSlice(alloc);
     var pos: usize = 0;
     while (pos <= text.len) {
-        if (matchHere(prog.items, 0, text, pos, pattern.case_sensitive)) |end_pos| {
+        var matched_end: ?usize = null;
+        for (prog.branches) |branch| {
+            if (matchHere(branch, 0, text, pos, pattern.case_sensitive, prog.multiline)) |end_pos| {
+                matched_end = end_pos;
+                break;
+            }
+        }
+        if (matched_end) |end_pos| {
             try out.append(alloc, .{ pos, end_pos });
             pos = if (end_pos == pos) end_pos + 1 else end_pos;
         } else {
@@ -2816,4 +2865,82 @@ test "directory selection keeps codex files and checks the rest" {
     const alpha = try testFilter(alloc, "/work/alpha");
     try std.testing.expect(transcriptRecordsDirectory(std.testing.allocator, transcript, alpha));
     try std.testing.expect(!transcriptRecordsDirectory(std.testing.allocator, never_read, alpha));
+}
+
+test "regex anchors, alternation, and leading (?m) match RE2 semantics" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Subject-only ^ and $ ignore interior newlines.
+    var p_start = try compilePattern(std.testing.allocator, "^answer", true, false);
+    defer p_start.deinit();
+    try std.testing.expectEqualSlices([2]usize, &.{.{ 0, 6 }}, try findAllMatches(alloc, &p_start, "answer\nsecond"));
+    try std.testing.expectEqual(@as(usize, 0), (try findAllMatches(alloc, &p_start, "\nanswer")).len);
+
+    var p_end = try compilePattern(std.testing.allocator, "answer$", true, false);
+    defer p_end.deinit();
+    try std.testing.expectEqualSlices([2]usize, &.{.{ 6, 12 }}, try findAllMatches(alloc, &p_end, "first\nanswer"));
+    try std.testing.expectEqual(@as(usize, 0), (try findAllMatches(alloc, &p_end, "answer\n")).len);
+
+    // Leading (?m) enables line-boundary anchors and honors case sensitivity.
+    var p_ml_start = try compilePattern(std.testing.allocator, "(?m)^answer", true, false);
+    defer p_ml_start.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{ .{ 0, 6 }, .{ 7, 13 } },
+        try findAllMatches(alloc, &p_ml_start, "Answer\nanswer"),
+    );
+    var p_ml_start_cs = try compilePattern(std.testing.allocator, "(?m)^answer", true, true);
+    defer p_ml_start_cs.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{.{ 7, 13 }},
+        try findAllMatches(alloc, &p_ml_start_cs, "Answer\nanswer"),
+    );
+
+    var p_ml_end = try compilePattern(std.testing.allocator, "(?m)answer$", true, false);
+    defer p_ml_end.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{ .{ 0, 6 }, .{ 7, 13 } },
+        try findAllMatches(alloc, &p_ml_end, "answer\nAnswer"),
+    );
+
+    // Top-level alternation keeps anchors branch-local and chooses leftmost-first.
+    var p_alt_start = try compilePattern(std.testing.allocator, "^answer|needle", true, false);
+    defer p_alt_start.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{ .{ 0, 6 }, .{ 14, 20 }, .{ 21, 27 } },
+        try findAllMatches(alloc, &p_alt_start, "answer\nanswer needle\nneedle"),
+    );
+
+    var p_alt_end = try compilePattern(std.testing.allocator, "answer|needle$", true, false);
+    defer p_alt_end.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{ .{ 7, 13 }, .{ 14, 20 }, .{ 21, 27 } },
+        try findAllMatches(alloc, &p_alt_end, "needle\nanswer answer\nneedle"),
+    );
+
+    var p_leftmost = try compilePattern(std.testing.allocator, "a|ab", true, true);
+    defer p_leftmost.deinit();
+    try std.testing.expectEqualSlices([2]usize, &.{.{ 0, 1 }}, try findAllMatches(alloc, &p_leftmost, "ab"));
+
+    // Escaped metachars and alternation inside character classes stay literal.
+    var p_esc = try compilePattern(std.testing.allocator, "\\^answer|answer\\$|\\|", true, false);
+    defer p_esc.deinit();
+    try std.testing.expectEqualSlices(
+        [2]usize,
+        &.{ .{ 0, 7 }, .{ 8, 9 }, .{ 10, 17 } },
+        try findAllMatches(alloc, &p_esc, "^answer | answer$"),
+    );
+
+    // Unsupported forms reject with UnsupportedMetachar and free prior branches.
+    try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "^*", false));
+    try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "$+", false));
+    try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "^?", false));
+    try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "foo(?m)bar", false));
+    try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "a|(", false));
 }

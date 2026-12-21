@@ -1737,6 +1737,49 @@ void test_cwd_directory_selection() {
   fs::remove_all(dir);
 }
 
+void test_search_regex_anchors_and_multiline() {
+  using Pairs = std::vector<std::pair<size_t, size_t>>;
+  auto run_regex = [](std::string_view pattern, bool case_sensitive,
+                      std::string_view text) {
+    walker::search::Matcher m;
+    m.is_regex = true;
+    m.case_sensitive = case_sensitive;
+    m.re = walker::search::compileRegex(pattern, case_sensitive);
+    return m.find_all(text);
+  };
+
+  expect(run_regex("^answer", false, "answer\nsecond") == Pairs{{0, 6}},
+         "subject-only ^ matches at start");
+  expect(run_regex("^answer", false, "\nanswer").empty(),
+         "subject-only ^ does not match after newline");
+  expect(run_regex("answer$", false, "first\nanswer") == Pairs{{6, 12}},
+         "subject-only $ matches at end");
+  expect(run_regex("answer$", false, "answer\n").empty(),
+         "subject-only $ does not match before trailing newline");
+  expect(run_regex("^answer|needle", false, "answer\nanswer needle\nneedle") ==
+             Pairs{{0, 6}, {14, 20}, {21, 27}},
+         "branch-local ^ keeps repeated hits in second branch");
+  expect(run_regex("answer|needle$", false, "needle\nanswer answer\nneedle") ==
+             Pairs{{7, 13}, {14, 20}, {21, 27}},
+         "branch-local $ keeps repeated hits in first branch");
+  expect(run_regex("(?m)^answer", false, "Answer\nanswer") ==
+             Pairs{{0, 6}, {7, 13}},
+         "leading (?m) enables multiline ^ (case-insensitive)");
+  expect(run_regex("(?m)^answer", true, "Answer\nanswer") == Pairs{{7, 13}},
+         "leading (?m) honors --case-sensitive");
+  expect(run_regex("(?m)answer$", false, "answer\nAnswer") ==
+             Pairs{{0, 6}, {7, 13}},
+         "leading (?m) enables multiline $");
+
+  bool threw = false;
+  try {
+    (void)walker::search::compileRegex("foo(?m)bar", false);
+  } catch (const std::regex_error &) {
+    threw = true;
+  }
+  expect(threw, "mid-pattern (?m) throws std::regex_error");
+}
+
 } // namespace
 
 int main() {
@@ -1772,6 +1815,7 @@ int main() {
   test_cwd_case_folding();
   test_cwd_relative_and_errors();
   test_cwd_directory_selection();
+  test_search_regex_anchors_and_multiline();
   test_archive_name_classification();
   test_archive_root_expansion_is_sorted();
   test_load_transcript_inflates_and_rejects();
