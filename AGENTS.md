@@ -97,9 +97,10 @@ If you change a fixture, regenerate the expected files via the matching
 
 ## Linting / static analysis
 
-CI runs `ruff check --no-cache .` and `aislop ci .` independently of the Linux
-and Windows test jobs, which wait only for implementation selection. The
-per-implementation commands below remain the deeper language-specific checks:
+CI runs `ruff check --no-cache .`, module-scoped `golangci-lint` in `go/`, and
+`aislop ci .` independently of the Linux and Windows test jobs, which wait only
+for implementation selection. The per-implementation commands below remain the
+deeper language-specific checks:
 
 - **C++** - `clang-tidy` against the compile DB, scoped to our TUs; the
   `\.hpp$` header filter admits our `.hpp` headers and drops most

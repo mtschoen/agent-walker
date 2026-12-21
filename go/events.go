@@ -257,5 +257,5 @@ func runEvents(rawArgs []string) {
 	for i := range records {
 		_ = enc.Encode(&records[i])
 	}
-	out.Flush()
+	_ = out.Flush()
 }

@@ -168,7 +168,7 @@ func acceptPaceHourlyLine(line []byte, settings paceHourlySettings, seenIDs map[
 	if turn.model != "" {
 		*carriedModel = turn.model
 	}
-	if settings.pool != "" && !(turn.isAntigravity && poolForModel(*carriedModel) == settings.pool) {
+	if settings.pool != "" && (!turn.isAntigravity || poolForModel(*carriedModel) != settings.pool) {
 		return 0, 0, false
 	}
 	hours := math.Floor((parsedTimestamp - settings.winStartUnix) / 3600.0)
@@ -213,7 +213,7 @@ func formatPaceHourlyOutput(hourly []float64, winStartUnix float64, filesWalked,
 		builder.WriteString(strconv.FormatFloat(cost, 'f', 6, 64))
 	}
 	builder.WriteString(`],"win_start":`)
-	builder.WriteString(fmt.Sprintf("%.17g", winStartUnix))
+	builder.WriteString(strconv.FormatFloat(winStartUnix, 'g', 17, 64))
 	builder.WriteString(`,"buckets":`)
 	builder.WriteString(strconv.Itoa(len(hourly)))
 	builder.WriteString(`,"files_walked":`)

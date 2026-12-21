@@ -198,7 +198,7 @@ func findLatestInPath(path string) (*beaconWithTimestamp, bool) {
 	if err != nil {
 		return nil, false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
 	buf := make([]byte, 0, 64*1024)
@@ -289,7 +289,7 @@ func findLatestFromTail(path string, chunkSize int) (*beaconWithTimestamp, bool)
 	if err != nil {
 		return nil, false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, false
@@ -311,7 +311,7 @@ func collectSessionEventsInPath(path string) sessionEvents {
 	if err != nil {
 		return out
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
 	buf := make([]byte, 0, 64*1024)

@@ -259,7 +259,9 @@ func captureStdout(t *testing.T, run func()) string {
 		captured <- string(content)
 	}()
 	run()
-	writer.Close()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return <-captured
 }
 

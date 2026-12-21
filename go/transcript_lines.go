@@ -34,7 +34,7 @@ func forEachTranscriptLine(path string, visit func(line []byte)) {
 	if err != nil {
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	forEachLine(file, visit)
 }
 

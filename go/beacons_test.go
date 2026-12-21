@@ -443,8 +443,11 @@ func mustEncodeZstd(t *testing.T, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer enc.Close()
-	return enc.EncodeAll(data, nil)
+	encoded := enc.EncodeAll(data, nil)
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 type failingReaderAt struct{}
@@ -677,7 +680,7 @@ func TestFastPathNeverOpensDecoysOrReadsTargetPrefix(t *testing.T) {
 			if err != nil {
 				return nil, false
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			info, err := f.Stat()
 			if err != nil {
 				return nil, false

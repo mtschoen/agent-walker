@@ -303,7 +303,7 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 	if err != nil {
 		return nil
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var out []searchMsg
 	scanner := bufio.NewScanner(file)
 	buf := make([]byte, 0, 64*1024)
@@ -906,7 +906,7 @@ func searchReadFirstLine(path string) []byte {
 	if err != nil {
 		return nil
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	return searchReadFirstLineFrom(file)
 }
 

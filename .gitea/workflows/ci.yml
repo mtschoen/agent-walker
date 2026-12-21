@@ -48,11 +48,13 @@ jobs:
           fi
           echo "AISLOP_FORK_COMMIT=$commit" >> "$GITHUB_ENV"
 
-      - name: Put the baked Node on PATH
+      - name: Put the baked Node and Go on PATH
         shell: bash
         run: |
-          bash ci/baked-toolchain.sh node
-          grep -qx 'node=true' "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake node" >&2; exit 1; }
+          bash ci/baked-toolchain.sh node go
+          for tool in node go; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
+          done
 
       - name: Build aislop (pinned fork commit)
         # Cloned outside the workspace so aislop does not scan the fork's own source.
@@ -73,6 +75,16 @@ jobs:
 
       - name: Run Python lint
         run: ruff check --no-cache .
+
+      - name: Run Go lint
+        working-directory: go
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          go version
+          golangci-lint --version
+          golangci-lint run --show-stats=true ./...
 
       - name: Run aislop quality gate
         run: node "$RUNNER_TEMP/aislop/dist/cli.js" ci .

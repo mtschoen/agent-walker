@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -169,6 +171,68 @@ class BakedToolchainTests(unittest.TestCase):
                     returncode, _stdout, _stderr, output_content, path_content = (
                         self.run_script(
                             ["node"],
+                            image_environment=image_environment_path,
+                        )
+                    )
+                    self.assertEqual(returncode, 0)
+                    self.assertEqual(output_content, expected_output)
+                    self.assertEqual(path_content, expected_path)
+
+    def test_detects_baked_go(self) -> None:
+        cases = [
+            (
+                "matching",
+                (
+                    "FLEET_GO_VERSION=1.27.2\n"
+                    "function /opt/fleet/go-1.27.2/bin/go() {\n"
+                    "  printf 'go version go1.27.2 linux/amd64\\n'\n"
+                    "  return 0\n"
+                    "}\n"
+                ),
+                "go=true\n",
+                "/opt/fleet/go-1.27.2/bin\n",
+            ),
+            (
+                "mismatched",
+                (
+                    "FLEET_GO_VERSION=1.27.2\n"
+                    "function /opt/fleet/go-1.27.2/bin/go() {\n"
+                    "  printf 'go version go1.26.0 linux/amd64\\n'\n"
+                    "  return 0\n"
+                    "}\n"
+                ),
+                "go=false\n",
+                "",
+            ),
+            (
+                "missing",
+                "FLEET_GO_VERSION=99.99.99\n",
+                "go=false\n",
+                "",
+            ),
+            (
+                "nonzero_exit",
+                (
+                    "FLEET_GO_VERSION=1.27.2\n"
+                    "function /opt/fleet/go-1.27.2/bin/go() {\n"
+                    "  printf 'go version go1.27.2 linux/amd64\\n'\n"
+                    "  return 1\n"
+                    "}\n"
+                ),
+                "go=false\n",
+                "",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_environment_path = Path(temporary_directory) / "image.env"
+            for case_name, environment_content, expected_output, expected_path in cases:
+                with self.subTest(case_name=case_name):
+                    image_environment_path.write_text(
+                        environment_content, encoding="utf-8"
+                    )
+                    returncode, _stdout, _stderr, output_content, path_content = (
+                        self.run_script(
+                            ["go"],
                             image_environment=image_environment_path,
                         )
                     )
@@ -430,6 +494,160 @@ class BakedToolchainTests(unittest.TestCase):
         self.assertEqual(returncode, 0)
         self.assertEqual(output_content, "zstd_source=false\nsimdjson_source=false\n")
         self.assertEqual(self.last_environment_content, "")
+
+
+class QualityGoLintWorkflowTests(unittest.TestCase):
+    @staticmethod
+    def _quality_job() -> str:
+        workflow = (REPO_ROOT / ".gitea" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        after_quality = workflow.split("  quality:\n", 1)[1]
+        return after_quality.split("\n  detect-changes:\n", 1)[0]
+
+    @classmethod
+    def _extract_step(cls, step_name: str) -> str:
+        quality = cls._quality_job()
+        after_step = quality.split(f"- name: {step_name}\n", 1)[1]
+        return after_step.split("\n      - ", 1)[0]
+
+    @staticmethod
+    def _extract_run_script(step: str) -> str:
+        return textwrap.dedent(step.split("run: |\n", 1)[1])
+
+    @staticmethod
+    def _write_executable(path: Path, body: str) -> None:
+        path.write_text(body, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def test_quality_workflow_wires_baked_go_and_module_scoped_lint(self) -> None:
+        quality = self._quality_job()
+        toolchain_step = self._extract_step("Put the baked Node and Go on PATH")
+        self.assertIn("bash ci/baked-toolchain.sh node go", toolchain_step)
+        self.assertIn("for tool in node go;", toolchain_step)
+
+        go_lint_step = self._extract_step("Run Go lint")
+        self.assertIn("working-directory: go", go_lint_step)
+        self.assertIn("GOTOOLCHAIN: local", go_lint_step)
+        self.assertIn("GOFLAGS: -mod=readonly", go_lint_step)
+        self.assertIn("go version", go_lint_step)
+        self.assertIn("golangci-lint --version", go_lint_step)
+        self.assertIn("golangci-lint run --show-stats=true ./...", go_lint_step)
+
+        aislop_step = self._extract_step("Run aislop quality gate")
+        self.assertIn('node "$RUNNER_TEMP/aislop/dist/cli.js" ci .', aislop_step)
+        self.assertNotIn("actions/setup-go", quality)
+
+    @unittest.skipUnless(os.name == "posix", "exercises bash workflow step")
+    def test_baked_toolchain_step_fails_when_go_is_missing(self) -> None:
+        step_script = self._extract_run_script(
+            self._extract_step("Put the baked Node and Go on PATH")
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            tmp = Path(temporary_directory)
+            image_env = tmp / "image.env"
+            image_env.write_text(
+                "FLEET_NODE_VERSION=24.11.0\n"
+                "function /opt/fleet/node-24.11.0/bin/node() {\n"
+                "  printf 'v24.11.0\\n'\n"
+                "  return 0\n"
+                "}\n"
+                "FLEET_GO_VERSION=99.99.99\n",
+                encoding="utf-8",
+            )
+            github_output = tmp / "github_output"
+            github_path = tmp / "github_path"
+            github_output.touch()
+            github_path.touch()
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "FLEET_IMAGE_ENV": str(image_env),
+                "GITHUB_OUTPUT": str(github_output),
+                "GITHUB_PATH": str(github_path),
+            }
+            completed = run_captured(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step_script],
+                cwd=str(REPO_ROOT),
+                env=env,
+                timeout=HANG_GUARD_SECONDS,
+            )
+            self.assertNotEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertIn("go", completed.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "exercises bash workflow step")
+    def test_go_lint_step_handoff_and_failure_modes(self) -> None:
+        step_script = self._extract_run_script(self._extract_step("Run Go lint"))
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            go_dir = base / "go"
+            go_dir.mkdir()
+            go_bin = base / "go-bin"
+            go_bin.mkdir()
+            lint_bin = base / "lint-bin"
+            lint_bin.mkdir()
+            self._write_executable(
+                go_bin / "go",
+                "#!/bin/sh\nprintf 'go version go1.27.2 linux/amd64\\n'\n",
+            )
+            self._write_executable(
+                lint_bin / "golangci-lint",
+                "#!/bin/sh\n"
+                'if [ "$1" = "--version" ]; then\n'
+                "  printf 'golangci-lint has version 2.15.0 built with go1.27.0\\n'\n"
+                "  exit 0\n"
+                "fi\n"
+                'command -v go >/dev/null || { echo "go missing on PATH" >&2; exit 2; }\n'
+                'case "$PWD" in */go) ;; *) echo "bad cwd: $PWD" >&2; exit 2 ;; esac\n'
+                '[ "${GOTOOLCHAIN:-}" = "local" ] || { echo "bad GOTOOLCHAIN" >&2; exit 2; }\n'
+                '[ "${GOFLAGS:-}" = "-mod=readonly" ] || { echo "bad GOFLAGS" >&2; exit 2; }\n'
+                'if [ "${STUB_LINT_MODE:-ok}" = "startup_error" ]; then\n'
+                '  echo "Error: Go language version mismatch" >&2\n'
+                "  exit 3\n"
+                "fi\n"
+                'if [ "${STUB_LINT_MODE:-ok}" = "findings" ]; then\n'
+                '  echo "main.go:1:1: lint finding (errcheck)"\n'
+                "  exit 1\n"
+                "fi\n"
+                'printf "0 issues.\\n"\n',
+            )
+            base_env = {
+                "GOTOOLCHAIN": "local",
+                "GOFLAGS": "-mod=readonly",
+            }
+            cases = [
+                ("pass_with_path_handoff", f"{go_bin}:{lint_bin}", "ok", 0),
+                ("missing_go_on_path", str(lint_bin), "ok", None),
+                ("golangci_lint_absent", str(go_bin), "ok", None),
+                ("golangci_lint_startup_failure", f"{go_bin}:{lint_bin}", "startup_error", 3),
+                ("golangci_lint_findings", f"{go_bin}:{lint_bin}", "findings", 1),
+            ]
+            bash_bin = shutil.which("bash") or "/bin/bash"
+            for case_name, path_value, mode, expected_code in cases:
+                with self.subTest(case_name=case_name):
+                    env = {**base_env, "PATH": path_value, "STUB_LINT_MODE": mode}
+                    completed = run_captured(
+                        [
+                            bash_bin,
+                            "--noprofile",
+                            "--norc",
+                            "-eo",
+                            "pipefail",
+                            "-c",
+                            step_script,
+                        ],
+                        cwd=str(go_dir),
+                        env=env,
+                        timeout=HANG_GUARD_SECONDS,
+                    )
+                    if expected_code == 0:
+                        self.assertEqual(completed.returncode, 0, completed.stderr)
+                        self.assertIn("go version go1.27.2", completed.stdout)
+                        self.assertIn("golangci-lint has version 2.15.0", completed.stdout)
+                        self.assertIn("0 issues.", completed.stdout)
+                    elif expected_code is not None:
+                        self.assertEqual(completed.returncode, expected_code, completed.stdout + completed.stderr)
+                    else:
+                        self.assertNotEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
 
 if __name__ == "__main__":
