@@ -1,0 +1,2 @@
+{"type": "metadata", "protocol_version": "1.4", "created_at": 1778407200000}
+{"type": "context.append_message", "message": {"role": "user", "content": "kimi-legacy-marker bare string"}, "time": 1778407200000}

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Provider-aware historical agent-session search CLI.
 
-Claude Code, Codex and Qwen Code search use the native agent-walker binary.
-OpenCode search reads
+Claude Code, Codex, Qwen Code, and Kimi Code search use the native agent-walker
+binary. OpenCode search reads
 its SQLite database through the sibling opencode_search module. Cost, event,
 and beacon modes remain Claude-only.
 
@@ -145,7 +145,8 @@ def _run_search(arguments: list[str]) -> dict[str, Any]:
 
 def _search_arguments(
     options: SearchOptions,
-    transcript_format: Literal["claude-code", "codex", "qwen-code"] | None = None,
+    transcript_format: Literal["claude-code", "codex", "qwen-code", "kimi-code"]
+    | None = None,
 ) -> list[str]:
     arguments: list[str] = [options.pattern]
     if options.regex:
@@ -249,12 +250,17 @@ def _run_agent_search(
     providers: list[str] | None,
 ) -> dict[str, Any]:
     selected = (
-        ["claude", "codex", "qwen", "opencode"] if providers is None else providers
+        ["claude", "codex", "qwen", "kimi", "opencode"]
+        if providers is None
+        else providers
     )
-    native_formats: dict[str, Literal["claude-code", "codex", "qwen-code"]] = {
+    native_formats: dict[
+        str, Literal["claude-code", "codex", "qwen-code", "kimi-code"]
+    ] = {
         "claude": "claude-code",
         "codex": "codex",
         "qwen": "qwen-code",
+        "kimi": "kimi-code",
     }
     unknown = sorted(set(selected) - {*native_formats, "opencode"})
     if unknown:
@@ -319,14 +325,17 @@ def _run_agent_search(
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-walker-search",
-        description="Search historical Claude Code, Codex, Qwen Code, and OpenCode sessions.",
+        description=(
+            "Search historical Claude Code, Codex, Qwen Code, Kimi Code, "
+            "and OpenCode sessions."
+        ),
     )
     parser.add_argument("--query", required=True, help="substring or RE2 regex")
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=("claude", "codex", "qwen", "opencode"),
-        help="providers to search; default is all four",
+        choices=("claude", "codex", "qwen", "kimi", "opencode"),
+        help="providers to search; default is all five",
     )
     for flag, help_text in (
         ("--regex", "treat query as regex"),

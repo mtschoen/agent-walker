@@ -39,6 +39,7 @@ from typing import Callable, Literal, overload
 
 from generate_search_corpus import (
     build_opencode_database,
+    generate_kimi,
     generate_qwen,
     write_cwd_provider_fixtures,
 )
@@ -1354,6 +1355,310 @@ def check_search_qwen(lang: str, binary: Path) -> bool:
     return all_ok
 
 
+def kimi_search_cases(primary: Path, expected: dict) -> list:
+    return [
+        ("implicit", "kimi-needle", [], 2, 8),
+        ("cwd", "kimi-needle", ["--cwd", "/work/kimi-project"], 2, 3),
+        (
+            "cwd-legacy-workdir",
+            "kimi-legacy-marker",
+            ["--cwd", "/work/kimi-legacy"],
+            1,
+            1,
+        ),
+        (
+            "cwd-index-fallback",
+            "kimi-badstate-marker",
+            ["--cwd", "/work/kimi-index-fallback"],
+            1,
+            1,
+        ),
+        (
+            "cwd-nostate-miss",
+            "kimi-nostate-marker",
+            ["--cwd", "/work/kimi-project"],
+            0,
+            3,
+        ),
+        ("nostate-unfiltered", "kimi-nostate-marker", [], 1, 8),
+        ("multi-agent", "kimi-shared-session", [], 2, 8),
+        ("repeat-prompt", "kimi-repeat prompt", [], 2, 8),
+        ("fallback-state-id", "kimi-fallback-state-marker", [], 1, 8),
+        ("fallback-suffix-id", "kimi-fallback-suffix-marker", [], 1, 8),
+        ("user", "kimi-needle", ["--role", "user"], 1, 8),
+        ("assistant", "kimi-needle", ["--role", "assistant"], 1, 8),
+        (
+            "until",
+            "kimi-needle",
+            ["--until", expected["canonical_hits"][1]["timestamp"]],
+            1,
+            8,
+        ),
+        ("since-mtime", "kimi-legacy-marker", ["--since", "59m"], 0, 7),
+        ("undated-unfiltered", "kimi-undated", [], 2, 8),
+        ("undated-since-skipped", "kimi-undated", ["--since", "24h"], 0, 8),
+        ("regex", "kimi-needle.*", ["--regex"], 2, 8),
+        ("case", "KIMI-NEEDLE", ["--case-sensitive"], 0, 8),
+        ("case-fold", "KIMI-NEEDLE", [], 2, 8),
+        ("excluded", "excluded-kimi", [], 0, 8),
+        ("excluded-reasoning", "excluded-reasoning", [], 0, 8),
+        (
+            "excluded-tools",
+            "excluded-kimi",
+            ["--include-tool-blocks", "--include-queue-ops"],
+            0,
+            8,
+        ),
+        ("unicode", "café", [], 1, 8),
+        ("limit", "kimi-needle", ["--limit", "1"], 1, 8),
+        ("count", "kimi-needle", ["--count-only"], 2, 8),
+        ("explicit-primary", "kimi-needle", ["--projects-root", str(primary)], 0, 0),
+    ]
+
+
+def _verify_kimi_case(name, hits, summary_record, kimi_root, expected) -> bool:
+    validators = {
+        "implicit": lambda: (
+            [
+                strip_search_hit(dict(hit, context_before=[], context_after=[]))
+                for hit in hits
+            ]
+            == expected["canonical_hits"]
+            and all(
+                hit["host_root"] == str(kimi_root)
+                and Path(hit["file_path"])
+                == kimi_root
+                / "sessions/wd_proj/session_kimi-canonical/agents/main/wire.jsonl"
+                for hit in hits
+            )
+            and hits[0]["context_before"][0]["text"] == "kimi-needle user"
+        ),
+        "multi-agent": lambda: (
+            summary_record["sessions_matched"] == 1
+            and {hit["session_id"] for hit in hits} == {"kimi-multi"}
+            and len({hit["file_path"] for hit in hits}) == 2
+            and all("session_title" not in hit for hit in hits)
+        ),
+        "cwd-legacy-workdir": lambda: (
+            hits[0]["session_id"] == "kimi-legacy"
+            and hits[0]["cwd_slug"] == "/work/kimi-legacy"
+            and "session_title" not in hits[0]
+            and hits[0].get("session_created_at") == expected["legacy_created_at"]
+            and hits[0].get("session_updated_at") == expected["legacy_updated_at"]
+        ),
+        "cwd-index-fallback": lambda: (
+            hits[0]["session_id"] == "kimi-badstate"
+            and hits[0]["cwd_slug"] == "/work/kimi-index-fallback"
+            and "session_title" not in hits[0]
+            and "session_created_at" not in hits[0]
+            and "session_updated_at" not in hits[0]
+        ),
+        "fallback-state-id": lambda: (
+            hits[0]["session_id"] == "fb-state-id"
+            and hits[0].get("session_title") == "Fallback With State"
+        ),
+        "fallback-suffix-id": lambda: hits[0]["session_id"] == "fb-suffix",
+        "limit": lambda: summary_record["truncated"] and hits[0]["role"] == "assistant",
+        "count": lambda: not hits,
+    }
+    validator = validators.get(name)
+    return True if validator is None else validator()
+
+
+def check_kimi_search_case(lang, binary, home, expected, case) -> bool:
+    name, pattern, flags, count, files = case
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    env.pop("CODEX_HOME", None)
+    command = [
+        str(binary),
+        "search",
+        pattern,
+        "--format",
+        "jsonl",
+        "--now",
+        str(expected["now_unix"]),
+        "--transcript-format",
+        "kimi-code",
+        *flags,
+    ]
+    result = run_walker_process(command, text=True, encoding="utf-8", env=env)
+    try:
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        hits = [record for record in records if record["type"] == "hit"]
+        summary_record = next(
+            record for record in records if record["type"] == "summary"
+        )
+        ok = (
+            result.returncode == 0
+            and summary_record["hits"] == count
+            and summary_record["files_walked"] == files
+            and _verify_kimi_case(
+                name, hits, summary_record, home / ".kimi-code", expected
+            )
+        )
+    except (ValueError, KeyError, StopIteration, IndexError):
+        ok = False
+    print(f"  [{lang:>4s}] search-kimi/{name:34s} {' OK ' if ok else 'FAIL'}")
+    if not ok:
+        print(
+            f"        exit={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}"
+        )
+    return ok
+
+
+def check_kimi_mode_isolation(lang, binary, home, primary, kimi, expected) -> bool:
+    """Tagged Kimi roots must not leak Claude-shaped bait into other modes."""
+    shutil.copytree(ARCHIVE_SUBCOMMANDS_CORPUS / "live", kimi, dirs_exist_ok=True)
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    common = ["--projects-root", str(primary), "--now", str(expected["now_unix"])]
+    period = ["--period", "86400", "--win-start", "0"]
+    all_ok = True
+    for mode in [
+        ["cost", *period],
+        ["events", *period],
+        ["pace-hourly", "--win-start", "0"],
+        ["beacons-history", *period],
+        ["beacons-latest", "--session-id", "my-sess"],
+    ]:
+        results = [
+            run_walker_process(
+                [str(binary), *mode, *common, *flags],
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            for flags in ([], ["--no-config"])
+        ]
+
+        def normalized(result):
+            records = [json.loads(line) for line in result.stdout.splitlines()]
+            return [
+                {key: value for key, value in record.items() if key != "elapsed_ms"}
+                for record in records
+            ]
+
+        ok = all(result.returncode == 0 for result in results) and normalized(
+            results[0]
+        ) == normalized(results[1])
+        print(
+            f"  [{lang:>4s}] search-kimi/{mode[0] + '-isolated':34s} {' OK ' if ok else 'FAIL'}"
+        )
+        all_ok = all_ok and ok
+    return all_ok
+
+
+def check_kimi_wrapper_integration(lang, binary, home) -> bool:
+    """One real wrapper integration contract for --providers kimi and mixed providers."""
+    env = _cwd_environment(home, binary)
+    all_ok = True
+    for case_name, providers, expected_providers, expected_hits in (
+        ("wrapper-kimi", ["kimi"], {"kimi"}, 2),
+        ("wrapper-mixed", ["claude", "kimi"], {"claude", "kimi"}, 3),
+    ):
+        command = [
+            sys.executable,
+            str(SESSION_SEARCH),
+            "--query",
+            "kimi-needle",
+            "--providers",
+            *providers,
+            "--json",
+        ]
+        result = run_walker_process(command, text=True, encoding="utf-8", env=env)
+        try:
+            doc = json.loads(result.stdout)
+            hits = doc["hits"]
+            kimi_hits = [h for h in hits if h.get("provider") == "kimi"]
+            ok = (
+                result.returncode == 0
+                and len(hits) == expected_hits
+                and {h["provider"] for h in hits} == expected_providers
+                and len(kimi_hits) == 2
+                and all(
+                    h.get("session_title") == "Canonical Kimi Session"
+                    for h in kimi_hits
+                )
+            )
+        except (ValueError, KeyError):
+            ok = False
+        print(f"  [{lang:>4s}] search-kimi/{case_name:34s} {' OK ' if ok else 'FAIL'}")
+        if not ok:
+            print(
+                f"        exit={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}"
+            )
+        all_ok = all_ok and ok
+    return all_ok
+
+
+def check_search_kimi(lang: str, binary: Path) -> bool:
+    """Kimi discovery, format isolation, prose policy, metadata, and wrapper integration."""
+    corpus = ROOT / "shared/corpus/search_kimi"
+    all_ok = True
+    with tempfile.TemporaryDirectory(prefix="walker-search-kimi-") as temporary:
+        home = Path(temporary)
+        kimi = home / ".kimi-code"
+        shutil.copytree(corpus, kimi)
+        generate_kimi(kimi, derived_only=True)
+        expected = json.loads((kimi / "expected.json").read_text(encoding="utf-8"))
+        primary = home / ".claude/projects"
+        primary.mkdir(parents=True)
+        claude = primary / "claude/newer.jsonl"
+        claude.parent.mkdir()
+        claude.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "timestamp": "2026-05-09T11:02:00Z",
+                    "message": {"role": "user", "content": "kimi-needle Claude"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        old_wire = (
+            kimi / "sessions/wd_legacy/session_kimi-legacy/agents/main/wire.jsonl"
+        )
+        os.utime(old_wire, (expected["now_unix"] - 7200,) * 2)
+        for case in kimi_search_cases(primary, expected):
+            all_ok = (
+                check_kimi_search_case(lang, binary, home, expected, case) and all_ok
+            )
+
+        all_ok = check_kimi_wrapper_integration(lang, binary, home) and all_ok
+
+        config = home / ".claude/walker-roots.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "extra_roots": [
+                        {"path": str(kimi), "format": "kimi-code"},
+                        {"path": str(kimi) + os.sep, "format": "kimi-code"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        for case in [
+            ("tagged-dedup", "kimi-needle", [], 2, 8),
+            ("tagged-explicit", "kimi-needle", ["--projects-root", str(primary)], 2, 8),
+            (
+                "no-config",
+                "kimi-needle",
+                ["--projects-root", str(primary), "--no-config"],
+                0,
+                0,
+            ),
+        ]:
+            all_ok = (
+                check_kimi_search_case(lang, binary, home, expected, case) and all_ok
+            )
+        all_ok = (
+            check_kimi_mode_isolation(lang, binary, home, primary, kimi, expected)
+            and all_ok
+        )
+    return all_ok
+
+
 def check_search_codex(lang: str, binary: Path) -> bool:
     """Codex default discovery plus cwd filtering and tagged config roots."""
     expected_file = SEARCH_CODEX_CORPUS / "expected.json"
@@ -1567,7 +1872,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
 
 # --cwd real-path filtering ---------------------------------------------------
 
-CWD_NATIVE_PROVIDERS = ("claude", "codex", "qwen")
+CWD_NATIVE_PROVIDERS = ("claude", "codex", "qwen", "kimi")
 CWD_NOTE_MARKER = "matching --cwd"
 
 
@@ -4996,6 +5301,7 @@ CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_search_multi_root, False),
     (check_search_duplicate_root, False),
     (check_search_qwen, False),
+    (check_search_kimi, False),
     (check_search_codex, False),
     (check_search_cwd, False),
     (check_search_cwd_wrapper, False),

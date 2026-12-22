@@ -1,71 +1,75 @@
-# agent-walker - Test Report
+agent-walker test report — 2026-12-22T08:12:48+00:00
+============================================================
 
-`2026-10-11` (Linux)
+Status:       BASELINE (Phase 4 baseline-gated — CI rejects regression vs ci.yml thresholds)
+Conformance:  PASS (2063 checks across measured impls)
+Cumulative:   99.90% line/statement coverage (14967/14980 pooled across 4 impls)
+Git:          3e4d49c (pr-crew/direct-issue-38170-2c0b9cbd)
+Target:       100% line/statement coverage in all four implementations
 
-| Field | Value |
-| --- | --- |
-| Status | PARTIAL: required behavioral checks pass; full multi-language coverage unmeasured |
-| Mode | best-effort |
-| Git | `e9db042` plus Codex empty-block and conformance-environment fixes |
-| Conformance | 1,168 passed, 0 failed, 0 skipped; 292 per implementation |
-| Codex environment matrix | 36 passed with CODEX_HOME unset; 36 passed with CODEX_HOME pointing at an empty worktree directory |
-| MCP | NOT RUN: mcp/ unchanged |
-| Rust unit tests | 128 passed, 0 failed, 0 ignored |
-| C++ unit tests | 59 assertions passed, 0 failed |
-| Go unit tests | 107 top-level tests passed, 0 failed; 6 subtests passed |
-| Coverage | Go native/conformance block union: 1,959/1,959 statements (100%); 0 uncovered |
-| Other coverage | Rust, C++, Zig: NOT RUN; full Linux coverage gate unverified |
-| Exclusions | No exclusions or thresholds changed |
+Per-implementation coverage
+------------------------------------------------------------
+impl   metric         covered/total    cover   conformance
+rust   lines              3533/3542   99.75%   PASS (516 ok)
+cpp    lines              4714/4714  100.00%   PASS (516 ok)
+go     statements         2441/2445   99.84%   PASS (516 ok)
+zig    lines              4279/4279   100.00%   PASS (515 ok)
 
-## Lint
+### rust — 99.75% (9 lines uncovered)
+    archive.rs                66/66    100.00%
+    beacons.rs               518/522    99.23%   <-- 4 uncovered
+    content.rs               151/151   100.00%
+    events.rs                158/158   100.00%
+    main.rs                  215/215   100.00%
+    mod.rs                     2/3      66.67%   <-- 1 uncovered
+    pace_hourly.rs           171/171   100.00%
+    pace_hourly_tests.rs     256/256   100.00%
+    pricing.rs                94/94    100.00%
+    pricing_tests.rs         198/198   100.00%
+    search.rs               1314/1318   99.70%   <-- 4 uncovered
+    transcript.rs            166/166   100.00%
+    turn.rs                  142/142   100.00%
+    usage.rs                  74/74    100.00%
+    walker_roots.rs            8/8     100.00%
 
-| Tool | Result |
-| --- | --- |
-| `aislop scan .` | Initial scan: 137 warnings including 1 fixable formatting warning; formatting corrected with ruff |
-| `aislop ci .` | PASS: score 57, configured floor 20; 0 errors, 136 warnings, 527 informational findings; 0 fixable findings |
-| `cargo clippy --all-targets` | PASS: 0 findings |
-| `go vet ./...` | PASS: 0 findings |
-| `staticcheck ./...` | FAIL: 4 import errors; installed analyzer cannot decode Go 1.27 export data |
-| `zig fmt --check src/` | PASS |
-| `clang-tidy` | Exit 0; 9 emitted warnings: 7 project findings outside changed parser logic, 2 vendored simdjson findings |
-| golangci-lint via aislop | SKIPPED: analyzer built with Go 1.26 cannot analyze targeted Go 1.27.1 |
-| `aislop scan --staged` | PASS: score 70; 0 errors, 71 warnings, 0 fixable findings; formatting/security: 0 issues |
+### cpp — 100.00% (0 lines uncovered)
+    archive.hpp              145/145   100.00%
+    beacons.cpp             1062/1062  100.00%
+    common.hpp               120/120   100.00%
+    cost_walk.hpp             75/75    100.00%
+    discovery.hpp            173/173   100.00%
+    events.cpp               280/280   100.00%
+    json_writer.hpp           46/46    100.00%
+    main.cpp                 203/203   100.00%
+    pace_hourly.cpp          255/255   100.00%
+    pricing.hpp              229/229   100.00%
+    search.cpp              1746/1746  100.00%
+    turn.hpp                 165/165   100.00%
+    walker_roots.hpp         215/215   100.00%
 
-## Commands
+### go — 99.84% (4 statements uncovered)
+    archive.go                40/40    100.00%
+    beacons.go               493/495    99.60%   <-- 2 uncovered
+    discovery.go              89/89    100.00%
+    events.go                118/118   100.00%
+    main.go                  181/181   100.00%
+    pace_hourly.go           155/155   100.00%
+    pricing.go                92/92    100.00%
+    search.go                968/970    99.79%   <-- 2 uncovered
+    transcript_lines.go       31/31    100.00%
+    turn_scanner.go          142/142   100.00%
+    walker_roots.go          125/125   100.00%
+    workers.go                 7/7     100.00%
 
-```bash
-# rust/
-cargo build --release
-cargo test
-cargo clippy --all-targets
+### zig — 100.00% (0 lines uncovered)
+    archive.zig               45/45    100.00%
+    beacons.zig              770/770   100.00%
+    events.zig               186/186   100.00%
+    main.zig                 693/693   100.00%
+    pace_hourly.zig          276/276   100.00%
+    pricing.zig              209/209   100.00%
+    search.zig              1686/1686  100.00%
+    turn.zig                 224/224   100.00%
+    walker_roots.zig         190/190   100.00%
 
-# repository root
-python shared/generate_search_corpus.py
-cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DWALKER_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build cpp/build --config Release -j 4
-TMPDIR="$PWD/.claude" cpp/build/walker_unit_tests
-clang-tidy -p cpp/build --header-filter='\.hpp$' '-checks=-*,bugprone-*,performance-*,clang-analyzer-*' cpp/main.cpp cpp/beacons.cpp cpp/events.cpp cpp/search.cpp
-ruff format shared/generate_search_corpus.py
-aislop scan .
-aislop ci .
-aislop scan --staged
-
-# go/
-go build -o walker .
-go test -count=1 -v ./...
-go vet ./...
-staticcheck ./...
-go build -cover -o walker-cov .
-TMPDIR="$PWD/../.claude" go test -count=1 -coverprofile=../.claude/lane/go-native-coverage.txt ./...
-go tool covdata textfmt -i=../.claude/go-coverage -o=../.claude/lane/go-conformance-coverage.txt
-
-# zig/
-zig build
-zig fmt --check src/
-
-# repository root
-TMPDIR="$PWD/.claude" CODEX_HOME="$PWD/.claude/empty-codex-home" GOCOVERDIR="$PWD/.claude/go-coverage" WALKER_BIN_GO="$PWD/go/walker-cov" python shared/conformance.py rust cpp go zig
-env -u CODEX_HOME TMPDIR="$PWD/.claude" PYTHONPATH=shared python -c "import conformance; results = [conformance.check_search_codex(language, conformance.find_binary(language)) for language in ['rust', 'cpp', 'go', 'zig']]; raise SystemExit(not all(results))"
-CODEX_HOME="$PWD/.claude/empty-codex-home" TMPDIR="$PWD/.claude" PYTHONPATH=shared python -c "import conformance; results = [conformance.check_search_codex(language, conformance.find_binary(language)) for language in ['rust', 'cpp', 'go', 'zig']]; raise SystemExit(not all(results))"
-jq -R -s '[split("\n")[] | select(length > 0 and (startswith("mode:") | not)) | split(" ") | {position: .[0], statements: (.[1] | tonumber), count: (.[2] | tonumber)}] | group_by(.position) | map(.[0] + {count: (map(.count) | max)}) | {total: (map(.statements) | add), covered: (map(select(.count > 0) | .statements) | add), uncovered: map(select(.count == 0))}' .claude/lane/go-native-coverage.txt .claude/lane/go-conformance-coverage.txt
-```
+Regenerate: `python shared/coverage.py`  (see CLAUDE.md)

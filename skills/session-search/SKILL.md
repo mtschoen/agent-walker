@@ -5,7 +5,7 @@ description: Use when the user refers to an earlier conversation, asks what was 
 
 # Session search
 
-Use `agent-walker-search` to recall historical Claude Code, Codex, Qwen Code, and OpenCode sessions. Always request `--json` when another agent will consume the result.
+Use `agent-walker-search` to recall historical Claude Code, Codex, Qwen Code, Kimi Code, and OpenCode sessions. Always request `--json` when another agent will consume the result.
 
 Search all providers for a decision:
 
@@ -30,8 +30,8 @@ agent-walker-search --query "migration rollback" --cwd "C:\Dev\me\proj" --json
 agent-walker-search --query "migration rollback" --cwd . --json
 ```
 
-Select `--providers qwen` for Qwen Code prose under `~/.qwen/projects/*/chats/*.jsonl`; reasoning, tool payloads and attachments are excluded even with tool inclusion.
+Select `--providers qwen` for Qwen Code prose under `~/.qwen/projects/*/chats/*.jsonl`, or `--providers kimi` for Kimi Code prose under `~/.kimi-code` (`session_index.jsonl` and `sessions/*/session_*/agents/*/wire.jsonl`); reasoning, tool payloads, injected context, and attachments are excluded even with tool inclusion.
 
-OpenCode supports literal substring search. For regex queries, Claude Code, Codex and Qwen continue normally while OpenCode is reported unavailable. Use `AGENT_WALKER_OPENCODE_DB` or `--opencode-db` to override OpenCode database discovery.
+OpenCode supports literal substring search. For regex queries, Claude Code, Codex, Qwen, and Kimi continue normally while OpenCode is reported unavailable. Use `AGENT_WALKER_OPENCODE_DB` or `--opencode-db` to override OpenCode database discovery.
 
 This command is for historical recall only. Do not use it for statusline costs, events, progress beacons, or active-session state.

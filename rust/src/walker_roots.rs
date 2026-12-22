@@ -21,6 +21,7 @@ pub(crate) enum TranscriptFormat {
     ClaudeCode,
     Codex,
     QwenCode,
+    KimiCode,
     /// A directory of per-hostname claude-code layout trees written by
     /// replica. Never walked directly; expanded by `archive::expand_archive_root`.
     ClaudeArchive,
@@ -130,6 +131,7 @@ pub(crate) fn read_tagged_extra_roots_from_config() -> Vec<TranscriptRoot> {
                 Some("claude-code") => TranscriptFormat::ClaudeCode,
                 Some("codex") => TranscriptFormat::Codex,
                 Some("qwen-code") => TranscriptFormat::QwenCode,
+                Some("kimi-code") => TranscriptFormat::KimiCode,
                 Some("claude-archive") => TranscriptFormat::ClaudeArchive,
                 _ => continue,
             };
@@ -151,6 +153,13 @@ pub(crate) fn default_qwen_root() -> PathBuf {
         .unwrap_or_default()
         .join(".qwen")
         .join("projects")
+}
+
+pub(crate) fn default_kimi_root() -> PathBuf {
+    home_directory()
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".kimi-code")
 }
 
 pub(crate) fn default_codex_root() -> PathBuf {
@@ -180,7 +189,7 @@ fn config_roots_by_format(read_config: bool) -> (Vec<PathBuf>, Vec<PathBuf>, Vec
         match root.format {
             TranscriptFormat::ClaudeCode => claude_code.push(root.path.clone()),
             TranscriptFormat::ClaudeArchive => archives.push(root.path.clone()),
-            TranscriptFormat::Codex | TranscriptFormat::QwenCode => {}
+            TranscriptFormat::Codex | TranscriptFormat::QwenCode | TranscriptFormat::KimiCode => {}
         }
         tagged.push(root);
     }
@@ -292,6 +301,11 @@ pub(crate) fn resolve_search_roots(
         combined.push(TranscriptRoot {
             path: default_qwen_root(),
             format: TranscriptFormat::QwenCode,
+            from_archive: false,
+        });
+        combined.push(TranscriptRoot {
+            path: default_kimi_root(),
+            format: TranscriptFormat::KimiCode,
             from_archive: false,
         });
     }
@@ -515,6 +529,50 @@ mod tests {
             }]
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_search_roots_adds_existing_implicit_provider_roots() {
+        let home = tempdir_path("walker-search-implicit-providers");
+        let claude = home.join(".claude/projects");
+        let codex = home.join(".codex/sessions");
+        let qwen = home.join(".qwen/projects");
+        let kimi = home.join(".kimi-code");
+        for root in [&claude, &codex, &qwen, &kimi] {
+            fs::create_dir_all(root).unwrap();
+        }
+        with_home_env(
+            Some(home.to_str().unwrap()),
+            Some(home.to_str().unwrap()),
+            || {
+                assert_eq!(
+                    resolve_search_roots(None, &[], &[], false),
+                    vec![
+                        TranscriptRoot {
+                            path: claude,
+                            format: TranscriptFormat::ClaudeCode,
+                            from_archive: false,
+                        },
+                        TranscriptRoot {
+                            path: codex,
+                            format: TranscriptFormat::Codex,
+                            from_archive: false,
+                        },
+                        TranscriptRoot {
+                            path: qwen,
+                            format: TranscriptFormat::QwenCode,
+                            from_archive: false,
+                        },
+                        TranscriptRoot {
+                            path: kimi,
+                            format: TranscriptFormat::KimiCode,
+                            from_archive: false,
+                        },
+                    ]
+                );
+            },
+        );
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

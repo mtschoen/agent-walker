@@ -1,0 +1,1 @@
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": "kimi-needle user"}]}, "time": 1778414400000}

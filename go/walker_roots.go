@@ -38,6 +38,7 @@ const (
 	transcriptFormatClaudeCode    transcriptFormat = "claude-code"
 	transcriptFormatCodex         transcriptFormat = "codex"
 	transcriptFormatQwenCode      transcriptFormat = "qwen-code"
+	transcriptFormatKimiCode      transcriptFormat = "kimi-code"
 	transcriptFormatClaudeArchive transcriptFormat = "claude-archive"
 )
 
@@ -116,7 +117,7 @@ func readTaggedExtraRootsFromConfig() []transcriptRoot {
 		if err := json.Unmarshal(value, &tagged); err != nil || tagged.Path == "" {
 			continue
 		}
-		if tagged.Format == transcriptFormatClaudeCode || tagged.Format == transcriptFormatCodex || tagged.Format == transcriptFormatQwenCode || tagged.Format == transcriptFormatClaudeArchive {
+		if tagged.Format == transcriptFormatClaudeCode || tagged.Format == transcriptFormatCodex || tagged.Format == transcriptFormatQwenCode || tagged.Format == transcriptFormatKimiCode || tagged.Format == transcriptFormatClaudeArchive {
 			extras = append(extras, transcriptRoot{Path: tagged.Path, Format: tagged.Format})
 		}
 	}
@@ -174,6 +175,10 @@ func defaultQwenRoot() string {
 	return filepath.Join(homeDirectory(), ".qwen", "projects")
 }
 
+func defaultKimiRoot() string {
+	return filepath.Join(homeDirectory(), ".kimi-code")
+}
+
 func defaultCodexRoot() string {
 	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
 		return filepath.Join(codexHome, "sessions")
@@ -186,7 +191,7 @@ func defaultCodexRoot() string {
 
 // ResolveSearchRoots preserves the format associated with every search root.
 // CLI extras and string config entries are Claude Code roots. The default
-// Codex and Qwen defaults are included only without an explicit --projects-root.
+// Codex, Qwen and Kimi roots are included only without an explicit --projects-root.
 func ResolveSearchRoots(primary string, primaryExplicit bool, cliExtras, cliArchives []string, readConfig bool) []transcriptRoot {
 	type candidate struct {
 		root            transcriptRoot
@@ -202,6 +207,9 @@ func ResolveSearchRoots(primary string, primaryExplicit bool, cliExtras, cliArch
 		})
 		combined = append(combined, candidate{
 			root: transcriptRoot{Path: defaultQwenRoot(), Format: transcriptFormatQwenCode},
+		})
+		combined = append(combined, candidate{
+			root: transcriptRoot{Path: defaultKimiRoot(), Format: transcriptFormatKimiCode},
 		})
 	}
 	for _, path := range cliExtras {

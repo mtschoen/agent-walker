@@ -31,6 +31,7 @@ CORPUS_SEARCH = ROOT / "corpus" / "search"
 CORPUS_SEARCH_MULTI_ROOT = ROOT / "corpus" / "search_multi_root"
 CORPUS_SEARCH_CODEX = ROOT / "corpus" / "search_codex"
 CORPUS_SEARCH_QWEN = ROOT / "corpus" / "search_qwen"
+CORPUS_SEARCH_KIMI = ROOT / "corpus" / "search_kimi"
 CORPUS_SEARCH_ARCHIVE = ROOT / "corpus" / "search_archive"
 CORPUS_SEARCH_CWD = ROOT / "corpus" / "search_cwd"
 OUTPUT_NEWLINE = "\n"
@@ -43,6 +44,14 @@ DAY = 86400.0
 def iso(unix: float) -> str:
     return datetime.fromtimestamp(unix, tz=timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%S.000Z"
+    )
+
+
+def iso_ms(ms: int) -> str:
+    seconds, millis = divmod(ms, 1000)
+    return (
+        datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        + f".{millis:03d}Z"
     )
 
 
@@ -3418,7 +3427,7 @@ def generate_qwen(
 
 
 CWD_PATTERN = "pathneedle"
-CWD_PROVIDERS = ("claude", "codex", "qwen", "opencode")
+CWD_PROVIDERS = ("claude", "codex", "qwen", "kimi", "opencode")
 
 # Each project records one session per provider, named `<id>-<provider>`.
 CWD_PROJECTS = (
@@ -3641,6 +3650,49 @@ def write_cwd_provider_fixtures(
                 }
             ],
         )
+        kimi_session = cwd_session(project, "kimi")
+        kimi_dir = (
+            home
+            / ".kimi-code"
+            / "sessions"
+            / f"wd_{project}"
+            / f"session_{kimi_session}"
+        )
+        kimi_dir.mkdir(parents=True, exist_ok=True)
+        (kimi_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "id": kimi_session,
+                    "cwd": directory,
+                    "createdAt": int(timestamp * 1000),
+                    "updatedAt": int((timestamp + 1) * 1000),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(
+            kimi_dir / "agents" / "main" / "wire.jsonl",
+            [
+                {
+                    "type": "metadata",
+                    "protocol_version": "1.5",
+                    "created_at": int(timestamp * 1000),
+                },
+                {
+                    "type": "context.append_loop_event",
+                    "event": {
+                        "type": "content.part",
+                        "part": {
+                            "type": "text",
+                            "text": f"{CWD_PATTERN} {kimi_session}",
+                        },
+                    },
+                    "time": int(timestamp * 1000),
+                },
+            ],
+        )
 
 
 def write_cwd_claude_only(root: Path) -> None:
@@ -3734,7 +3786,444 @@ def generate_cwd(corpus: Path = CORPUS_SEARCH_CWD) -> None:
     print(f"Wrote cross-provider --cwd fixtures under {corpus}")
 
 
+def generate_kimi(
+    corpus: Path = CORPUS_SEARCH_KIMI, *, derived_only: bool = False
+) -> None:
+    """Synthetic Kimi Code index, state, and wire fixtures."""
+    base_ms = int(NOW_UNIX * 1000)
+
+    canonical_dir = corpus / "sessions" / "wd_proj" / "session_kimi-canonical"
+    multi_agent_dir = corpus / "sessions" / "wd_proj" / "session_kimi-multi"
+    legacy_dir = corpus / "sessions" / "wd_legacy" / "session_kimi-legacy"
+    bad_state_dir = corpus / "sessions" / "wd_badstate" / "session_kimi-badstate"
+    no_state_dir = corpus / "sessions" / "wd_nostate" / "session_kimi-nostate"
+    fallback_state_dir = corpus / "sessions" / "wd_fallback" / "session_fb-raw"
+    fallback_nostate_dir = corpus / "sessions" / "wd_fallback" / "session_fb-suffix"
+
+    canonical_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms},
+        {
+            "type": "turn.prompt",
+            "input": [{"type": "text", "text": "kimi-needle user"}],
+            "time": base_ms,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "user"},
+                "content": [{"type": "text", "text": "kimi-needle user"}],
+            },
+            "time": base_ms,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-needle assistant"},
+            },
+            "time": base_ms + 123,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "think", "think": "excluded-reasoning"},
+            },
+            "time": base_ms + 124,
+        },
+    ]
+
+    multi_main_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 5000},
+        {
+            "type": "config.update",
+            "system_prompt": "excluded-kimi system profile",
+            "time": base_ms - 5000,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "injection"},
+                "content": "excluded-kimi injected",
+            },
+            "time": base_ms - 4900,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "skill_activation"},
+                "content": [{"type": "text", "text": "excluded-kimi skill"}],
+            },
+            "time": base_ms - 4800,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": "bad-origin",
+                "content": "excluded-kimi bad origin",
+            },
+            "time": base_ms - 4700,
+        },
+        {
+            "type": "context.append_message",
+            "message": {"role": "assistant", "content": "excluded-kimi wrong role"},
+            "time": base_ms - 4600,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "tool.call",
+                "name": "bash",
+                "input": "excluded-kimi tool",
+            },
+            "time": base_ms - 4500,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "tool_use", "text": "excluded-kimi tool part"},
+            },
+            "time": base_ms - 4400,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "user"},
+                "content": [
+                    {"type": "text", "text": ""},
+                    {"type": "text", "text": 42},
+                    {"type": "image", "text": "excluded-kimi image"},
+                ],
+            },
+            "time": base_ms - 4300,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": ""},
+            },
+            "time": base_ms - 4200,
+        },
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": 99},
+            },
+            "time": base_ms - 4100,
+        },
+        "{malformed-mid-line",
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "user"},
+                "content": "kimi-repeat prompt",
+            },
+            "time": base_ms - 4000,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "user"},
+                "content": "kimi-repeat prompt",
+            },
+            "time": base_ms - 3000,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "origin": {"kind": "user"},
+                "content": [
+                    {"type": "text", "text": "kimi-shared-session"},
+                    {"type": "text", "text": "Unicode café"},
+                ],
+            },
+            "time": base_ms - 2000,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "content": "kimi-undated-no-time",
+            },
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "content": "kimi-undated-bad-time",
+            },
+            "time": "not-a-number",
+        },
+        "{malformed-final-line",
+    ]
+
+    multi_child_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 2500},
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-shared-session child-marker"},
+            },
+            "time": base_ms - 1500,
+        },
+    ]
+
+    legacy_wire = [
+        {
+            "type": "metadata",
+            "protocol_version": "1.4",
+            "created_at": base_ms - 7200000,
+        },
+        {
+            "type": "context.append_message",
+            "message": {
+                "role": "user",
+                "content": "kimi-legacy-marker bare string",
+            },
+            "time": base_ms - 7200000,
+        },
+    ]
+
+    bad_state_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 6000},
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-badstate-marker"},
+            },
+            "time": base_ms - 6000,
+        },
+    ]
+
+    no_state_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 7000},
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-nostate-marker"},
+            },
+            "time": base_ms - 7000,
+        },
+    ]
+
+    fallback_state_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 8000},
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-fallback-state-marker"},
+            },
+            "time": base_ms - 8000,
+        },
+    ]
+
+    fallback_nostate_wire = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": base_ms - 9000},
+        {
+            "type": "context.append_loop_event",
+            "event": {
+                "type": "content.part",
+                "part": {"type": "text", "text": "kimi-fallback-suffix-marker"},
+            },
+            "time": base_ms - 9000,
+        },
+    ]
+
+    if not derived_only:
+        canonical_dir.mkdir(parents=True, exist_ok=True)
+        (canonical_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "id": "kimi-canonical",
+                    "title": "Canonical Kimi Session",
+                    "cwd": "/work/kimi-project",
+                    "createdAt": base_ms - 60000,
+                    "updatedAt": base_ms + 124,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(canonical_dir / "agents" / "main" / "wire.jsonl", canonical_wire)
+
+        multi_agent_dir.mkdir(parents=True, exist_ok=True)
+        (multi_agent_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "id": "kimi-multi",
+                    "cwd": "/work/kimi-project",
+                    "createdAt": base_ms - 10000,
+                    "updatedAt": base_ms - 1000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(multi_agent_dir / "agents" / "main" / "wire.jsonl", multi_main_wire)
+        write_jsonl(
+            multi_agent_dir / "agents" / "sub-1" / "wire.jsonl", multi_child_wire
+        )
+        (multi_agent_dir / "logs").mkdir(parents=True, exist_ok=True)
+        (multi_agent_dir / "logs" / "kimi-code.log").write_text(
+            "turnStep=1 text=excluded-kimi log telemetry\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(multi_agent_dir / "wire.jsonl", [canonical_wire[2]])
+        write_jsonl(multi_agent_dir / "agents" / "wire.jsonl", [canonical_wire[2]])
+
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "id": "kimi-legacy",
+                    "workDir": "/work/kimi-legacy",
+                    "createdAt": "2026-05-09T10:00:00Z",
+                    "updatedAt": "2026-05-09T12:05:00+02:00",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(legacy_dir / "agents" / "main" / "wire.jsonl", legacy_wire)
+
+        bad_state_dir.mkdir(parents=True, exist_ok=True)
+        (bad_state_dir / "state.json").write_text(
+            "{not valid json\n", encoding="utf-8", newline=OUTPUT_NEWLINE
+        )
+        write_jsonl(bad_state_dir / "agents" / "main" / "wire.jsonl", bad_state_wire)
+
+        no_state_dir.mkdir(parents=True, exist_ok=True)
+        write_jsonl(no_state_dir / "agents" / "main" / "wire.jsonl", no_state_wire)
+
+        fallback_state_dir.mkdir(parents=True, exist_ok=True)
+        (fallback_state_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "id": "fb-state-id",
+                    "title": "Fallback With State",
+                    "cwd": "/work/kimi-fallback",
+                    "createdAt": base_ms - 8000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+            newline=OUTPUT_NEWLINE,
+        )
+        write_jsonl(
+            fallback_state_dir / "agents" / "main" / "wire.jsonl", fallback_state_wire
+        )
+
+        fallback_nostate_dir.mkdir(parents=True, exist_ok=True)
+        write_jsonl(
+            fallback_nostate_dir / "agents" / "main" / "wire.jsonl",
+            fallback_nostate_wire,
+        )
+
+    if derived_only:
+        index_rows = [
+            {
+                "sessionId": "kimi-canonical",
+                "sessionDir": str(canonical_dir),
+                "workDir": "/work/ignored-when-state-has-cwd",
+            },
+            {
+                "sessionId": "kimi-canonical",
+                "sessionDir": str(canonical_dir),
+                "workDir": "/work/duplicate-row",
+            },
+            "{malformed-index-row",
+            {"sessionId": 123, "sessionDir": str(canonical_dir)},
+            {"sessionId": "kimi-stale", "sessionDir": str(corpus / "missing-session")},
+            {
+                "sessionId": "kimi-multi",
+                "sessionDir": str(multi_agent_dir),
+                "workDir": "/work/kimi-project",
+            },
+            {
+                "sessionId": "kimi-legacy",
+                "sessionDir": str(legacy_dir),
+            },
+            {
+                "sessionId": "kimi-badstate",
+                "sessionDir": str(bad_state_dir),
+                "workDir": "/work/kimi-index-fallback",
+            },
+            {
+                "sessionId": "kimi-nostate",
+                "sessionDir": str(no_state_dir),
+            },
+        ]
+        write_jsonl(corpus / "session_index.jsonl", index_rows)
+
+    expected_canonical = [
+        {
+            **hit(
+                session_id="kimi-canonical",
+                cwd_slug="/work/kimi-project",
+                line_number=4,
+                timestamp=iso_ms(base_ms + 123),
+                role="assistant",
+                snippet="kimi-needle assistant",
+                match_offsets=[[0, 11]],
+            ),
+            "session_title": "Canonical Kimi Session",
+            "session_created_at": iso_ms(base_ms - 60000),
+            "session_updated_at": iso_ms(base_ms + 124),
+        },
+        {
+            **hit(
+                session_id="kimi-canonical",
+                cwd_slug="/work/kimi-project",
+                line_number=3,
+                timestamp=iso_ms(base_ms),
+                role="user",
+                snippet="kimi-needle user",
+                match_offsets=[[0, 11]],
+            ),
+            "session_title": "Canonical Kimi Session",
+            "session_created_at": iso_ms(base_ms - 60000),
+            "session_updated_at": iso_ms(base_ms + 124),
+        },
+    ]
+    (corpus / "expected.json").write_text(
+        json.dumps(
+            {
+                "now_unix": NOW_UNIX,
+                "canonical_hits": expected_canonical,
+                "legacy_created_at": "2026-05-09T10:00:00.000Z",
+                "legacy_updated_at": "2026-05-09T10:05:00.000Z",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline=OUTPUT_NEWLINE,
+    )
+    if not derived_only:
+        print(f"Wrote Kimi fixtures under {corpus}")
+
+
 if __name__ == "__main__":
     main()
     generate_qwen()
+    generate_kimi()
     generate_cwd()

@@ -15,7 +15,7 @@ Emits two dollar totals on stdout. The `pace-hourly` subcommand emits the same
 spend as hourly buckets since a window start, for the weekly pace needle.
 
 The `agent-walker-search` CLI is broader: it searches Claude Code JSONLs, Codex
-rollouts, Qwen Code chat JSONLs, and OpenCode's SQLite session store by default, labels every hit by
+rollouts, Qwen Code chat JSONLs, Kimi Code wire JSONLs, and OpenCode's SQLite session store by default, labels every hit by
 provider, and merges results newest-first. This aggregation is intentionally
 limited to historical recall. OpenCode sessions do not enter Claude statusline
 costs, events, progress beacons, or active-session calculations.
@@ -40,7 +40,7 @@ present, preferring V2 for duplicate session IDs. See [`docs/provider-roadmap.md
 for the Pi, Hermes, and Agy aggregation phases.
 
 OpenCode search currently supports literal substring matching. With `--regex`,
-the CLI still searches Claude, Codex and Qwen with the native engine and reports
+the CLI still searches Claude, Codex, Qwen, and Kimi with the native engine and reports
 OpenCode as unavailable rather than substituting Python's potentially
 backtracking regex engine.
 
@@ -59,7 +59,7 @@ directory as an extra projects root, either per call with
 `--extra-projects-root ~/.gemini/antigravity/brain` or as a
 `walker-roots.json` entry; without it `pace-hourly --pool gemini` reports zeros.
 
-Native search accepts `--transcript-format claude-code|codex|qwen-code` to select a provider
+Native search accepts `--transcript-format claude-code|codex|qwen-code|kimi-code` to select a provider
 before discovery, counts, and limits. Codex search supports current
 `response_item` messages and legacy `event_msg` conversation records; system and
 developer messages and `item_completed` mirrors are ignored. The search CLI
@@ -70,13 +70,27 @@ It reads ordered `message.parts[].text`, maps assistant `role: model` to
 `assistant`, and excludes `thought: true` parts. System/tool-result records,
 function calls/responses and attachments are not searched, even with tool
 inclusion enabled. Qwen does not enter cost, event or beacon calculations.
-An explicit `--projects-root` suppresses implicit Qwen and Codex roots; add
+An explicit `--projects-root` suppresses implicit Qwen, Kimi, and Codex roots; add
 mounted Qwen projects with `{"path": "/mnt/archive/.qwen/projects", "format": "qwen-code"}`
+or Kimi roots with `{"path": "/mnt/archive/.kimi-code", "format": "kimi-code"}`
 in `walker-roots.json` instead.
+
+Kimi Code historical search defaults to `~/.kimi-code`, discovering sessions from
+`session_index.jsonl` unioned with the bounded fallback layout
+`sessions/*/session_*/agents/*/wire.jsonl` (deduplicated by canonical wire path).
+It reads user prose from `context.append_message` (`origin` absent or
+`origin.kind: user`) and assistant prose from `context.append_loop_event`
+(`event.type: content.part`, `part.type: text`), surfacing optional `state.json`
+metadata (`session_title`, `session_created_at`, `session_updated_at`) and
+working directory (`cwd`, legacy `workDir`, or index `workDir`). Prompt mirrors,
+reasoning (`think`), injected context, tool payloads, system profiles, and logs
+are excluded even with tool/queue flags. Kimi does not enter cost, event, pace,
+or beacon calculations.
 
 ```bash
 agent-walker search "cache decision" --transcript-format qwen-code --format jsonl
-agent-walker-search --query "cache decision" --providers qwen --json
+agent-walker search "cache decision" --transcript-format kimi-code --format jsonl
+agent-walker-search --query "cache decision" --providers qwen kimi --json
 ```
 
 Drop-in optional speedup for [schoen-claude-status](https://github.com/mtschoen/schoen-claude-status)
@@ -146,5 +160,5 @@ honor and the correctness rules they all share.
 The C++ walker is the installed production binary; Rust, Go, and Zig remain
 conformance-tested comparison implementations. Native cost, event, beacon, and
 search modes are implemented across all four. The search CLI adds
-provider-neutral historical recall for Claude Code, Codex, Qwen Code, and OpenCode;
+provider-neutral historical recall for Claude Code, Codex, Qwen Code, Kimi Code, and OpenCode;
 remaining providers are tracked in [`docs/provider-roadmap.md`](docs/provider-roadmap.md).

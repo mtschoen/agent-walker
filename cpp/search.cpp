@@ -241,6 +241,161 @@ struct LiteralPrefilter {
   }
 };
 
+static constexpr int64_t kMaxEpochMs = 253402300799999LL;
+
+static std::string formatEpochMsRfc3339(int64_t ms) {
+  int64_t total_secs = ms / 1000;
+  int64_t millis = ms % 1000;
+  int64_t days = total_secs / 86400;
+  int64_t rem = total_secs % 86400;
+  int64_t hour = rem / 3600;
+  int64_t minute = (rem % 3600) / 60;
+  int64_t second = rem % 60;
+  int64_t z = days + 719468;
+  int64_t era = z / 146097;
+  int64_t doe = z - era * 146097;
+  int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int64_t year = yoe + era * 400;
+  int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  int64_t mp = (5 * doy + 2) / 153;
+  int64_t day = doy - (153 * mp + 2) / 5 + 1;
+  int64_t month = mp < 10 ? mp + 3 : mp - 9;
+  if (month <= 2)
+    year += 1;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ",
+                static_cast<long long>(year), static_cast<long long>(month),
+                static_cast<long long>(day), static_cast<long long>(hour),
+                static_cast<long long>(minute), static_cast<long long>(second),
+                static_cast<long long>(millis));
+  return std::string(buf);
+}
+
+static std::optional<int64_t> jsonNumberToEpochMs(simdjson::dom::element elem) {
+  auto type = elem.type();
+  if (type == simdjson::dom::element_type::INT64) {
+    int64_t v = 0;
+    if (elem.get_int64().get(v) == simdjson::SUCCESS && v >= 0 && v <= kMaxEpochMs)
+      return v;
+    return std::nullopt;
+  }
+  if (type == simdjson::dom::element_type::UINT64) {
+    uint64_t v = 0;
+    if (elem.get_uint64().get(v) == simdjson::SUCCESS &&
+        v <= static_cast<uint64_t>(kMaxEpochMs))
+      return static_cast<int64_t>(v);
+    return std::nullopt;
+  }
+  if (type == simdjson::dom::element_type::DOUBLE) {
+    double v = 0.0;
+    if (elem.get_double().get(v) == simdjson::SUCCESS && std::isfinite(v) &&
+        v >= 0.0 && v <= static_cast<double>(kMaxEpochMs))
+      return static_cast<int64_t>(std::llround(v));
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+static std::optional<std::string>
+parseKimiStateTimestamp(simdjson::dom::element elem) {
+  if (auto ms = jsonNumberToEpochMs(elem))
+    return formatEpochMsRfc3339(*ms);
+  std::string_view text;
+  if (elem.get_string().get(text) != simdjson::SUCCESS)
+    return std::nullopt;
+  auto secs = parse_iso8601(std::string(text));
+  if (!secs || !std::isfinite(*secs) || *secs < 0.0)
+    return std::nullopt;
+  int64_t ms = static_cast<int64_t>(std::llround(*secs * 1000.0));
+  if (ms < 0 || ms > kMaxEpochMs)
+    return std::nullopt;
+  return formatEpochMsRfc3339(ms);
+}
+
+// Kimi wire records carry user turns in context.append_message and assistant
+// prose in context.append_loop_event text parts.
+static std::optional<ScanMessage> parseKimiMessage(simdjson::dom::element doc,
+                                                   uint32_t line_number) {
+  std::string_view kind;
+  if (doc["type"].get_string().get(kind) != simdjson::SUCCESS)
+    return std::nullopt;
+  ScanMessage result;
+  if (kind == "context.append_message") {
+    simdjson::dom::object message;
+    std::string_view role;
+    if (doc["message"].get_object().get(message) != simdjson::SUCCESS ||
+        message["role"].get_string().get(role) != simdjson::SUCCESS ||
+        role != "user")
+      return std::nullopt;
+    simdjson::dom::element origin_elem;
+    if (message["origin"].get(origin_elem) == simdjson::SUCCESS) {
+      simdjson::dom::object origin;
+      std::string_view origin_kind;
+      if (origin_elem.get_object().get(origin) != simdjson::SUCCESS ||
+          origin["kind"].get_string().get(origin_kind) != simdjson::SUCCESS ||
+          origin_kind != "user")
+        return std::nullopt;
+    }
+    simdjson::dom::element content;
+    if (message["content"].get(content) != simdjson::SUCCESS)
+      return std::nullopt;
+    std::string_view bare;
+    if (content.get_string().get(bare) == simdjson::SUCCESS) {
+      if (bare.empty())
+        return std::nullopt;
+      result.text_default.assign(bare);
+    } else {
+      simdjson::dom::array arr;
+      if (content.get_array().get(arr) != simdjson::SUCCESS)
+        return std::nullopt;
+      bool accepted = false;
+      for (auto block : arr) {
+        simdjson::dom::object obj;
+        std::string_view btype, text;
+        if (block.get_object().get(obj) != simdjson::SUCCESS ||
+            obj["type"].get_string().get(btype) != simdjson::SUCCESS ||
+            btype != "text" ||
+            obj["text"].get_string().get(text) != simdjson::SUCCESS)
+          continue;
+        if (accepted)
+          result.text_default.push_back('\n');
+        result.text_default.append(text);
+        accepted = true;
+      }
+      if (result.text_default.empty())
+        return std::nullopt;
+    }
+    result.role = "user";
+  } else if (kind == "context.append_loop_event") {
+    simdjson::dom::object event, part;
+    std::string_view etype, ptype, text;
+    if (doc["event"].get_object().get(event) != simdjson::SUCCESS ||
+        event["type"].get_string().get(etype) != simdjson::SUCCESS ||
+        etype != "content.part" ||
+        event["part"].get_object().get(part) != simdjson::SUCCESS ||
+        part["type"].get_string().get(ptype) != simdjson::SUCCESS ||
+        ptype != "text" ||
+        part["text"].get_string().get(text) != simdjson::SUCCESS ||
+        text.empty())
+      return std::nullopt;
+    result.role = "assistant";
+    result.text_default.assign(text);
+  } else {
+    return std::nullopt;
+  }
+  result.text_with_tools = result.text_default;
+  result.line_number = line_number;
+  simdjson::dom::element time_elem;
+  if (doc["time"].get(time_elem) == simdjson::SUCCESS) {
+    if (auto ms = jsonNumberToEpochMs(time_elem)) {
+      result.timestamp = static_cast<double>(*ms) / 1000.0;
+      result.has_timestamp = true;
+      result.timestamp_str = formatEpochMsRfc3339(*ms);
+    }
+  }
+  return result;
+}
+
 // Qwen prose excludes reasoning and tool payloads regardless of tool flags.
 static std::optional<ScanMessage> parseQwenMessage(simdjson::dom::element doc,
                                                  uint32_t line_number) {
@@ -343,6 +498,12 @@ static std::vector<ScanMessage> scanFile(const fs::path &path,
     simdjson::dom::element doc;
     if (parser.parse(view).get(doc) != simdjson::SUCCESS)
       continue;
+    if (transcript_format == TranscriptFormat::KimiCode) {
+      auto message = parseKimiMessage(doc, idx);
+      if (message)
+        out.push_back(std::move(*message));
+      continue;
+    }
     if (transcript_format == TranscriptFormat::QwenCode) {
       auto message = parseQwenMessage(doc, idx);
       if (message)
@@ -759,7 +920,172 @@ struct DiscoveredFile {
   std::string session_id;
   std::string host_root; // the effective root this file was discovered under
   TranscriptFormat format = TranscriptFormat::ClaudeCode;
+  std::optional<std::string> session_title;
+  std::optional<std::string> session_created_at;
+  std::optional<std::string> session_updated_at;
 };
+
+struct KimiState {
+  std::optional<std::string> id;
+  std::optional<std::string> cwd;
+  std::optional<std::string> title;
+  std::optional<std::string> created_at;
+  std::optional<std::string> updated_at;
+};
+
+static KimiState readKimiState(const fs::path &session_dir) {
+  KimiState state;
+  std::ifstream in(session_dir / "state.json");
+  if (!in)
+    return state;
+  std::ostringstream buf;
+  buf << in.rdbuf();
+  std::string body = buf.str();
+  if (body.empty())
+    return state;
+  simdjson::dom::parser parser;
+  simdjson::padded_string padded(body);
+  simdjson::dom::element doc;
+  if (parser.parse(padded).get(doc) != simdjson::SUCCESS)
+    return state;
+  simdjson::dom::object obj;
+  if (doc.get_object().get(obj) != simdjson::SUCCESS)
+    return state;
+  auto read_non_empty = [&](const char *key) -> std::optional<std::string> {
+    std::string_view sv;
+    if (obj[key].get_string().get(sv) == simdjson::SUCCESS && !sv.empty())
+      return std::string(sv);
+    return std::nullopt;
+  };
+  state.id = read_non_empty("id");
+  state.cwd = read_non_empty("cwd");
+  if (!state.cwd)
+    state.cwd = read_non_empty("workDir");
+  state.title = read_non_empty("title");
+  simdjson::dom::element elem;
+  if (obj["createdAt"].get(elem) == simdjson::SUCCESS)
+    state.created_at = parseKimiStateTimestamp(elem);
+  if (obj["updatedAt"].get(elem) == simdjson::SUCCESS)
+    state.updated_at = parseKimiStateTimestamp(elem);
+  return state;
+}
+
+struct KimiDiscoveryCtx {
+  std::string host_root;
+  std::optional<double> since;
+  const CwdFilter *cwd_filter = nullptr;
+  std::unordered_set<std::string> *claimed = nullptr;
+  std::vector<DiscoveredFile> *out = nullptr;
+};
+
+static void collectKimiSessionWires(const fs::path &session_dir,
+                                    const std::string &session_id,
+                                    const std::string &cwd,
+                                    const KimiState &state,
+                                    KimiDiscoveryCtx &ctx) {
+  if (ctx.cwd_filter && !ctx.cwd_filter->matches(cwd))
+    return;
+  std::error_code agents_ec;
+  for (const auto &agent :
+       fs::directory_iterator(session_dir / "agents", agents_ec)) {
+    std::error_code type_ec;
+    auto st = agent.symlink_status(type_ec);
+    if (type_ec || !fs::is_directory(st))
+      continue;
+    fs::path wire_path = agent.path() / "wire.jsonl";
+    auto wire_st = fs::symlink_status(wire_path, type_ec);
+    if (type_ec || !fs::is_regular_file(wire_st))
+      continue;
+    fs::directory_entry wire_entry(wire_path, type_ec);
+    if (ctx.since && !type_ec && walker::entry_mtime_before(wire_entry, *ctx.since))
+      continue;
+    std::error_code canon_ec;
+    fs::path canonical = fs::canonical(wire_path, canon_ec);
+    std::string key = "kimi:";
+    key.append(canon_ec ? wire_path.string() : canonical.string());
+    if (!ctx.claimed->insert(std::move(key)).second)
+      continue;
+    DiscoveredFile file;
+    file.path = std::move(wire_path);
+    file.slug = cwd;
+    file.session_id = session_id;
+    file.host_root = ctx.host_root;
+    file.format = TranscriptFormat::KimiCode;
+    file.session_title = state.title;
+    file.session_created_at = state.created_at;
+    file.session_updated_at = state.updated_at;
+    ctx.out->push_back(std::move(file));
+  }
+}
+
+static std::vector<DiscoveredFile>
+discoverKimiFiles(const TranscriptRoot &root, std::optional<double> since,
+                  const CwdFilter *cwd_filter,
+                  std::unordered_set<std::string> &claimed) {
+  std::vector<DiscoveredFile> out;
+  KimiDiscoveryCtx ctx{root.path.string(), since, cwd_filter, &claimed, &out};
+  std::ifstream index_in(root.path / "session_index.jsonl");
+  if (index_in) {
+    simdjson::dom::parser parser;
+    std::string line;
+    while (std::getline(index_in, line)) {
+      if (line.empty())
+        continue;
+      simdjson::padded_string padded(line);
+      simdjson::dom::element doc;
+      if (parser.parse(padded).get(doc) != simdjson::SUCCESS)
+        continue;
+      simdjson::dom::object row;
+      if (doc.get_object().get(row) != simdjson::SUCCESS)
+        continue;
+      std::string_view session_id, session_dir_sv;
+      if (row["sessionId"].get_string().get(session_id) != simdjson::SUCCESS ||
+          session_id.empty() ||
+          row["sessionDir"].get_string().get(session_dir_sv) !=
+              simdjson::SUCCESS ||
+          session_dir_sv.empty())
+        continue;
+      fs::path session_dir{std::string(session_dir_sv)};
+      std::error_code dir_ec;
+      if (!fs::is_directory(session_dir, dir_ec))
+        continue;
+      KimiState state = readKimiState(session_dir);
+      std::string cwd;
+      if (state.cwd) {
+        cwd = *state.cwd;
+      } else {
+        std::string_view work_dir;
+        if (row["workDir"].get_string().get(work_dir) == simdjson::SUCCESS &&
+            !work_dir.empty())
+          cwd.assign(work_dir);
+      }
+      collectKimiSessionWires(session_dir, std::string(session_id), cwd, state,
+                              ctx);
+    }
+  }
+  std::error_code sessions_ec;
+  for (const auto &wd :
+       fs::directory_iterator(root.path / "sessions", sessions_ec)) {
+    std::error_code wd_ec;
+    if (!fs::is_directory(wd.symlink_status(wd_ec)) || wd_ec)
+      continue;
+    std::error_code s_ec;
+    for (const auto &entry : fs::directory_iterator(wd.path(), s_ec)) {
+      std::error_code e_ec;
+      if (!fs::is_directory(entry.symlink_status(e_ec)) || e_ec)
+        continue;
+      std::string name = entry.path().filename().string();
+      if (name.size() <= 8 || name.compare(0, 8, "session_") != 0)
+        continue;
+      std::string suffix = name.substr(8);
+      KimiState state = readKimiState(entry.path());
+      std::string session_id = state.id ? *state.id : suffix;
+      std::string cwd = state.cwd ? *state.cwd : std::string();
+      collectKimiSessionWires(entry.path(), session_id, cwd, state, ctx);
+    }
+  }
+  return out;
+}
 
 static bool isNumericDateComponent(const fs::path &path,
                                    std::size_t expected_length) {
@@ -892,6 +1218,8 @@ discoverFiles(const TranscriptRoot &root, std::optional<double> since,
     return discoverCodexFiles(root, since, cwd_filter);
   if (root.format == TranscriptFormat::QwenCode)
     return discoverQwenFiles(root, since);
+  if (root.format == TranscriptFormat::KimiCode)
+    return discoverKimiFiles(root, since, cwd_filter, claimed);
 
   std::vector<DiscoveredFile> out;
   walker::for_each_transcript(
@@ -965,6 +1293,7 @@ selectByRecordedDirectory(std::vector<DiscoveredFile> files,
   std::vector<DiscoveredFile> kept;
   for (DiscoveredFile &file : files) {
     if (file.format == TranscriptFormat::Codex ||
+        file.format == TranscriptFormat::KimiCode ||
         transcriptRecordsDirectory(file.path, filter))
       kept.push_back(std::move(file));
   }
@@ -1072,6 +1401,9 @@ struct Hit {
   std::vector<std::pair<size_t, size_t>> match_offsets;
   std::vector<Ctx> context_before;
   std::vector<Ctx> context_after;
+  std::optional<std::string> session_title;
+  std::optional<std::string> session_created_at;
+  std::optional<std::string> session_updated_at;
 };
 
 // === JSON escaping ===
@@ -1211,10 +1543,12 @@ static Args parseArgs(const std::vector<std::string> &raw) {
         args.transcript_format = TranscriptFormat::Codex;
       else if (raw[i] == "qwen-code")
         args.transcript_format = TranscriptFormat::QwenCode;
+      else if (raw[i] == "kimi-code")
+        args.transcript_format = TranscriptFormat::KimiCode;
       else
         throw std::runtime_error(
             "--transcript-format: invalid value " + raw[i] +
-            "; expected claude-code|codex|qwen-code");
+            "; expected claude-code|codex|qwen-code|kimi-code");
     } else if (s == "--projects-root") {
       if (++i >= raw.size())
         throw std::runtime_error("--projects-root needs a value");
@@ -1444,6 +1778,9 @@ static std::vector<Hit> processFile(const DiscoveredFile &f, const Args &args,
     h.match_offsets = snippet_matches;
     h.context_before = ctx_before;
     h.context_after = ctx_after;
+    h.session_title = f.session_title;
+    h.session_created_at = f.session_created_at;
+    h.session_updated_at = f.session_updated_at;
     hits.push_back(std::move(h));
   }
   return hits;
@@ -1495,6 +1832,18 @@ static void writeHit(std::ostream &os, const Hit &h) {
   writeCtxArray(os, h.context_before);
   os << ",\"context_after\":";
   writeCtxArray(os, h.context_after);
+  if (h.session_title) {
+    os << ",\"session_title\":";
+    write_json_string(os, *h.session_title);
+  }
+  if (h.session_created_at) {
+    os << ",\"session_created_at\":";
+    write_json_string(os, *h.session_created_at);
+  }
+  if (h.session_updated_at) {
+    os << ",\"session_updated_at\":";
+    write_json_string(os, *h.session_updated_at);
+  }
   os << "}";
 }
 

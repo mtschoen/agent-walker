@@ -123,8 +123,10 @@ fn parseArgs(alloc: Allocator, raw: [][]const u8) !SearchArgs {
                 transcript_format = .codex;
             } else if (std.mem.eql(u8, value, "qwen-code")) {
                 transcript_format = .qwen_code;
+            } else if (std.mem.eql(u8, value, "kimi-code")) {
+                transcript_format = .kimi_code;
             } else {
-                writeStderrFmt(alloc, "walker: search: --transcript-format: invalid value {s}; expected claude-code|codex|qwen-code\n", .{value});
+                writeStderrFmt(alloc, "walker: search: --transcript-format: invalid value {s}; expected claude-code|codex|qwen-code|kimi-code\n", .{value});
                 std.process.exit(2);
             }
         } else if (std.mem.eql(u8, arg, "--projects-root")) {
@@ -820,6 +822,8 @@ fn scanFile(
             parseCodexScanMessage(alloc, line, idx) catch null
         else if (transcript_format == .qwen_code)
             parseQwenScanMessage(alloc, line, idx) catch null
+        else if (transcript_format == .kimi_code)
+            parseKimiScanMessage(alloc, line, idx) catch null
         else
             parseScanMessage(alloc, line, idx, include_queue_ops) catch null;
         if (message) |m| {
@@ -827,6 +831,168 @@ fn scanFile(
         }
     }
     return out.toOwnedSlice(alloc);
+}
+
+const KIMI_MAX_EPOCH_MS: i64 = 253_402_300_799_999;
+
+fn formatEpochMsRfc3339(alloc: Allocator, ms: i64) ![]const u8 {
+    const total_secs = @divTrunc(ms, 1000);
+    const millis: u64 = @intCast(@rem(ms, 1000));
+    const days = @divTrunc(total_secs, 86_400);
+    const rem = @rem(total_secs, 86_400);
+    const hour: u64 = @intCast(@divTrunc(rem, 3600));
+    const minute: u64 = @intCast(@divTrunc(@rem(rem, 3600), 60));
+    const second: u64 = @intCast(@rem(rem, 60));
+    const z = days + 719_468;
+    const era = @divTrunc(z, 146_097);
+    const doe = z - era * 146_097;
+    const yoe = @divTrunc(doe - @divTrunc(doe, 1460) + @divTrunc(doe, 36_524) - @divTrunc(doe, 146_096), 365);
+    var year = yoe + era * 400;
+    const doy = doe - (365 * yoe + @divTrunc(yoe, 4) - @divTrunc(yoe, 100));
+    const mp = @divTrunc(5 * doy + 2, 153);
+    const day: u64 = @intCast(doy - @divTrunc(153 * mp + 2, 5) + 1);
+    const month: u64 = @intCast(if (mp < 10) mp + 3 else mp - 9);
+    if (month <= 2) year += 1;
+    const yr: u64 = @intCast(year);
+    return std.fmt.allocPrint(alloc, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{ yr, month, day, hour, minute, second, millis });
+}
+
+fn jsonValueToEpochMs(val: std.json.Value) ?i64 {
+    return switch (val) {
+        .integer => |i| if (i >= 0 and i <= KIMI_MAX_EPOCH_MS) i else null,
+        .float => |f| if (std.math.isFinite(f) and f >= 0.0 and f <= @as(f64, @floatFromInt(KIMI_MAX_EPOCH_MS))) @intFromFloat(@round(f)) else null,
+        else => null,
+    };
+}
+
+fn parseKimiStateTimestamp(alloc: Allocator, val: std.json.Value) !?[]const u8 {
+    if (jsonValueToEpochMs(val)) |ms| {
+        return try formatEpochMsRfc3339(alloc, ms);
+    }
+    const text = switch (val) {
+        .string => |s| s,
+        else => return null,
+    };
+    const secs = main.parseTs(text) catch return null;
+    if (!std.math.isFinite(secs) or secs < 0.0) return null;
+    const ms: i64 = @intFromFloat(@round(secs * 1000.0));
+    if (ms < 0 or ms > KIMI_MAX_EPOCH_MS) return null;
+    return try formatEpochMsRfc3339(alloc, ms);
+}
+
+fn parseKimiScanMessage(alloc: Allocator, line: []const u8, idx: u32) !?ScanMessage {
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
+    defer parsed.deinit();
+    const object = switch (parsed.value) {
+        .object => |value| value,
+        else => return null,
+    };
+    const kind = switch (object.get("type") orelse return null) {
+        .string => |value| value,
+        else => return null,
+    };
+    var role: []const u8 = "";
+    var joined: []const u8 = "";
+    if (std.mem.eql(u8, kind, "context.append_message")) {
+        const message = switch (object.get("message") orelse return null) {
+            .object => |value| value,
+            else => return null,
+        };
+        const msg_role = switch (message.get("role") orelse return null) {
+            .string => |value| value,
+            else => return null,
+        };
+        if (!std.mem.eql(u8, msg_role, "user")) return null;
+        if (message.get("origin")) |origin_val| {
+            const origin = switch (origin_val) {
+                .object => |value| value,
+                else => return null,
+            };
+            const origin_kind = switch (origin.get("kind") orelse return null) {
+                .string => |value| value,
+                else => return null,
+            };
+            if (!std.mem.eql(u8, origin_kind, "user")) return null;
+        }
+        const content = message.get("content") orelse return null;
+        switch (content) {
+            .string => |s| {
+                if (s.len == 0) return null;
+                joined = try alloc.dupe(u8, s);
+            },
+            .array => |arr| {
+                var text: std.ArrayList(u8) = .empty;
+                var accepted = false;
+                for (arr.items) |block| {
+                    const obj = switch (block) {
+                        .object => |value| value,
+                        else => continue,
+                    };
+                    const btype = switch (obj.get("type") orelse continue) {
+                        .string => |value| value,
+                        else => continue,
+                    };
+                    if (!std.mem.eql(u8, btype, "text")) continue;
+                    const part_text = switch (obj.get("text") orelse continue) {
+                        .string => |value| value,
+                        else => continue,
+                    };
+                    if (accepted) try text.append(alloc, '\n');
+                    try text.appendSlice(alloc, part_text);
+                    accepted = true;
+                }
+                if (text.items.len == 0) return null;
+                joined = try text.toOwnedSlice(alloc);
+            },
+            else => return null,
+        }
+        role = "user";
+    } else if (std.mem.eql(u8, kind, "context.append_loop_event")) {
+        const event = switch (object.get("event") orelse return null) {
+            .object => |value| value,
+            else => return null,
+        };
+        const etype = switch (event.get("type") orelse return null) {
+            .string => |value| value,
+            else => return null,
+        };
+        if (!std.mem.eql(u8, etype, "content.part")) return null;
+        const part = switch (event.get("part") orelse return null) {
+            .object => |value| value,
+            else => return null,
+        };
+        const ptype = switch (part.get("type") orelse return null) {
+            .string => |value| value,
+            else => return null,
+        };
+        if (!std.mem.eql(u8, ptype, "text")) return null;
+        const part_text = switch (part.get("text") orelse return null) {
+            .string => |value| value,
+            else => return null,
+        };
+        if (part_text.len == 0) return null;
+        role = "assistant";
+        joined = try alloc.dupe(u8, part_text);
+    } else {
+        return null;
+    }
+    var ts: ?f64 = null;
+    var ts_str: []const u8 = "";
+    if (object.get("time")) |time_val| {
+        if (jsonValueToEpochMs(time_val)) |ms| {
+            ts = @as(f64, @floatFromInt(ms)) / 1000.0;
+            ts_str = try formatEpochMsRfc3339(alloc, ms);
+        }
+    }
+    return .{
+        .line_number = idx,
+        .timestamp = ts,
+        .timestamp_str = ts_str,
+        .role = role,
+        .text_default = joined,
+        .text_with_tools = joined,
+        .is_only_tool_blocks = false,
+    };
 }
 
 /// Normalize Qwen prose parts, omitting reasoning and tool-result records.
@@ -1513,7 +1679,7 @@ fn transcriptRecordsDirectory(gpa: Allocator, path: []const u8, filter: CwdFilte
 fn selectByRecordedDirectory(gpa: Allocator, alloc: Allocator, files: []DiscoveredFile, filter: CwdFilter) ![]DiscoveredFile {
     var kept: std.ArrayList(DiscoveredFile) = .empty;
     for (files) |file| {
-        if (file.format == .codex or transcriptRecordsDirectory(gpa, file.path, filter)) {
+        if (file.format == .codex or file.format == .kimi_code or transcriptRecordsDirectory(gpa, file.path, filter)) {
             try kept.append(alloc, file);
         }
     }
@@ -1528,6 +1694,9 @@ const DiscoveredFile = struct {
     session_id: []const u8,
     host_root: []const u8,
     format: walker_roots.TranscriptFormat = .claude_code,
+    session_title: ?[]const u8 = null,
+    session_created_at: ?[]const u8 = null,
+    session_updated_at: ?[]const u8 = null,
 };
 
 fn discoverFiles(
@@ -1543,6 +1712,10 @@ fn discoverFiles(
     defer claimed.deinit();
 
     for (roots) |root| {
+        if (root.format == .kimi_code) {
+            try discoverKimi(alloc, &out, root.path, since, cwd_filter, &claimed);
+            continue;
+        }
         if (root.format == .qwen_code) {
             try discoverQwen(alloc, &out, root.path, since);
             continue;
@@ -1590,6 +1763,122 @@ fn discoverQwen(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: []c
         for (try listCodexRollouts(alloc, chats, since, .qwen_code)) |path| {
             const name = std.fs.path.basename(path);
             try out.append(alloc, .{ .path = path, .slug = project.name, .session_id = name[0 .. name.len - 6], .host_root = root, .format = .qwen_code });
+        }
+    }
+}
+
+const KimiState = struct {
+    id: ?[]const u8 = null,
+    cwd: ?[]const u8 = null,
+    title: ?[]const u8 = null,
+    created_at: ?[]const u8 = null,
+    updated_at: ?[]const u8 = null,
+};
+
+fn nonEmptyJsonStr(alloc: Allocator, obj: std.json.ObjectMap, key: []const u8) !?[]const u8 {
+    const val = obj.get(key) orelse return null;
+    const s = switch (val) {
+        .string => |v| v,
+        else => return null,
+    };
+    if (s.len == 0) return null;
+    return try alloc.dupe(u8, s);
+}
+
+fn readKimiState(alloc: Allocator, session_dir: []const u8) !KimiState {
+    const state_path = try std.fmt.allocPrint(alloc, "{s}{c}state.json", .{ session_dir, main.PATH_SEP });
+    const body = main.readEntireFile(alloc, state_path) catch return .{};
+    if (body.len == 0) return .{};
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, body, .{}) catch return .{};
+    defer parsed.deinit();
+    const obj = switch (parsed.value) {
+        .object => |v| v,
+        else => return .{},
+    };
+    const cwd = (try nonEmptyJsonStr(alloc, obj, "cwd")) orelse (try nonEmptyJsonStr(alloc, obj, "workDir"));
+    return .{
+        .id = try nonEmptyJsonStr(alloc, obj, "id"),
+        .cwd = cwd,
+        .title = try nonEmptyJsonStr(alloc, obj, "title"),
+        .created_at = if (obj.get("createdAt")) |v| try parseKimiStateTimestamp(alloc, v) else null,
+        .updated_at = if (obj.get("updatedAt")) |v| try parseKimiStateTimestamp(alloc, v) else null,
+    };
+}
+
+fn collectKimiSessionWires(
+    alloc: Allocator,
+    out: *std.ArrayList(DiscoveredFile),
+    session_dir: []const u8,
+    session_id: []const u8,
+    cwd: []const u8,
+    state: KimiState,
+    root: []const u8,
+    since: ?f64,
+    cwd_filter: ?CwdFilter,
+    claimed: *std.StringHashMap(void),
+) !void {
+    if (cwd_filter) |filter| {
+        if (!filter.matches(alloc, cwd)) return;
+    }
+    const trimmed_dir = std.mem.trimEnd(u8, session_dir, "/\\");
+    const agents_dir = try std.fmt.allocPrint(alloc, "{s}{c}agents", .{ trimmed_dir, main.PATH_SEP });
+    for (try listCodexDirectories(alloc, agents_dir)) |agent| {
+        for (try listCodexRollouts(alloc, agent.path, since, .kimi_code)) |wire_path| {
+            const claim_key = try std.fmt.allocPrint(alloc, "kimi:{s}", .{wire_path});
+            if (claimed.contains(claim_key)) continue;
+            try claimed.put(claim_key, {});
+            try out.append(alloc, .{
+                .path = wire_path,
+                .slug = cwd,
+                .session_id = session_id,
+                .host_root = root,
+                .format = .kimi_code,
+                .session_title = state.title,
+                .session_created_at = state.created_at,
+                .session_updated_at = state.updated_at,
+            });
+        }
+    }
+}
+
+fn discoverKimi(
+    alloc: Allocator,
+    out: *std.ArrayList(DiscoveredFile),
+    root: []const u8,
+    since: ?f64,
+    cwd_filter: ?CwdFilter,
+    claimed: *std.StringHashMap(void),
+) !void {
+    const index_path = try std.fmt.allocPrint(alloc, "{s}{c}session_index.jsonl", .{ root, main.PATH_SEP });
+    if (main.readEntireFile(alloc, index_path)) |index_body| {
+        var lines = std.mem.splitScalar(u8, index_body, '\n');
+        while (lines.next()) |raw_line| {
+            const line = std.mem.trim(u8, raw_line, " \t\r");
+            if (line.len == 0) continue;
+            var parsed = std.json.parseFromSlice(std.json.Value, alloc, line, .{}) catch continue;
+            defer parsed.deinit();
+            const obj = switch (parsed.value) {
+                .object => |v| v,
+                else => continue,
+            };
+            const session_id = (try nonEmptyJsonStr(alloc, obj, "sessionId")) orelse continue;
+            const session_dir = (try nonEmptyJsonStr(alloc, obj, "sessionDir")) orelse continue;
+            if (!walker_roots.isExistingDir(alloc, session_dir)) continue;
+            const state = try readKimiState(alloc, session_dir);
+            const cwd = state.cwd orelse ((try nonEmptyJsonStr(alloc, obj, "workDir")) orelse "");
+            try collectKimiSessionWires(alloc, out, session_dir, session_id, cwd, state, root, since, cwd_filter, claimed);
+        }
+    } else |_| {}
+
+    const sessions_dir = try std.fmt.allocPrint(alloc, "{s}{c}sessions", .{ root, main.PATH_SEP });
+    for (try listCodexDirectories(alloc, sessions_dir)) |wd| {
+        for (try listCodexDirectories(alloc, wd.path)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, "session_") or entry.name.len <= 8) continue;
+            const suffix = entry.name[8..];
+            const state = try readKimiState(alloc, entry.path);
+            const session_id = state.id orelse suffix;
+            const cwd = state.cwd orelse "";
+            try collectKimiSessionWires(alloc, out, entry.path, session_id, cwd, state, root, since, cwd_filter, claimed);
         }
     }
 }
@@ -1679,6 +1968,7 @@ fn listCodexRollouts(alloc: Allocator, path: []const u8, since: ?f64, format: wa
 }
 
 fn isRolloutName(name: []const u8, format: walker_roots.TranscriptFormat) bool {
+    if (format == .kimi_code) return std.mem.eql(u8, name, "wire.jsonl");
     return (format == .qwen_code or std.mem.startsWith(u8, name, "rollout-")) and std.mem.endsWith(u8, name, ".jsonl");
 }
 
@@ -2357,6 +2647,9 @@ const Hit = struct {
     match_offsets: [][2]usize,
     context_before: []ContextTurn,
     context_after: []ContextTurn,
+    session_title: ?[]const u8 = null,
+    session_created_at: ?[]const u8 = null,
+    session_updated_at: ?[]const u8 = null,
 };
 
 fn roleMatches(filter: Role, role: []const u8) bool {
@@ -2438,6 +2731,9 @@ fn processFile(
             .match_offsets = snippet_matches,
             .context_before = ctx.before,
             .context_after = ctx.after,
+            .session_title = file.session_title,
+            .session_created_at = file.session_created_at,
+            .session_updated_at = file.session_updated_at,
         });
     }
 }
@@ -2507,7 +2803,20 @@ fn writeHitJson(w: *Buf, h: Hit) !void {
         if (k > 0) try w.appendStr(",");
         try writeCtxTurn(w, t);
     }
-    try w.appendStr("]}");
+    try w.appendStr("]");
+    if (h.session_title) |title| {
+        try w.appendStr(",\"session_title\":");
+        try writeJsonString(w, title);
+    }
+    if (h.session_created_at) |created| {
+        try w.appendStr(",\"session_created_at\":");
+        try writeJsonString(w, created);
+    }
+    if (h.session_updated_at) |updated| {
+        try w.appendStr(",\"session_updated_at\":");
+        try writeJsonString(w, updated);
+    }
+    try w.appendStr("}");
 }
 
 fn writeCtxTurn(w: *Buf, t: ContextTurn) !void {
@@ -2943,4 +3252,15 @@ test "regex anchors, alternation, and leading (?m) match RE2 semantics" {
     try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "^?", false));
     try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "foo(?m)bar", false));
     try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "a|(", false));
+}
+
+test "kimi float timestamps and non-text content shapes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const msg = (try parseKimiScanMessage(alloc, "{\"type\":\"context.append_message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"time\":1736899200000.0}", 1)).?;
+    try std.testing.expectEqualStrings("2025-01-15T00:00:00.000Z", msg.timestamp_str);
+    try std.testing.expect((try parseKimiScanMessage(alloc, "{\"type\":\"context.append_message\",\"message\":{\"role\":\"user\",\"content\":42}}", 2)) == null);
+    try std.testing.expect((try parseKimiStateTimestamp(alloc, .{ .string = "1969-12-31T23:59:59Z" })) == null);
 }

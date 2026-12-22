@@ -118,10 +118,10 @@ Full contract: SPEC.md in the source tree.
 
 ## Roots
 
-Every root carries a transcript format tag: `claude-code`, `codex`, `qwen-code`, or
-`claude-archive`. Cost, events, pace-hourly, and beacon modes accept `claude-code` and
-`claude-archive` roots. Search accepts all four and selects discovery and
-parsing from the tag.
+Every root carries a transcript format tag: `claude-code`, `codex`, `qwen-code`,
+`kimi-code`, or `claude-archive`. Cost, events, pace-hourly, and beacon modes
+accept `claude-code` and `claude-archive` roots. Search accepts all five and
+selects discovery and parsing from the tag.
 
 An archive root at `<path>` is not walked directly. It contributes one
 `claude-code` layout root per immediate subdirectory `<path>/<hostname>/`,
@@ -161,9 +161,11 @@ added with path `$CODEX_HOME/sessions` when `CODEX_HOME` is non-empty, otherwise
 that path `claude-code`. CLI extra roots are also `claude-code`; use a tagged
 config object for an additional Codex root. The implicit Codex root is inserted
 directly after the primary root, followed by the implicit `qwen-code` root
-`~/.qwen/projects`. The Qwen default follows the same home precedence and relative
-fallback (`.qwen/projects`). An explicit primary suppresses both implicit search
-roots. Tagged config extras can still add either format; archive roots come last.
+`~/.qwen/projects`, followed by the implicit `kimi-code` root `~/.kimi-code`.
+The Qwen and Kimi defaults follow the same home precedence and relative
+fallbacks (`.qwen/projects` and `.kimi-code`). An explicit primary suppresses
+all three implicit search roots. Tagged config extras can still add any format;
+archive roots come last.
 
 ### Home directory
 
@@ -199,9 +201,9 @@ path (`~/.claude/walker-roots.json`) resolves identically across subcommands:
 Single key `extra_roots`: array of absolute path strings or tagged root
 objects. A string is backward-compatible shorthand for
 `{"path":"...","format":"claude-code"}`. Object `format` is exactly
-`claude-code`, `codex`, `qwen-code`, or `claude-archive`; malformed objects and unknown
-formats are skipped. Non-search modes ignore `codex` and `qwen-code` roots but honor
-`claude-archive` roots.
+`claude-code`, `codex`, `qwen-code`, `kimi-code`, or `claude-archive`; malformed
+objects and unknown formats are skipped. Non-search modes ignore `codex`,
+`qwen-code`, and `kimi-code` roots but honor `claude-archive` roots.
 
 ### Resolution
 
@@ -797,7 +799,7 @@ pattern is an error.
 | `--format <pretty\|jsonl>` | pretty | `jsonl` is agent-consumable (one record per line). |
 | `--snippet-chars <N>` | 240 | Max snippet preview chars per hit. |
 | `--archive-root <path>` | none | Compressed archive root; repeatable. Adds a `claude-archive` root. |
-| `--transcript-format <claude-code\|codex\|qwen-code>` | all | Restrict roots before discovery, matching, counts, and limits. |
+| `--transcript-format <claude-code\|codex\|qwen-code\|kimi-code>` | all | Restrict roots before discovery, matching, counts, and limits. |
 
 **Discovery.** Search ignores Antigravity transcripts. For `claude-code`
 roots, search walks parent transcripts (`<root>/<slug>/<sid>.jsonl`) AND
@@ -827,6 +829,26 @@ supplies `host_root`. Metadata, runtime sidecars and JSONL files outside `chats`
 are not transcripts. Recorded-directory filtering and per-file mtime pruning
 apply.
 
+For `kimi-code` roots, search discovers sessions from `<root>/session_index.jsonl`
+(line-delimited JSON objects with non-empty string `sessionId`, `sessionDir`, and
+optional string `workDir`; malformed rows and nonexistent/unreadable directories
+are skipped individually) unioned with the bounded fallback layout
+`<root>/sessions/<wd>/session_<suffix>/agents/<agentId>/wire.jsonl`. Within each
+session directory, only direct `agents/<agentId>/wire.jsonl` files are walked;
+directory symlinks are not followed and wire paths are deduplicated by canonical
+path (index entries first, then fallback). `session_id` is the index `sessionId`
+for indexed sessions, else non-empty `state.json.id`, else the `session_`
+directory suffix; parent and child agents share the parent `session_id`, while
+`file_path` identifies the specific agent wire file and context remains within
+one wire file. Optional `<sessionDir>/state.json` supplies working directory
+(`cwd`, then legacy `workDir`, then index `workDir`) for `cwd_slug` and `--cwd`
+filtering, plus optional `session_title` (non-empty string `title`),
+`session_created_at` (`createdAt`), and `session_updated_at` (`updatedAt`,
+normalized to UTC RFC3339 from finite numeric milliseconds or RFC3339 strings).
+Missing or malformed `state.json` does not discard valid wire files. Per-file
+`--since` mtime pruning uses each `wire.jsonl` file's mtime, not the index or
+state file.
+
 Filters apply cheapest-first per `## Filters`: file mtime, recorded
 directory, role, tool-block exclusion, time window, then the pattern match.
 
@@ -836,13 +858,15 @@ lexical normalization. Comparison is exact equality of the normalized
 directory, never substring, basename, ancestor or glob matching, and never
 requires the directory to exist on the searching host.
 
-- *Recorded directories.* Codex: the first record's `payload.cwd`. Claude and
-  Qwen: the top-level string `cwd` of any record in the transcript, wherever the
-  record sits in the file and whatever its role or text; a file recording several
-  directories is selected when any one matches, and the selection covers the
-  whole file (parents, subagents and `.jsonl.zst` archives alike). A transcript
-  with no usable recorded `cwd` is searchable without `--cwd` but never matches
-  a `--cwd` filter. `cwd_slug` in results is unchanged.
+- *Recorded directories.* Codex: the first record's `payload.cwd`. Kimi:
+  `state.json`'s `cwd`, then legacy `state.json`'s `workDir`, then
+  `session_index.jsonl`'s `workDir`. Claude and Qwen: the top-level string `cwd`
+  of any record in the transcript, wherever the record sits in the file and
+  whatever its role or text; a file recording several directories is selected
+  when any one matches, and the selection covers the whole file (parents,
+  subagents and `.jsonl.zst` archives alike). A transcript with no usable
+  recorded `cwd` is searchable without `--cwd` but never matches a `--cwd`
+  filter. `cwd_slug` in results is unchanged.
 - *Syntax, not host.* A path is read by its own syntax on every host. A Windows
   drive path (`C:\...` or `C:/...`) accepts either separator, any case and
   trailing separators; a UNC path (`\\server\share\...`, or `//server/share/...`)
@@ -918,6 +942,26 @@ are preserved. Search is record-based without branch replay or text deduplicatio
 System and `tool_result` records, function calls/responses, attachments and
 reasoning are excluded even with `--include-tool-blocks` or `--include-queue-ops`.
 Qwen contributes only historical prose, never cost, events or beacons.
+
+For Kimi (`wire.jsonl`), `type: "context.append_message"` with `message.role:
+"user"` contributes bare string `message.content` or newline-joined string `text`
+from `{"type":"text","text":"..."}` blocks when `message.origin` is absent or has
+`origin.kind == "user"` (non-user origins such as `injection` or
+`skill_activation` are excluded). `type: "context.append_loop_event"` contributes
+assistant prose only when `event.type == "content.part"` and `event.part.type ==
+"text"` with non-empty string `event.part.text`. Each accepted physical record is
+preserved as a distinct turn (no cross-record joining or content deduplication).
+`turn.prompt`, prompt-status envelopes, reasoning (`think`), tool calls/results,
+configuration/system profiles, usage, logs, snapshots, attachments, unknown
+events, and malformed lines are excluded, including with `--include-tool-blocks`
+and `--include-queue-ops`. Finite numeric event `time` (epoch milliseconds)
+normalizes to the numeric timestamp and UTC RFC3339 millisecond string
+(`YYYY-MM-DDTHH:MM:SS.mmmZ`); missing or invalid event times keep existing
+undated-record filtering semantics and are never replaced by session timestamps.
+Kimi hits may include optional `session_title`, `session_created_at`, and
+`session_updated_at` fields when valid in `state.json`; absent or invalid
+metadata is omitted and never added to other formats. Kimi contributes only
+historical prose, never cost, events, pace, or beacons.
 
 **Queue operations.** When you type into the prompt while the agent is busy,
 Claude Code queues the input as a `type: "queue-operation"` entry with no
@@ -1029,9 +1073,9 @@ no semantic search, no mutation.
 
 `search/session_search.py` is a stdlib-only Python 3.10+ CLI exposing
 provider-neutral historical recall. The installed `agent-walker-search` command
-searches Claude Code, Codex, Qwen Code, and OpenCode by default, normalizes each hit with a
+searches Claude Code, Codex, Qwen Code, Kimi Code, and OpenCode by default, normalizes each hit with a
 `provider` field, and sorts the merged result newest-first. Callers scope it
-with `--providers` followed by one or more of `claude`, `codex`, `qwen`, or `opencode`.
+with `--providers` followed by one or more of `claude`, `codex`, `qwen`, `kimi`, or `opencode`.
 
 This aggregation boundary is search-only. Cost, events, beacons, active-session
 tracking, and every native bare-flag invocation remain Claude-specific.
@@ -1045,6 +1089,9 @@ tracking, and every native bare-flag invocation remain Claude-specific.
   per-provider limits and counts.
 - **Qwen provider:** runs native search with `--transcript-format qwen-code`,
   using the Qwen discovery and prose-only contract above.
+- **Kimi provider:** runs native search with `--transcript-format kimi-code`,
+  using the Kimi discovery, prose-only extraction, and optional session metadata
+  contract above.
 - **OpenCode provider:** opens `~/.local/share/opencode/opencode.db` read-only,
   validates legacy `session` / `message` / `part` and V2
   `session_v2` / `session_message` schemas, searches prose and optional tool

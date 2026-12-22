@@ -171,6 +171,49 @@ pub(crate) fn extract_qwen(entry: &serde_json::Value) -> Option<(&'static str, S
     }
 }
 
+/// Kimi wire records carry user turns in `context.append_message` and
+/// assistant prose in `context.append_loop_event` text parts.
+pub(crate) fn extract_kimi(entry: &Value) -> Option<(&'static str, String)> {
+    match entry.get("type").and_then(Value::as_str)? {
+        "context.append_message" => {
+            let message = entry.get("message")?;
+            if message.get("role").and_then(Value::as_str) != Some("user") {
+                return None;
+            }
+            if let Some(origin) = message.get("origin") {
+                if origin.get("kind").and_then(Value::as_str) != Some("user") {
+                    return None;
+                }
+            }
+            let content = message.get("content")?;
+            if let Some(s) = content.as_str() {
+                return (!s.is_empty()).then(|| ("user", s.to_string()));
+            }
+            let arr = content.as_array()?;
+            let text = arr
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then_some(("user", text))
+        }
+        "context.append_loop_event" => {
+            let event = entry.get("event")?;
+            if event.get("type").and_then(Value::as_str) != Some("content.part") {
+                return None;
+            }
+            let part = event.get("part")?;
+            if part.get("type").and_then(Value::as_str) != Some("text") {
+                return None;
+            }
+            let text = part.get("text").and_then(Value::as_str)?;
+            (!text.is_empty()).then(|| ("assistant", text.to_string()))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +338,61 @@ mod tests {
     fn is_only_tool_blocks_non_array_is_false() {
         assert!(!is_only_tool_blocks(&json!("bare")));
         assert!(!is_only_tool_blocks(&json!(null)));
+    }
+
+    #[test]
+    fn extract_kimi_accepts_prose_and_skips_non_prose() {
+        assert_eq!(
+            extract_kimi(&json!({
+                "type": "context.append_message",
+                "message": {"role": "user", "content": "bare legacy"}
+            })),
+            Some(("user", "bare legacy".to_string()))
+        );
+        assert_eq!(
+            extract_kimi(&json!({
+                "type": "context.append_message",
+                "message": {
+                    "role": "user",
+                    "origin": {"kind": "user"},
+                    "content": [
+                        {"type": "text", "text": "line1"},
+                        {"type": "image", "text": "skip"},
+                        {"type": "text", "text": "line2"}
+                    ]
+                }
+            })),
+            Some(("user", "line1\nline2".to_string()))
+        );
+        assert_eq!(
+            extract_kimi(&json!({
+                "type": "context.append_message",
+                "message": {
+                    "role": "user",
+                    "origin": {"kind": "injection"},
+                    "content": "injected"
+                }
+            })),
+            None
+        );
+        assert_eq!(
+            extract_kimi(&json!({
+                "type": "context.append_loop_event",
+                "event": {"type": "content.part", "part": {"type": "text", "text": "answer"}}
+            })),
+            Some(("assistant", "answer".to_string()))
+        );
+        assert_eq!(
+            extract_kimi(&json!({
+                "type": "context.append_loop_event",
+                "event": {"type": "content.part", "part": {"type": "think", "think": "hidden"}}
+            })),
+            None
+        );
+        assert_eq!(
+            extract_kimi(&json!({"type": "turn.prompt", "input": "mirror"})),
+            None
+        );
     }
 
     #[test]

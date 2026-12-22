@@ -1,0 +1,2 @@
+{"type": "metadata", "protocol_version": "1.5", "created_at": 1778414391000}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "text", "text": "kimi-fallback-suffix-marker"}}, "time": 1778414391000}

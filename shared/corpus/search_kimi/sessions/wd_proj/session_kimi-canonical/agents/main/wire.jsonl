@@ -1,0 +1,5 @@
+{"type": "metadata", "protocol_version": "1.5", "created_at": 1778414400000}
+{"type": "turn.prompt", "input": [{"type": "text", "text": "kimi-needle user"}], "time": 1778414400000}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": "kimi-needle user"}]}, "time": 1778414400000}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "text", "text": "kimi-needle assistant"}}, "time": 1778414400123}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "think", "think": "excluded-reasoning"}}, "time": 1778414400124}

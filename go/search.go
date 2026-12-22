@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -163,6 +164,128 @@ type searchRootRecord struct {
 	Timestamp string          `json:"timestamp"`
 	Content   json.RawMessage `json:"content"`
 	Payload   json.RawMessage `json:"payload"`
+	Event     json.RawMessage `json:"event"`
+	Time      json.RawMessage `json:"time"`
+}
+
+const kimiMaxEpochMs = int64(253402300799999)
+
+func kimiJSONNumberToEpochMs(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
+		return 0, false
+	}
+	if i, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+		if i < 0 || i > kimiMaxEpochMs {
+			return 0, false
+		}
+		return i, true
+	}
+	f, err := strconv.ParseFloat(string(trimmed), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > float64(kimiMaxEpochMs) {
+		return 0, false
+	}
+	return int64(math.Round(f)), true
+}
+
+func kimiFormatEpochMs(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+func kimiParseStateTimestamp(raw json.RawMessage) string {
+	if ms, ok := kimiJSONNumberToEpochMs(raw); ok {
+		return kimiFormatEpochMs(ms)
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil || s == "" {
+		return ""
+	}
+	secs, ok := parseISO8601(s)
+	if !ok || math.IsNaN(secs) || math.IsInf(secs, 0) || secs < 0 {
+		return ""
+	}
+	ms := int64(math.Round(secs * 1000.0))
+	if ms < 0 || ms > kimiMaxEpochMs {
+		return ""
+	}
+	return kimiFormatEpochMs(ms)
+}
+
+func searchParseKimi(root searchRootRecord, lineNumber uint32) (searchMsg, bool) {
+	var role, text string
+	switch root.Type {
+	case "context.append_message":
+		var msg struct {
+			Role    string          `json:"role"`
+			Origin  json.RawMessage `json:"origin"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := sonic.Unmarshal(root.Message, &msg); err != nil || msg.Role != "user" {
+			return searchMsg{}, false
+		}
+		if len(msg.Origin) > 0 {
+			var origin struct {
+				Kind string `json:"kind"`
+			}
+			if err := sonic.Unmarshal(msg.Origin, &origin); err != nil || origin.Kind != "user" {
+				return searchMsg{}, false
+			}
+		}
+		var bare string
+		if err := sonic.Unmarshal(msg.Content, &bare); err == nil {
+			if bare == "" {
+				return searchMsg{}, false
+			}
+			text = bare
+		} else {
+			var blocks []json.RawMessage
+			if err := sonic.Unmarshal(msg.Content, &blocks); err != nil {
+				return searchMsg{}, false
+			}
+			var parts []string
+			for _, raw := range blocks {
+				var block struct {
+					Type string  `json:"type"`
+					Text *string `json:"text"`
+				}
+				if sonic.Unmarshal(raw, &block) == nil && block.Type == "text" && block.Text != nil {
+					parts = append(parts, *block.Text)
+				}
+			}
+			text = strings.Join(parts, "\n")
+			if text == "" {
+				return searchMsg{}, false
+			}
+		}
+		role = "user"
+	case "context.append_loop_event":
+		var ev struct {
+			Type string `json:"type"`
+			Part struct {
+				Type string  `json:"type"`
+				Text *string `json:"text"`
+			} `json:"part"`
+		}
+		if err := sonic.Unmarshal(root.Event, &ev); err != nil || ev.Type != "content.part" || ev.Part.Type != "text" || ev.Part.Text == nil || *ev.Part.Text == "" {
+			return searchMsg{}, false
+		}
+		role = "assistant"
+		text = *ev.Part.Text
+	default:
+		return searchMsg{}, false
+	}
+	msg := searchMsg{
+		LineNumber:    lineNumber,
+		Role:          role,
+		TextDefault:   text,
+		TextWithTools: text,
+	}
+	if ms, ok := kimiJSONNumberToEpochMs(root.Time); ok {
+		msg.Timestamp = float64(ms) / 1000.0
+		msg.HasTimestamp = true
+		msg.TimestampStr = kimiFormatEpochMs(ms)
+	}
+	return msg, true
 }
 
 func searchParseQwen(root searchRootRecord, lineNumber uint32) (searchMsg, bool) {
@@ -322,6 +445,12 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 		// type/timestamp. Message/Content stay raw and are decoded lazily.
 		var root searchRootRecord
 		if err := sonic.Unmarshal(line, &root); err != nil {
+			continue
+		}
+		if format == transcriptFormatKimiCode {
+			if message, ok := searchParseKimi(root, uint32(idx)); ok {
+				out = append(out, message)
+			}
 			continue
 		}
 		if format == transcriptFormatQwenCode {
@@ -645,7 +774,7 @@ func searchSelectByRecordedDirectory(files []searchFileInfo, filter *cwdFilter) 
 		go func() {
 			defer group.Done()
 			for index := range indexes {
-				keep[index] = files[index].Format == transcriptFormatCodex || searchTranscriptRecordsDirectory(files[index].Path, filter)
+				keep[index] = files[index].Format == transcriptFormatCodex || files[index].Format == transcriptFormatKimiCode || searchTranscriptRecordsDirectory(files[index].Path, filter)
 			}
 		}()
 	}
@@ -673,11 +802,14 @@ func searchAnyRootReadable(roots []transcriptRoot) bool {
 }
 
 type searchFileInfo struct {
-	Path      string
-	Slug      string
-	SessionID string
-	HostRoot  string
-	Format    transcriptFormat
+	Path             string
+	Slug             string
+	SessionID        string
+	HostRoot         string
+	Format           transcriptFormat
+	SessionTitle     string
+	SessionCreatedAt string
+	SessionUpdatedAt string
 }
 
 // searchDiscoverSubagentFiles lists <slug>/<session>/subagents/agent-*.jsonl[.zst],
@@ -731,6 +863,10 @@ func searchDiscoverFiles(roots []transcriptRoot, since *float64, cwdFilter *cwdF
 		earliestTime = time.Unix(0, int64(*since*1e9))
 	}
 	for _, root := range roots {
+		if root.Format == transcriptFormatKimiCode {
+			out = append(out, searchDiscoverKimiFiles(root, since, earliestTime, cwdFilter, claimed)...)
+			continue
+		}
 		if root.Format == transcriptFormatQwenCode {
 			out = append(out, searchDiscoverQwenFiles(root, since, earliestTime)...)
 			continue
@@ -813,6 +949,165 @@ func searchDiscoverQwenFiles(root transcriptRoot, since *float64, earliestTime t
 				}
 			}
 			out = append(out, searchFileInfo{Path: filepath.Join(chats, chat.Name()), Slug: project.Name(), SessionID: strings.TrimSuffix(chat.Name(), ".jsonl"), HostRoot: root.Path, Format: transcriptFormatQwenCode})
+		}
+	}
+	return out
+}
+
+type kimiState struct {
+	ID        string
+	Cwd       string
+	Title     string
+	CreatedAt string
+	UpdatedAt string
+}
+
+func readKimiState(sessionDir string) kimiState {
+	data, err := os.ReadFile(filepath.Join(sessionDir, "state.json"))
+	if err != nil {
+		return kimiState{}
+	}
+	var raw struct {
+		ID        string          `json:"id"`
+		Cwd       string          `json:"cwd"`
+		WorkDir   string          `json:"workDir"`
+		Title     string          `json:"title"`
+		CreatedAt json.RawMessage `json:"createdAt"`
+		UpdatedAt json.RawMessage `json:"updatedAt"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return kimiState{}
+	}
+	cwd := raw.Cwd
+	if cwd == "" {
+		cwd = raw.WorkDir
+	}
+	return kimiState{
+		ID:        raw.ID,
+		Cwd:       cwd,
+		Title:     raw.Title,
+		CreatedAt: kimiParseStateTimestamp(raw.CreatedAt),
+		UpdatedAt: kimiParseStateTimestamp(raw.UpdatedAt),
+	}
+}
+
+type kimiDiscoveryCtx struct {
+	hostRoot     string
+	since        *float64
+	earliestTime time.Time
+	cwdFilter    *cwdFilter
+	claimed      map[string]struct{}
+	out          *[]searchFileInfo
+}
+
+func collectKimiSessionWires(sessionDir, sessionID, cwd string, state kimiState, ctx *kimiDiscoveryCtx) {
+	if ctx.cwdFilter != nil && !ctx.cwdFilter.matches(cwd) {
+		return
+	}
+	agentsDir := filepath.Join(sessionDir, "agents")
+	entries, err := os.ReadDir(agentsDir)
+	if err != nil {
+		return
+	}
+	for _, agent := range entries {
+		if !agent.Type().IsDir() {
+			continue
+		}
+		wirePath := filepath.Join(agentsDir, agent.Name(), "wire.jsonl")
+		canonical, err := filepath.EvalSymlinks(wirePath)
+		if err != nil {
+			canonical = filepath.Clean(wirePath)
+		}
+		info, err := os.Lstat(wirePath)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if ctx.since != nil && info.ModTime().Before(ctx.earliestTime) {
+			continue
+		}
+		key := "kimi:" + canonical
+		if _, exists := ctx.claimed[key]; exists {
+			continue
+		}
+		ctx.claimed[key] = struct{}{}
+		*ctx.out = append(*ctx.out, searchFileInfo{
+			Path:             wirePath,
+			Slug:             cwd,
+			SessionID:        sessionID,
+			HostRoot:         ctx.hostRoot,
+			Format:           transcriptFormatKimiCode,
+			SessionTitle:     state.Title,
+			SessionCreatedAt: state.CreatedAt,
+			SessionUpdatedAt: state.UpdatedAt,
+		})
+	}
+}
+
+func searchDiscoverKimiFiles(root transcriptRoot, since *float64, earliestTime time.Time, cwdFilter *cwdFilter, claimed map[string]struct{}) []searchFileInfo {
+	var out []searchFileInfo
+	ctx := &kimiDiscoveryCtx{
+		hostRoot:     root.Path,
+		since:        since,
+		earliestTime: earliestTime,
+		cwdFilter:    cwdFilter,
+		claimed:      claimed,
+		out:          &out,
+	}
+	if indexData, err := os.ReadFile(filepath.Join(root.Path, "session_index.jsonl")); err == nil {
+		for _, line := range bytes.Split(indexData, []byte{'\n'}) {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				continue
+			}
+			var row struct {
+				SessionID  string `json:"sessionId"`
+				SessionDir string `json:"sessionDir"`
+				WorkDir    string `json:"workDir"`
+			}
+			if err := json.Unmarshal(trimmed, &row); err != nil || row.SessionID == "" || row.SessionDir == "" {
+				continue
+			}
+			info, err := os.Stat(row.SessionDir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			state := readKimiState(row.SessionDir)
+			cwd := state.Cwd
+			if cwd == "" {
+				cwd = row.WorkDir
+			}
+			collectKimiSessionWires(row.SessionDir, row.SessionID, cwd, state, ctx)
+		}
+	}
+	sessionsRoot := filepath.Join(root.Path, "sessions")
+	wdEntries, err := os.ReadDir(sessionsRoot)
+	if err != nil {
+		return out
+	}
+	for _, wd := range wdEntries {
+		if !wd.Type().IsDir() {
+			continue
+		}
+		wdPath := filepath.Join(sessionsRoot, wd.Name())
+		sEntries, err := os.ReadDir(wdPath)
+		if err != nil {
+			continue
+		}
+		for _, entry := range sEntries {
+			if !entry.Type().IsDir() {
+				continue
+			}
+			suffix, ok := strings.CutPrefix(entry.Name(), "session_")
+			if !ok || suffix == "" {
+				continue
+			}
+			sessionDir := filepath.Join(wdPath, entry.Name())
+			state := readKimiState(sessionDir)
+			sessionID := state.ID
+			if sessionID == "" {
+				sessionID = suffix
+			}
+			collectKimiSessionWires(sessionDir, sessionID, state.Cwd, state, ctx)
 		}
 	}
 	return out
@@ -1018,18 +1313,21 @@ func searchBuildCtx(msgs []searchMsg, hitIdx int, ctxN uint32) ([]searchCtx, []s
 }
 
 type searchHit struct {
-	Timestamp     float64     `json:"-"`
-	TimestampStr  string      `json:"timestamp"`
-	SessionID     string      `json:"session_id"`
-	CwdSlug       string      `json:"cwd_slug"`
-	HostRoot      string      `json:"host_root"`
-	FilePath      string      `json:"file_path"`
-	LineNumber    uint32      `json:"line_number"`
-	Role          string      `json:"role"`
-	Snippet       string      `json:"snippet"`
-	MatchOffsets  [][2]uint32 `json:"match_offsets"`
-	ContextBefore []searchCtx `json:"context_before"`
-	ContextAfter  []searchCtx `json:"context_after"`
+	Timestamp        float64     `json:"-"`
+	TimestampStr     string      `json:"timestamp"`
+	SessionID        string      `json:"session_id"`
+	CwdSlug          string      `json:"cwd_slug"`
+	HostRoot         string      `json:"host_root"`
+	FilePath         string      `json:"file_path"`
+	LineNumber       uint32      `json:"line_number"`
+	Role             string      `json:"role"`
+	Snippet          string      `json:"snippet"`
+	MatchOffsets     [][2]uint32 `json:"match_offsets"`
+	ContextBefore    []searchCtx `json:"context_before"`
+	ContextAfter     []searchCtx `json:"context_after"`
+	SessionTitle     string      `json:"session_title,omitempty"`
+	SessionCreatedAt string      `json:"session_created_at,omitempty"`
+	SessionUpdatedAt string      `json:"session_updated_at,omitempty"`
 }
 
 type searchArgs struct {
@@ -1156,8 +1454,8 @@ func parseSearchArgs(raw []string) (searchArgs, error) {
 			}
 			i++
 			format := transcriptFormat(raw[i])
-			if format != transcriptFormatClaudeCode && format != transcriptFormatCodex && format != transcriptFormatQwenCode {
-				return args, fmt.Errorf("--transcript-format: invalid value %s; expected claude-code|codex|qwen-code", raw[i])
+			if format != transcriptFormatClaudeCode && format != transcriptFormatCodex && format != transcriptFormatQwenCode && format != transcriptFormatKimiCode {
+				return args, fmt.Errorf("--transcript-format: invalid value %s; expected claude-code|codex|qwen-code|kimi-code", raw[i])
 			}
 			args.TranscriptFormat = &format
 		case "--projects-root":
@@ -1425,18 +1723,21 @@ func searchProcessFile(f searchFileInfo, args searchArgs, matcher searchMatcher)
 		}
 
 		h := searchHit{
-			Timestamp:     m.Timestamp,
-			TimestampStr:  m.TimestampStr,
-			SessionID:     f.SessionID,
-			CwdSlug:       f.Slug,
-			HostRoot:      f.HostRoot,
-			FilePath:      f.Path,
-			LineNumber:    m.LineNumber,
-			Role:          m.Role,
-			Snippet:       snippet,
-			MatchOffsets:  offsets,
-			ContextBefore: ctxBefore,
-			ContextAfter:  ctxAfter,
+			Timestamp:        m.Timestamp,
+			TimestampStr:     m.TimestampStr,
+			SessionID:        f.SessionID,
+			CwdSlug:          f.Slug,
+			HostRoot:         f.HostRoot,
+			FilePath:         f.Path,
+			LineNumber:       m.LineNumber,
+			Role:             m.Role,
+			Snippet:          snippet,
+			MatchOffsets:     offsets,
+			ContextBefore:    ctxBefore,
+			ContextAfter:     ctxAfter,
+			SessionTitle:     f.SessionTitle,
+			SessionCreatedAt: f.SessionCreatedAt,
+			SessionUpdatedAt: f.SessionUpdatedAt,
 		}
 		hits = append(hits, h)
 	}
@@ -1448,18 +1749,21 @@ func searchRoleMatches(filter, role string) bool {
 }
 
 type searchHitJSON struct {
-	Type          string      `json:"type"`
-	SessionID     string      `json:"session_id"`
-	CwdSlug       string      `json:"cwd_slug"`
-	HostRoot      string      `json:"host_root"`
-	FilePath      string      `json:"file_path"`
-	LineNumber    uint32      `json:"line_number"`
-	Timestamp     string      `json:"timestamp"`
-	Role          string      `json:"role"`
-	Snippet       string      `json:"snippet"`
-	MatchOffsets  [][2]uint32 `json:"match_offsets"`
-	ContextBefore []searchCtx `json:"context_before"`
-	ContextAfter  []searchCtx `json:"context_after"`
+	Type             string      `json:"type"`
+	SessionID        string      `json:"session_id"`
+	CwdSlug          string      `json:"cwd_slug"`
+	HostRoot         string      `json:"host_root"`
+	FilePath         string      `json:"file_path"`
+	LineNumber       uint32      `json:"line_number"`
+	Timestamp        string      `json:"timestamp"`
+	Role             string      `json:"role"`
+	Snippet          string      `json:"snippet"`
+	MatchOffsets     [][2]uint32 `json:"match_offsets"`
+	ContextBefore    []searchCtx `json:"context_before"`
+	ContextAfter     []searchCtx `json:"context_after"`
+	SessionTitle     string      `json:"session_title,omitempty"`
+	SessionCreatedAt string      `json:"session_created_at,omitempty"`
+	SessionUpdatedAt string      `json:"session_updated_at,omitempty"`
 }
 
 type searchSummaryJSON struct {
@@ -1628,18 +1932,21 @@ func runSearch(argv []string) {
 		if !args.CountOnly {
 			for _, h := range hits {
 				hj := searchHitJSON{
-					Type:          "hit",
-					SessionID:     h.SessionID,
-					CwdSlug:       h.CwdSlug,
-					HostRoot:      h.HostRoot,
-					FilePath:      h.FilePath,
-					LineNumber:    h.LineNumber,
-					Timestamp:     h.TimestampStr,
-					Role:          h.Role,
-					Snippet:       h.Snippet,
-					MatchOffsets:  h.MatchOffsets,
-					ContextBefore: h.ContextBefore,
-					ContextAfter:  h.ContextAfter,
+					Type:             "hit",
+					SessionID:        h.SessionID,
+					CwdSlug:          h.CwdSlug,
+					HostRoot:         h.HostRoot,
+					FilePath:         h.FilePath,
+					LineNumber:       h.LineNumber,
+					Timestamp:        h.TimestampStr,
+					Role:             h.Role,
+					Snippet:          h.Snippet,
+					MatchOffsets:     h.MatchOffsets,
+					ContextBefore:    h.ContextBefore,
+					ContextAfter:     h.ContextAfter,
+					SessionTitle:     h.SessionTitle,
+					SessionCreatedAt: h.SessionCreatedAt,
+					SessionUpdatedAt: h.SessionUpdatedAt,
 				}
 				b, _ := json.Marshal(hj)
 				out.Write(b)

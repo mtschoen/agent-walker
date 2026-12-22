@@ -144,9 +144,10 @@ fn parse_args(raw: &[String]) -> Result<SearchArgs, String> {
                     "claude-code" => Some(TranscriptFormat::ClaudeCode),
                     "codex" => Some(TranscriptFormat::Codex),
                     "qwen-code" => Some(TranscriptFormat::QwenCode),
+                    "kimi-code" => Some(TranscriptFormat::KimiCode),
                     other => {
                         return Err(format!(
-                        "--transcript-format: invalid value {other}; expected claude-code|codex|qwen-code"
+                        "--transcript-format: invalid value {other}; expected claude-code|codex|qwen-code|kimi-code"
                     ))
                     }
                 };
@@ -574,6 +575,22 @@ fn scan_file(
             Ok(e) => e,
             Err(_) => continue,
         };
+        if transcript_format == TranscriptFormat::KimiCode {
+            let Some((role, text)) = crate::content::extract_kimi(&entry) else {
+                continue;
+            };
+            let (timestamp, timestamp_str) = parse_kimi_event_time(entry.get("time"));
+            out.push(ScanMessage {
+                line_number: (idx + 1) as u32,
+                timestamp,
+                timestamp_str,
+                role: role.to_string(),
+                text_default: text.clone(),
+                text_with_tools: text,
+                is_only_tool_blocks: false,
+            });
+            continue;
+        }
         if transcript_format == TranscriptFormat::QwenCode {
             let Some((role, text)) = crate::content::extract_qwen(&entry) else {
                 continue;
@@ -710,6 +727,82 @@ struct DiscoveredFile {
     session_id: String,
     host_root: String,
     format: TranscriptFormat,
+    session_title: Option<String>,
+    session_created_at: Option<String>,
+    session_updated_at: Option<String>,
+}
+
+const MAX_EPOCH_MS: i64 = 253_402_300_799_999;
+
+fn format_epoch_ms_rfc3339(ms: i64) -> String {
+    let total_secs = ms / 1000;
+    let millis = ms % 1000;
+    let days = total_secs / 86_400;
+    let rem = total_secs % 86_400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    // Howard Hinnant's civil-from-days algorithm (UTC, 1970..=9999).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+fn json_number_to_epoch_ms(value: &Value) -> Option<i64> {
+    if let Some(i) = value.as_i64() {
+        return (0..=MAX_EPOCH_MS).contains(&i).then_some(i);
+    }
+    let f = value.as_f64()?;
+    if !f.is_finite() || f < 0.0 || f > MAX_EPOCH_MS as f64 {
+        return None;
+    }
+    Some(f.round() as i64)
+}
+
+fn parse_kimi_event_time(value: Option<&Value>) -> (Option<f64>, String) {
+    let Some(ms) = value.and_then(json_number_to_epoch_ms) else {
+        return (None, String::new());
+    };
+    (Some(ms as f64 / 1000.0), format_epoch_ms_rfc3339(ms))
+}
+
+fn parse_kimi_state_timestamp(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if let Some(ms) = json_number_to_epoch_ms(value) {
+        return Some(format_epoch_ms_rfc3339(ms));
+    }
+    let s = value.as_str()?;
+    let secs = parse_iso8601(s)?;
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    let ms = (secs * 1000.0).round() as i64;
+    (0..=MAX_EPOCH_MS)
+        .contains(&ms)
+        .then(|| format_epoch_ms_rfc3339(ms))
+}
+
+fn path_mtime_pruned(path: &Path, since: Option<f64>) -> bool {
+    let Some(cutoff) = since else {
+        return false;
+    };
+    match std::fs::metadata(path).and_then(|meta| meta.modified()) {
+        Ok(mtime) => match mtime.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs_f64() < cutoff,
+            Err(_) => false,
+        },
+        Err(_) => false,
+    }
 }
 
 fn mtime_pruned(entry: &DirEntry, since: Option<f64>) -> bool {
@@ -741,7 +834,12 @@ fn discover_files(
 ) -> Vec<DiscoveredFile> {
     let mut files: Vec<DiscoveredFile> = Vec::new();
     let mut claimed: HashSet<crate::transcript::SessionKey> = HashSet::new();
+    let mut seen_kimi_wires: HashSet<String> = HashSet::new();
     for root in roots {
+        if root.format == TranscriptFormat::KimiCode {
+            discover_kimi_files(root, since, cwd, &mut seen_kimi_wires, &mut files);
+            continue;
+        }
         if root.format == TranscriptFormat::QwenCode {
             discover_qwen_files(root, since, &mut files);
             continue;
@@ -791,6 +889,9 @@ fn discover_files(
                         session_id: session_id.to_string(),
                         host_root: host_root.clone(),
                         format: TranscriptFormat::ClaudeCode,
+                        session_title: None,
+                        session_created_at: None,
+                        session_updated_at: None,
                     });
                 } else if file_type.is_dir() {
                     let sid = entry.file_name().to_string_lossy().to_string();
@@ -821,6 +922,9 @@ fn discover_files(
                             session_id: sid.clone(),
                             host_root: host_root.clone(),
                             format: TranscriptFormat::ClaudeCode,
+                            session_title: None,
+                            session_created_at: None,
+                            session_updated_at: None,
                         });
                     }
                 }
@@ -867,7 +971,157 @@ fn discover_qwen_files(root: &TranscriptRoot, since: Option<f64>, files: &mut Ve
                 session_id: session_id.to_string(),
                 host_root: root.path.display().to_string(),
                 format: TranscriptFormat::QwenCode,
+                session_title: None,
+                session_created_at: None,
+                session_updated_at: None,
             });
+        }
+    }
+}
+
+#[derive(Default)]
+struct KimiState {
+    id: Option<String>,
+    cwd: Option<String>,
+    title: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn read_kimi_state(session_dir: &Path) -> KimiState {
+    let Ok(body) = std::fs::read_to_string(session_dir.join("state.json")) else {
+        return KimiState::default();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&body) else {
+        return KimiState::default();
+    };
+    KimiState {
+        id: non_empty_str(&parsed, "id").map(str::to_string),
+        cwd: non_empty_str(&parsed, "cwd")
+            .or_else(|| non_empty_str(&parsed, "workDir"))
+            .map(str::to_string),
+        title: non_empty_str(&parsed, "title").map(str::to_string),
+        created_at: parse_kimi_state_timestamp(parsed.get("createdAt")),
+        updated_at: parse_kimi_state_timestamp(parsed.get("updatedAt")),
+    }
+}
+
+struct KimiDiscoveryCtx<'a> {
+    host_root: &'a str,
+    since: Option<f64>,
+    cwd_filter: Option<&'a CwdFilter>,
+    seen_wires: &'a mut HashSet<String>,
+    files: &'a mut Vec<DiscoveredFile>,
+}
+
+fn collect_kimi_session_wires(
+    session_dir: &Path,
+    session_id: &str,
+    cwd: &str,
+    state: &KimiState,
+    ctx: &mut KimiDiscoveryCtx<'_>,
+) {
+    if ctx.cwd_filter.is_some_and(|filter| !filter.matches(cwd)) {
+        return;
+    }
+    for agent_dir in codex_directory_entries(&session_dir.join("agents")) {
+        if !agent_dir.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let wire_path = agent_dir.path().join("wire.jsonl");
+        if !std::fs::symlink_metadata(&wire_path)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if path_mtime_pruned(&wire_path, ctx.since) {
+            continue;
+        }
+        let key = std::fs::canonicalize(&wire_path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| wire_path.to_string_lossy().into_owned());
+        if !ctx.seen_wires.insert(key) {
+            continue;
+        }
+        ctx.files.push(DiscoveredFile {
+            path: wire_path,
+            slug: cwd.to_string(),
+            session_id: session_id.to_string(),
+            host_root: ctx.host_root.to_string(),
+            format: TranscriptFormat::KimiCode,
+            session_title: state.title.clone(),
+            session_created_at: state.created_at.clone(),
+            session_updated_at: state.updated_at.clone(),
+        });
+    }
+}
+
+fn discover_kimi_files(
+    root: &TranscriptRoot,
+    since: Option<f64>,
+    cwd_filter: Option<&CwdFilter>,
+    seen_wires: &mut HashSet<String>,
+    files: &mut Vec<DiscoveredFile>,
+) {
+    let host_root = root.path.display().to_string();
+    let mut ctx = KimiDiscoveryCtx {
+        host_root: &host_root,
+        since,
+        cwd_filter,
+        seen_wires,
+        files,
+    };
+    if let Ok(index_body) = std::fs::read_to_string(root.path.join("session_index.jsonl")) {
+        for line in index_body.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let Some(session_id) = non_empty_str(&row, "sessionId") else {
+                continue;
+            };
+            let Some(session_dir_str) = non_empty_str(&row, "sessionDir") else {
+                continue;
+            };
+            let session_dir = Path::new(session_dir_str);
+            if !session_dir.is_dir() {
+                continue;
+            }
+            let state = read_kimi_state(session_dir);
+            let cwd = state
+                .cwd
+                .as_deref()
+                .or_else(|| non_empty_str(&row, "workDir"))
+                .unwrap_or("");
+            collect_kimi_session_wires(session_dir, session_id, cwd, &state, &mut ctx);
+        }
+    }
+    for wd_dir in codex_directory_entries(&root.path.join("sessions")) {
+        if !wd_dir.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        for session_entry in codex_directory_entries(&wd_dir.path()) {
+            if !session_entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = session_entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(suffix) = name.strip_prefix("session_").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let session_dir = session_entry.path();
+            let state = read_kimi_state(&session_dir);
+            let session_id = state.id.as_deref().unwrap_or(suffix);
+            let cwd = state.cwd.as_deref().unwrap_or("");
+            collect_kimi_session_wires(&session_dir, session_id, cwd, &state, &mut ctx);
         }
     }
 }
@@ -928,6 +1182,9 @@ fn discover_codex_files(
                         session_id,
                         host_root: root.path.display().to_string(),
                         format: TranscriptFormat::Codex,
+                        session_title: None,
+                        session_created_at: None,
+                        session_updated_at: None,
                     });
                 }
             }
@@ -1169,6 +1426,9 @@ struct Hit {
     match_offsets: Vec<(usize, usize)>,
     context_before: Vec<ContextTurn>,
     context_after: Vec<ContextTurn>,
+    session_title: Option<String>,
+    session_created_at: Option<String>,
+    session_updated_at: Option<String>,
 }
 
 struct ContextTurn {
@@ -1279,13 +1539,16 @@ fn process_file(
             match_offsets: snippet_matches,
             context_before,
             context_after,
+            session_title: file.session_title.clone(),
+            session_created_at: file.session_created_at.clone(),
+            session_updated_at: file.session_updated_at.clone(),
         });
     }
     hits
 }
 
 fn hit_to_json(h: &Hit) -> Value {
-    json!({
+    let mut obj = json!({
         "type": "hit",
         "session_id": h.session_id,
         "cwd_slug": h.cwd_slug,
@@ -1304,7 +1567,19 @@ fn hit_to_json(h: &Hit) -> Value {
         "context_after": h.context_after.iter()
             .map(|t| json!({"role": t.role, "text": t.text, "timestamp": t.timestamp}))
             .collect::<Vec<_>>(),
-    })
+    });
+    if let Some(map) = obj.as_object_mut() {
+        if let Some(title) = &h.session_title {
+            map.insert("session_title".into(), json!(title));
+        }
+        if let Some(created) = &h.session_created_at {
+            map.insert("session_created_at".into(), json!(created));
+        }
+        if let Some(updated) = &h.session_updated_at {
+            map.insert("session_updated_at".into(), json!(updated));
+        }
+    }
+    obj
 }
 
 /// Aggregate counters for a completed search, shared by the JSON-summary and
@@ -1419,8 +1694,10 @@ fn select_by_recorded_directory(
     files
         .into_par_iter()
         .filter(|file| {
-            file.format == TranscriptFormat::Codex
-                || transcript_records_directory(&file.path, filter)
+            matches!(
+                file.format,
+                TranscriptFormat::Codex | TranscriptFormat::KimiCode
+            ) || transcript_records_directory(&file.path, filter)
         })
         .collect()
 }
@@ -1777,6 +2054,9 @@ mod tests {
             session_id: session_id.into(),
             host_root: String::new(),
             format,
+            session_title: None,
+            session_created_at: None,
+            session_updated_at: None,
         }
     }
 
@@ -2288,5 +2568,98 @@ mod tests {
             json_line(&record),
             r#"{"text":"ASCII caf\u00e9 \ud83d\ude00","count":1}"#
         );
+    }
+
+    #[test]
+    fn kimi_timestamp_normalization_handles_numbers_strings_and_invalid() {
+        assert_eq!(
+            parse_kimi_event_time(Some(&json!(1778414400123_i64))),
+            (
+                Some(1778414400.123),
+                "2026-05-10T12:00:00.123Z".to_string()
+            )
+        );
+        assert_eq!(
+            parse_kimi_event_time(Some(&json!(1736899200000.0))),
+            (
+                Some(1736899200.0),
+                "2025-01-15T00:00:00.000Z".to_string()
+            )
+        );
+        assert_eq!(parse_kimi_event_time(Some(&json!(-5))), (None, String::new()));
+        assert_eq!(parse_kimi_event_time(Some(&json!(-5.5))), (None, String::new()));
+        assert_eq!(
+            parse_kimi_event_time(Some(&json!(MAX_EPOCH_MS + 1))),
+            (None, String::new())
+        );
+        assert_eq!(
+            parse_kimi_event_time(Some(&json!("1778414400000"))),
+            (None, String::new())
+        );
+        assert_eq!(
+            parse_kimi_state_timestamp(Some(&json!("2026-05-09T14:00:00+02:00"))),
+            Some("2026-05-09T12:00:00.000Z".to_string())
+        );
+        assert_eq!(
+            parse_kimi_state_timestamp(Some(&json!("1969-12-31T23:59:59Z"))),
+            None
+        );
+        assert_eq!(
+            parse_kimi_state_timestamp(Some(&json!("not-a-timestamp"))),
+            None
+        );
+        assert_eq!(parse_kimi_state_timestamp(Some(&json!(true))), None);
+        assert!(!path_mtime_pruned(Path::new("/nonexistent-kimi-path-xyz"), Some(1.0)));
+
+        let path = std::env::temp_dir().join(format!("walker-kimi-preepoch-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new().set_modified(UNIX_EPOCH - std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert!(!path_mtime_pruned(&path, Some(1.0)));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn kimi_discovery_dedups_canonical_wire_and_handles_bad_state() {
+        let tmp = std::env::temp_dir().join(format!(
+            "walker-kimi-unit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let session_dir = tmp.join("sessions/wd_a/session_s1");
+        let agent_dir = session_dir.join("agents/main");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(session_dir.join("agents/empty_agent")).unwrap();
+        std::fs::write(session_dir.join("agents/stray.txt"), "x").unwrap();
+        std::fs::write(tmp.join("sessions/stray.txt"), "x").unwrap();
+        std::fs::write(tmp.join("sessions/wd_a/stray.txt"), "x").unwrap();
+        std::fs::create_dir_all(tmp.join("sessions/wd_a/other_dir")).unwrap();
+        std::fs::write(session_dir.join("state.json"), "{broken").unwrap();
+        std::fs::write(agent_dir.join("wire.jsonl"), "{}\n").unwrap();
+        let index_line = json!({
+            "sessionId": "idx-s1",
+            "sessionDir": session_dir.to_string_lossy(),
+            "workDir": "/work/a"
+        });
+        std::fs::write(
+            tmp.join("session_index.jsonl"),
+            format!("\n{index_line}\n{index_line}\n{{\"sessionId\":\"no-dir\"}}\n"),
+        )
+        .unwrap();
+        let root = TranscriptRoot {
+            path: tmp.clone(),
+            format: TranscriptFormat::KimiCode,
+            from_archive: false,
+        };
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        discover_kimi_files(&root, None, None, &mut seen, &mut files);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].session_id, "idx-s1");
+        assert_eq!(files[0].slug, "/work/a");
+        assert!(files[0].session_title.is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

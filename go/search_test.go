@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -732,7 +733,7 @@ func keyOfCwd(t *testing.T, value string) string {
 func TestCwdFilterWindowsCaseFoldingCoversTheDocumentedAlphabets(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"\u00c9t\u00e9", "\u00e9t\u00e9"}, {"\u0141\u00f3d\u017a", "\u0142\u00f3d\u017a"}, {"\u0178", "\u00ff"},
-		{"\u0139\u0179", "\u013a\u017a"}, {"\u0391\u0392", "\u03b1\u03b2"}, {"\u0416\u0401", "\u0436\u0451"}, {"\u0130", "\u0130"},
+		{"\u0100\u0101", "\u0101\u0101"}, {"\u0139\u0179", "\u013a\u017a"}, {"\u0391\u0392", "\u03b1\u03b2"}, {"\u0416\u0401", "\u0436\u0451"}, {"\u0130", "\u0130"},
 	} {
 		if keyOfCwd(t, `C:\`+pair[0]) != keyOfCwd(t, `c:\`+pair[1]) {
 			t.Errorf("%q and %q should fold together", pair[0], pair[1])
@@ -848,5 +849,62 @@ func TestSearchAnyRootReadable(t *testing.T) {
 	}
 	if !searchAnyRootReadable([]transcriptRoot{{Path: filepath.Join(t.TempDir(), "missing")}, {Path: t.TempDir()}}) {
 		t.Error("one readable root is enough")
+	}
+}
+
+func TestSearchKimiTimestampsAndDiscoveryEdgeCases(t *testing.T) {
+	if ms, ok := kimiJSONNumberToEpochMs(json.RawMessage(`1736899200000.0`)); !ok || kimiFormatEpochMs(ms) != "2025-01-15T00:00:00.000Z" {
+		t.Errorf("float ms failed: %d %v", ms, ok)
+	}
+	for _, bad := range []string{"-1", "999999999999999999", "-1.5", `"str"`, "true", "bad"} {
+		if _, ok := kimiJSONNumberToEpochMs(json.RawMessage(bad)); ok {
+			t.Errorf("expected rejection for %s", bad)
+		}
+	}
+	if got := kimiParseStateTimestamp(json.RawMessage(`"1969-12-31T23:59:59Z"`)); got != "" {
+		t.Errorf("expected empty for pre-epoch, got %q", got)
+	}
+	if got := kimiParseStateTimestamp(json.RawMessage(`"not-iso"`)); got != "" {
+		t.Errorf("expected empty for invalid iso, got %q", got)
+	}
+	if got := kimiParseStateTimestamp(json.RawMessage(`true`)); got != "" {
+		t.Errorf("expected empty for bool, got %q", got)
+	}
+	if _, ok := searchParseKimi(searchRootRecord{Type: "context.append_message", Message: json.RawMessage(`{"role":"user","content":""}`)}, 1); ok {
+		t.Error("empty bare string should be skipped")
+	}
+	if _, ok := searchParseKimi(searchRootRecord{Type: "context.append_message", Message: json.RawMessage(`{"role":"user","content":123}`)}, 1); ok {
+		t.Error("numeric content should be skipped")
+	}
+
+	tmp := t.TempDir()
+	sessionDir := filepath.Join(tmp, "sessions", "wd_a", "session_s1")
+	agentDir := filepath.Join(sessionDir, "agents", "main")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(filepath.Join(sessionDir, "agents", "empty"), 0o755)
+	_ = os.MkdirAll(filepath.Join(sessionDir, "agents", "broken"), 0o755)
+	if err := os.Symlink("missing-wire.jsonl", filepath.Join(sessionDir, "agents", "broken", "wire.jsonl")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(sessionDir, "agents", "stray.txt"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "sessions", "stray.txt"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "sessions", "wd_a", "stray.txt"), []byte("x"), 0o644)
+	_ = os.MkdirAll(filepath.Join(tmp, "sessions", "wd_a", "other_dir"), 0o755)
+	_ = os.WriteFile(filepath.Join(agentDir, "wire.jsonl"), []byte("{}\n"), 0o644)
+	missingAgents := filepath.Join(tmp, "session_without_agents")
+	if err := os.MkdirAll(missingAgents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := `{"sessionId":"without-agents","sessionDir":` + strconv.Quote(missingAgents) + "}\n"
+	_ = os.WriteFile(filepath.Join(tmp, "session_index.jsonl"), []byte(index), 0o644)
+
+	files := searchDiscoverKimiFiles(transcriptRoot{Path: tmp, Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{})
+	if len(files) != 1 || files[0].SessionID != "s1" {
+		t.Fatalf("unexpected fallback discovery: %+v", files)
+	}
+	if got := searchDiscoverKimiFiles(transcriptRoot{Path: filepath.Join(tmp, "no-sessions"), Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{}); len(got) != 0 {
+		t.Fatalf("expected empty for missing root, got %+v", got)
 	}
 }

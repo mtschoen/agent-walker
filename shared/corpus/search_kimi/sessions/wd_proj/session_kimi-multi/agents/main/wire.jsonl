@@ -1,0 +1,18 @@
+{"type": "metadata", "protocol_version": "1.5", "created_at": 1778414395000}
+{"type": "config.update", "system_prompt": "excluded-kimi system profile", "time": 1778414395000}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "injection"}, "content": "excluded-kimi injected"}, "time": 1778414395100}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "skill_activation"}, "content": [{"type": "text", "text": "excluded-kimi skill"}]}, "time": 1778414395200}
+{"type": "context.append_message", "message": {"role": "user", "origin": "bad-origin", "content": "excluded-kimi bad origin"}, "time": 1778414395300}
+{"type": "context.append_message", "message": {"role": "assistant", "content": "excluded-kimi wrong role"}, "time": 1778414395400}
+{"type": "context.append_loop_event", "event": {"type": "tool.call", "name": "bash", "input": "excluded-kimi tool"}, "time": 1778414395500}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "tool_use", "text": "excluded-kimi tool part"}}, "time": 1778414395600}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": ""}, {"type": "text", "text": 42}, {"type": "image", "text": "excluded-kimi image"}]}, "time": 1778414395700}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "text", "text": ""}}, "time": 1778414395800}
+{"type": "context.append_loop_event", "event": {"type": "content.part", "part": {"type": "text", "text": 99}}, "time": 1778414395900}
+{malformed-mid-line
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": "kimi-repeat prompt"}, "time": 1778414396000}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": "kimi-repeat prompt"}, "time": 1778414397000}
+{"type": "context.append_message", "message": {"role": "user", "origin": {"kind": "user"}, "content": [{"type": "text", "text": "kimi-shared-session"}, {"type": "text", "text": "Unicode caf\u00e9"}]}, "time": 1778414398000}
+{"type": "context.append_message", "message": {"role": "user", "content": "kimi-undated-no-time"}}
+{"type": "context.append_message", "message": {"role": "user", "content": "kimi-undated-bad-time"}, "time": "not-a-number"}
+{malformed-final-line

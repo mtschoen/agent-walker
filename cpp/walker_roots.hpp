@@ -30,7 +30,13 @@ namespace walker {
 
 namespace sj = simdjson;
 
-enum class TranscriptFormat : uint8_t { ClaudeCode, Codex, QwenCode, ClaudeArchive };
+enum class TranscriptFormat : uint8_t {
+  ClaudeCode,
+  Codex,
+  QwenCode,
+  KimiCode,
+  ClaudeArchive
+};
 
 struct TranscriptRoot {
   fs::path path;
@@ -115,6 +121,8 @@ inline std::vector<TranscriptRoot> read_tagged_extra_roots_from_config() {
       format = TranscriptFormat::Codex;
     else if (format_view == "qwen-code")
       format = TranscriptFormat::QwenCode;
+    else if (format_view == "kimi-code")
+      format = TranscriptFormat::KimiCode;
     else if (format_view == "claude-archive")
       format = TranscriptFormat::ClaudeArchive;
     else
@@ -184,6 +192,12 @@ inline fs::path default_qwen_root() {
   return fs::path(".qwen/projects");
 }
 
+inline fs::path default_kimi_root() {
+  if (auto home = home_directory())
+    return fs::path(*home) / ".kimi-code";
+  return fs::path(".kimi-code");
+}
+
 inline fs::path default_codex_root() {
   if (auto codex_home = read_environment_variable("CODEX_HOME");
       codex_home && !codex_home->empty())
@@ -207,6 +221,7 @@ resolve_search_roots(const std::optional<fs::path> &primary,
   if (!primary_explicit) {
     all.push_back({default_codex_root(), TranscriptFormat::Codex, false});
     all.push_back({default_qwen_root(), TranscriptFormat::QwenCode, false});
+    all.push_back({default_kimi_root(), TranscriptFormat::KimiCode, false});
   }
   for (const auto &path : cli_extras)
     all.push_back({path, TranscriptFormat::ClaudeCode, false});

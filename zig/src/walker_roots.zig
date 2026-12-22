@@ -23,6 +23,7 @@ pub const TranscriptFormat = enum {
     claude_code,
     codex,
     qwen_code,
+    kimi_code,
     /// A directory of per-hostname claude-code layout trees written by
     /// replica. Never walked directly; expanded by archive.expandArchiveRoot.
     claude_archive,
@@ -128,6 +129,8 @@ pub fn readTaggedExtraRootsFromConfig(alloc: Allocator) ![]TranscriptRoot {
                     .codex
                 else if (std.mem.eql(u8, format_string, "qwen-code"))
                     .qwen_code
+                else if (std.mem.eql(u8, format_string, "kimi-code"))
+                    .kimi_code
                 else if (std.mem.eql(u8, format_string, "claude-archive"))
                     .claude_archive
                 else
@@ -149,6 +152,14 @@ pub fn defaultQwenRoot(alloc: Allocator) ![]const u8 {
         return std.fmt.allocPrint(alloc, "{s}{c}.qwen{c}projects", .{ home, PATH_SEP, PATH_SEP });
     }
     return alloc.dupe(u8, ".qwen/projects");
+}
+
+pub fn defaultKimiRoot(alloc: Allocator) ![]const u8 {
+    if (main.homeDir(alloc)) |home| {
+        defer alloc.free(home);
+        return std.fmt.allocPrint(alloc, "{s}{c}.kimi-code", .{ home, PATH_SEP });
+    }
+    return alloc.dupe(u8, ".kimi-code");
 }
 
 pub fn defaultCodexRoot(alloc: Allocator) ![]const u8 {
@@ -187,7 +198,7 @@ pub fn configRootsByFormat(alloc: Allocator, read_config: bool) !ConfigRoots {
         switch (root.format) {
             .claude_code => try claude_code.append(alloc, root.path),
             .claude_archive => try archives.append(alloc, root.path),
-            .codex, .qwen_code => {},
+            .codex, .qwen_code, .kimi_code => {},
         }
     }
     return .{
@@ -268,6 +279,10 @@ pub fn resolveSearchRoots(
             .root = .{ .path = try defaultQwenRoot(alloc), .format = .qwen_code },
             .report_missing = false,
         });
+        try combined.append(alloc, .{
+            .root = .{ .path = try defaultKimiRoot(alloc), .format = .kimi_code },
+            .report_missing = false,
+        });
     }
     for (cli_extras) |path| {
         try combined.append(alloc, .{
@@ -309,6 +324,7 @@ pub fn resolveSearchRoots(
             .claude_code => "claude-code:",
             .codex => "codex:",
             .qwen_code => "qwen-code:",
+            .kimi_code => "kimi-code:",
             .claude_archive => "claude-archive:",
         };
         const key = try std.fmt.allocPrint(alloc, "{s}{s}", .{ format_prefix, canonical });
@@ -398,7 +414,7 @@ fn stripTrailingSep(path: []const u8) []const u8 {
 }
 
 /// Cross-platform check: does `path` exist AND is it a directory?
-fn isExistingDir(alloc: Allocator, path: []const u8) bool {
+pub fn isExistingDir(alloc: Allocator, path: []const u8) bool {
     if (is_windows) {
         const platform = main.platform;
         const wide_path = main.widePath(alloc, path) catch return false;

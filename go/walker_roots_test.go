@@ -149,13 +149,15 @@ func TestDefaultCodexRootFallback(t *testing.T) {
 	}
 }
 
-func TestResolveSearchRootsAddsCodexOnlyForDefaultPrimary(t *testing.T) {
+func TestResolveSearchRootsAddsDefaultProvidersOnlyForDefaultPrimary(t *testing.T) {
 	home := t.TempDir()
 	claudeRoot := filepath.Join(home, ".claude", "projects")
 	codexRoot := filepath.Join(home, ".codex", "sessions")
+	qwenRoot := filepath.Join(home, ".qwen", "projects")
+	kimiRoot := filepath.Join(home, ".kimi-code")
 	explicitRoot := filepath.Join(home, "explicit")
 	cliRoot := filepath.Join(home, "cli")
-	for _, root := range []string{claudeRoot, codexRoot, explicitRoot, cliRoot} {
+	for _, root := range []string{claudeRoot, codexRoot, qwenRoot, kimiRoot, explicitRoot, cliRoot} {
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -168,6 +170,8 @@ func TestResolveSearchRootsAddsCodexOnlyForDefaultPrimary(t *testing.T) {
 	wantDefaults := []transcriptRoot{
 		{Path: claudeRoot, Format: transcriptFormatClaudeCode},
 		{Path: codexRoot, Format: transcriptFormatCodex},
+		{Path: qwenRoot, Format: transcriptFormatQwenCode},
+		{Path: kimiRoot, Format: transcriptFormatKimiCode},
 		{Path: cliRoot, Format: transcriptFormatClaudeCode},
 	}
 	if len(defaults) != len(wantDefaults) {

@@ -201,18 +201,20 @@ def test_agent_search_merges_and_sorts_providers(monkeypatch):
     result = session_search._run_agent_search(
         session_search.SearchOptions(pattern="needle"), None
     )
-    assert native_formats == ["claude-code", "codex", "qwen-code"]
+    assert native_formats == ["claude-code", "codex", "qwen-code", "kimi-code"]
     assert [hit["provider"] for hit in result["hits"]] == [
         "opencode",
         "codex",
+        "kimi",
         "qwen",
         "claude",
     ]
-    assert result["summary"]["hits"] == 4
+    assert result["summary"]["hits"] == 5
     assert set(result["summary"]["providers"]) == {
         "claude",
         "codex",
         "qwen",
+        "kimi",
         "opencode",
     }
 
@@ -245,9 +247,11 @@ def test_agent_search_degrades_when_one_provider_fails(monkeypatch):
     assert "claude: binary missing" in result["note"]
     assert "codex: binary missing" in result["note"]
     assert "qwen: binary missing" in result["note"]
+    assert "kimi: binary missing" in result["note"]
     assert result["summary"]["providers"]["claude"]["available"] is False
     assert result["summary"]["providers"]["claude"]["error"] == "binary missing"
     assert result["summary"]["providers"]["codex"]["available"] is False
+    assert result["summary"]["providers"]["kimi"]["available"] is False
 
 
 def test_agent_search_raises_when_every_provider_fails(monkeypatch):
@@ -269,7 +273,8 @@ def test_agent_search_raises_when_every_provider_fails(monkeypatch):
         ),
     )
     with pytest.raises(
-        RuntimeError, match="all selected.*claude failed.*codex failed.*opencode failed"
+        RuntimeError,
+        match="all selected.*claude failed.*codex failed.*kimi-code failed.*opencode failed",
     ):
         session_search._run_agent_search(
             session_search.SearchOptions(pattern="needle"), None
@@ -350,7 +355,8 @@ def test_merge_count_only_and_global_truncation():
 
 
 @pytest.mark.parametrize(
-    "provider, format_value", [("codex", "codex"), ("qwen", "qwen-code")]
+    "provider, format_value",
+    [("codex", "codex"), ("qwen", "qwen-code"), ("kimi", "kimi-code")],
 )
 def test_agent_search_applies_global_limit_after_native_source_selection(
     monkeypatch, provider, format_value
@@ -360,18 +366,21 @@ def test_agent_search_applies_global_limit_after_native_source_selection(
     def search_native(arguments):
         source = arguments[arguments.index("--transcript-format") + 1]
         calls.append(arguments)
+        hit = {
+            "session_id": source,
+            "timestamp": (
+                "2024-01-01T00:00:00Z"
+                if source == "claude-code"
+                else "2025-01-01T00:00:00Z"
+            ),
+            "line_number": 1,
+        }
+        if source == "kimi-code":
+            hit["session_title"] = "Kimi Title"
+            hit["session_created_at"] = "2025-01-01T00:00:00.000Z"
+            hit["session_updated_at"] = "2025-01-01T00:01:00.000Z"
         return {
-            "hits": [
-                {
-                    "session_id": source,
-                    "timestamp": (
-                        "2024-01-01T00:00:00Z"
-                        if source == "claude-code"
-                        else "2025-01-01T00:00:00Z"
-                    ),
-                    "line_number": 1,
-                }
-            ],
+            "hits": [hit],
             "summary": {"hits": 1, "sessions_matched": 1, "truncated": True},
             "note": None,
         }
@@ -386,11 +395,17 @@ def test_agent_search_applies_global_limit_after_native_source_selection(
     ]
     assert all(call[call.index("--limit") + 1] == "1" for call in calls)
     assert [hit["provider"] for hit in result["hits"]] == [provider]
+    if provider == "kimi":
+        assert result["hits"][0]["session_title"] == "Kimi Title"
+        assert result["hits"][0]["session_created_at"] == "2025-01-01T00:00:00.000Z"
+        assert result["hits"][0]["session_updated_at"] == "2025-01-01T00:01:00.000Z"
     assert set(result["summary"]["providers"]) == {"claude", provider}
     assert result["summary"]["truncated"] is True
 
 
-@pytest.mark.parametrize("providers", [["claude", "codex"], ["claude", "qwen"]])
+@pytest.mark.parametrize(
+    "providers", [["claude", "codex"], ["claude", "qwen"], ["claude", "kimi"]]
+)
 def test_agent_search_count_only_sums_separate_native_sources(monkeypatch, providers):
     calls = []
 
@@ -431,6 +446,7 @@ def test_agent_search_validates_numeric_options():
         ("claude", "claude-code"),
         ("codex", "codex"),
         ("qwen", "qwen-code"),
+        ("kimi", "kimi-code"),
         ("opencode", "opencode"),
     ],
 )
@@ -642,7 +658,7 @@ def test_valid_cwd_is_forwarded_verbatim_and_notes_survive_every_output(
         arguments[arguments.index("--cwd") + 1] == "C:/Work/Proj"
         for arguments in forwarded
     )
-    assert len(forwarded) == 3
+    assert len(forwarded) == 4
     assert "claude: walker: search: no transcript matching --cwd" in result["note"]
     assert "note: " in session_search._format_human(result)
     assert json.loads(json.dumps(result))["note"] == result["note"]
