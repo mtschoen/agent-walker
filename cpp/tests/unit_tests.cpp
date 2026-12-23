@@ -1778,6 +1778,81 @@ void test_search_regex_anchors_and_multiline() {
     threw = true;
   }
   expect(threw, "mid-pattern (?m) throws std::regex_error");
+
+  expect(run_regex("^answer", false, "one\r\nanswer").empty(),
+         "subject-only ^ does not match after CRLF");
+  expect(run_regex("answer$", false, "answer\r\nnext").empty(),
+         "subject-only $ does not match before CRLF");
+  expect(run_regex("(?m)^answer", false, "one\r\nanswer") == Pairs{{5, 11}},
+         "multiline ^ matches after CRLF");
+  expect(run_regex("(?m)answer\\r$", false, "answer\r\nnext") == Pairs{{0, 7}},
+         "multiline $ matches before the LF of CRLF");
+  expect(run_regex("(?m)[$^]+$", false, "a$^\nb") == Pairs{{1, 3}},
+         "anchor characters inside a class stay literal");
+  expect(run_regex("^$", false, "") == Pairs{{0, 0}},
+         "empty subject matches ^$");
+  expect(run_regex("(?m)^$", false, "") == Pairs{{0, 0}},
+         "empty subject matches multiline ^$");
+#ifdef _MSC_VER
+  // MSVC also ends a line at '\r'; libstdc++ multiline mode does not.
+  expect(run_regex("(?m)answer$", false, "answer\r\nnext") == Pairs{{0, 6}},
+         "multiline $ matches before CR");
+  expect(run_regex("(?m)^answer", false, "one\ranswer") == Pairs{{4, 10}},
+         "multiline ^ matches after a lone CR");
+#endif
+
+  for (const char *invalid : {"(", "[a", "a\\", "(?m)(", "^*("}) {
+    bool rejected = false;
+    try {
+      (void)walker::search::compileRegex(invalid, false);
+    } catch (const std::regex_error &) {
+      rejected = true;
+    }
+    expect(rejected, "invalid pattern throws std::regex_error");
+  }
+}
+
+// The Visual Studio 2022 adapter, tested directly so every toolchain covers it.
+void test_search_line_anchor_adapter() {
+  using walker::search::LineAnchorIterator;
+  using walker::search::rewriteLineAnchors;
+
+  expect(rewriteLineAnchors("^a$", false) == "^a(?![\\s\\S])",
+         "subject-only $ becomes an end-of-subject lookahead");
+  expect(rewriteLineAnchors("^a$", true) == "(?=^)a(?![^\\r\\n])",
+         "multiline anchors are rewritten");
+  expect(rewriteLineAnchors("\\^\\$[^$\\]^]", true) == "\\^\\$[^$\\]^]",
+         "escapes and classes are copied unchanged");
+  expect(rewriteLineAnchors("[[:alpha:]$][[.$.]^][[=a=]$]", true) ==
+             "[[:alpha:]$][[.$.]^][[=a=]$]",
+         "nested class syntax does not close the class");
+  expect(rewriteLineAnchors("[[:a", true) == "[[:a",
+         "unterminated class is left malformed");
+  expect(rewriteLineAnchors("a\\", false) == "a\\",
+         "trailing escape is left malformed");
+
+  const std::string_view text = "\r\nx";
+  auto steppedBack = [&](size_t offset, bool multiline) {
+    LineAnchorIterator iterator(text.data() + offset, multiline);
+    iterator--;
+    return *iterator;
+  };
+  expect(steppedBack(1, true) == '\n', "multiline look behind reads CR as LF");
+  expect(steppedBack(2, true) == '\n', "multiline look behind keeps LF");
+  expect(steppedBack(1, false) == '\r', "subject-only look behind keeps CR");
+  expect(steppedBack(2, false) == '\x01', "subject-only look behind hides LF");
+  expect(steppedBack(3, false) == 'x', "look behind keeps other characters");
+
+  LineAnchorIterator iterator(text.data() + 1, false);
+  expect(*iterator == '\n', "forward read keeps LF");
+  auto previous = iterator++;
+  expect(previous.base() == text.data() + 1 && *iterator == 'x',
+         "post-increment advances and returns the old position");
+  --iterator;
+  ++iterator;
+  --iterator;
+  expect(*iterator == '\x01' && iterator == previous,
+         "position compares equal however it was reached");
 }
 
 } // namespace
@@ -1816,6 +1891,7 @@ int main() {
   test_cwd_relative_and_errors();
   test_cwd_directory_selection();
   test_search_regex_anchors_and_multiline();
+  test_search_line_anchor_adapter();
   test_archive_name_classification();
   test_archive_root_expansion_is_sorted();
   test_load_transcript_inflates_and_rejects();

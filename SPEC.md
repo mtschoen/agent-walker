@@ -1058,9 +1058,10 @@ Cross-implementation boundary: leading `(?m)` is the portable multiline form
 or `(?-m)` are rejected with exit 2 in C++ and Zig). Rust and Go use RE2; C++
 uses ECMAScript `std::regex` (compiled with `_REGEX_LEGACY_MULTILINE_MODE=0` on
 MSVC 14.50+ and `std::regex::multiline` when leading `(?m)` is present, where
-ECMAScript multiline mode also treats `\r`, U+2028, and U+2029 as line
-terminators); Zig implements a minimal matcher supporting `^`/`$`, top-level
-`|`, leading `(?m)`, character classes, escapes, and `*`/`+`/`?`, while
+ECMAScript multiline mode on MSVC also treats `\r` as a line terminator; the
+Visual Studio 2022 STL has no such flag, so `cpp/regex_anchors.hpp` reproduces
+both anchor modes there); Zig implements a minimal matcher supporting `^`/`$`,
+top-level `|`, leading `(?m)`, character classes, escapes, and `*`/`+`/`?`, while
 rejecting grouping `(...)`, bounded repetition `{m,n}`, quantified anchors, and
 lookaround/backreferences with exit 2.
 

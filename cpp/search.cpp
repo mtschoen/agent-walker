@@ -7,6 +7,7 @@
 #include "common.hpp"
 #include "discovery.hpp"
 #include "json_writer.hpp"
+#include "regex_anchors.hpp"
 #include "walker_roots.hpp"
 
 #include <algorithm>
@@ -1606,18 +1607,26 @@ static Args parseArgs(const std::vector<std::string> &raw) {
   return args;
 }
 
-// Compile an ECMAScript regex with subject-only ^/$ by default and explicit
-// leading (?m) mapped to std::regex::multiline (see SPEC.md "Regex semantics").
-static std::regex compileRegex(std::string_view pattern, bool case_sensitive) {
+// Compile an ECMAScript regex with subject-only ^/$ by default and multiline
+// anchors on an explicit leading (?m) (see SPEC.md "Regex semantics" and
+// regex_anchors.hpp).
+struct CompiledRegex {
+  std::regex expression;
+  bool multiline = false;
+};
+
+using AnchorDialect = LineAnchorDialect<std::regex>;
+
+static CompiledRegex compileRegex(std::string_view pattern,
+                                  bool case_sensitive) {
   auto flags = std::regex::ECMAScript;
   if (!case_sensitive)
     flags |= std::regex::icase;
   constexpr std::string_view multiline_prefix = "(?m)";
-  if (pattern.starts_with(multiline_prefix)) {
-    flags |= std::regex::multiline;
+  bool multiline = pattern.starts_with(multiline_prefix);
+  if (multiline)
     pattern.remove_prefix(multiline_prefix.size());
-  }
-  return std::regex(pattern.begin(), pattern.end(), flags);
+  return {AnchorDialect::compile(pattern, flags, multiline), multiline};
 }
 
 // === Matcher ===
@@ -1635,7 +1644,7 @@ struct Matcher {
   bool is_regex = false;
   bool case_sensitive = false;
   std::string pattern; // literal pattern when !is_regex
-  std::regex re;       // compiled regex when is_regex
+  CompiledRegex re;    // compiled regex when is_regex
   // Literal-pattern accelerators (set by run() for !is_regex):
   bool ascii_literal = false; // pattern is pure ASCII -> memchr fast path
   std::string pattern_lower;  // ASCII-lowercased pattern
@@ -1644,13 +1653,16 @@ struct Matcher {
   std::vector<std::pair<size_t, size_t>> find_all(std::string_view text) const {
     std::vector<std::pair<size_t, size_t>> out;
     if (is_regex) {
-      // std::regex_iterator requires a contiguous string with iterators;
-      // construct a string view-backed string only here (rare path).
-      std::string txt(text);
-      for (auto it = std::sregex_iterator(txt.begin(), txt.end(), re);
-           it != std::sregex_iterator(); ++it) {
-        out.emplace_back((size_t)it->position(),
-                         (size_t)(it->position() + it->length()));
+      using Iterator = AnchorDialect::Iterator;
+      const Iterator begin = AnchorDialect::iterator(text.data(), re.multiline);
+      const Iterator end =
+          AnchorDialect::iterator(text.data() + text.size(), re.multiline);
+      for (auto it = std::regex_iterator<Iterator>(begin, end, re.expression);
+           it != std::regex_iterator<Iterator>(); ++it) {
+        const char *first = AnchorDialect::position((*it)[0].first);
+        const char *last = AnchorDialect::position((*it)[0].second);
+        out.emplace_back(static_cast<size_t>(first - text.data()),
+                         static_cast<size_t>(last - text.data()));
       }
       return out;
     }
