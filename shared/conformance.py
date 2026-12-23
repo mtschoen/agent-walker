@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, overload
 
+import conformance_junit
 import conformance_long_inputs
 from generate_search_corpus import (
     build_opencode_database,
@@ -5462,8 +5463,8 @@ def run_checks(
 
 
 def main():
-    arguments = sys.argv[1:]
     try:
+        junit_path, arguments = conformance_junit.take_flag(sys.argv[1:])
         workers = resolve_worker_count(arguments, dict(os.environ))
     except ValueError as error:
         print(f"conformance: {error}")
@@ -5493,11 +5494,16 @@ def main():
             f"(checked {[str(p) for p in CANDIDATES.get(lang, [])]})"
         )
 
+    recorder = conformance_junit.Recorder()
+
     def language_tasks(
         lang: str, binary: Path
     ) -> list[tuple[Callable[..., bool], tuple]]:
         return [
-            (check, (lang, binary, expected) if takes_expected else (lang, binary))
+            (
+                recorder.timed(lang, check),
+                (lang, binary, expected) if takes_expected else (lang, binary),
+            )
             for check, takes_expected in CHECKS
         ]
 
@@ -5526,6 +5532,8 @@ def main():
                 overall_ok = False
         print()
 
+    if junit_path is not None:
+        recorder.write(junit_path)
     sys.exit(0 if overall_ok else 1)
 
 

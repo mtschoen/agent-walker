@@ -18,6 +18,9 @@ shared/corpus-perf-beacons/
 # Archive, Codex, empty and synthetic-home roots for the bench board.
 shared/corpus-perf-extra/
 
+# Conformance timings (--junit-dir)
+/TestResults/
+
 # Coverage artifacts (shared/coverage.py)
 /coverage/
 cpp/build-cov/

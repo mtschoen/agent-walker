@@ -27,7 +27,9 @@ Per-language mechanism:
 
 Usage:
     python shared/coverage.py [rust cpp go zig] [--baseline rust=99.6,...]
-                              [--sequential | --jobs N]
+                              [--sequential | --jobs N] [--junit-dir DIR]
+
+--junit-dir writes DIR/conformance-<lang>.junit.xml for each language's run.
 
 Languages run concurrently by default (one worker each); each language's
 output is printed as one block, in request order, with per-phase timings.
@@ -35,10 +37,17 @@ output is printed as one block, in request order, with per-phase timings.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
-from coverage_common import ALL_LANGS, COVERAGE_DIR, Result
+from coverage_common import (
+    ALL_LANGS,
+    COVERAGE_DIR,
+    JUNIT_DIRECTORY_ENV,
+    Result,
+)
 from coverage_cpp import (  # noqa: F401  (re-exported for ci/test_coverage_schedule.py)
     cov_cpp,
     fetchcontent_source_arguments,
@@ -75,6 +84,31 @@ def _parse_baseline(spec: str) -> dict[str, float]:
 DEFAULT_JOBS = len(ALL_LANGS)
 
 
+def _take_run_options(args: list[str]) -> tuple[list[str], int]:
+    """Consume the scheduling and output flags; return the rest and the job count.
+
+    `--junit-dir DIR` is applied here, through the environment the collectors
+    hand to conformance.py.
+    """
+    jobs = DEFAULT_JOBS
+    if "--sequential" in args:
+        args = [a for a in args if a != "--sequential"]
+        jobs = 1
+    if "--jobs" in args:
+        i = args.index("--jobs")
+        if i + 1 >= len(args) or not args[i + 1].isdigit() or int(args[i + 1]) < 1:
+            raise ValueError("--jobs needs a positive integer")
+        jobs = int(args[i + 1])
+        args = args[:i] + args[i + 2 :]
+    if "--junit-dir" in args:
+        i = args.index("--junit-dir")
+        if i + 1 >= len(args):
+            raise ValueError("--junit-dir needs a directory")
+        os.environ[JUNIT_DIRECTORY_ENV] = str(Path(args[i + 1]).resolve())
+        args = args[:i] + args[i + 2 :]
+    return args, jobs
+
+
 def collect_language(lang: str) -> Result | None:
     """Run one language's collector, turning a failed command into a skipped
     result whose captured output reaches the log."""
@@ -109,17 +143,11 @@ def main() -> int:
         baseline = _parse_baseline(args[i + 1])
         args = args[:i] + args[i + 2 :]
 
-    jobs = DEFAULT_JOBS
-    if "--sequential" in args:
-        args.remove("--sequential")
-        jobs = 1
-    if "--jobs" in args:
-        i = args.index("--jobs")
-        if i + 1 >= len(args) or not args[i + 1].isdigit() or int(args[i + 1]) < 1:
-            sys.stderr.write("--jobs needs a positive integer\n")
-            return 2
-        jobs = int(args[i + 1])
-        args = args[:i] + args[i + 2 :]
+    try:
+        args, jobs = _take_run_options(args)
+    except ValueError as error:
+        sys.stderr.write(f"{error}\n")
+        return 2
 
     langs = list(dict.fromkeys(a for a in args if a in ALL_LANGS)) or ALL_LANGS
     COVERAGE_DIR.mkdir(exist_ok=True)

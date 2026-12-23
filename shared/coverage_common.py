@@ -75,12 +75,21 @@ def run(
     )
 
 
+# Set by coverage.py --junit-dir; each language's conformance run writes there.
+JUNIT_DIRECTORY_ENV = "WALKER_CONFORMANCE_JUNIT_DIR"
+
+
 def run_conformance(lang: str, env: dict) -> tuple[bool, int, int]:
     """Run conformance.py for one language with `env`; return (ok, passed, failed)."""
+    command = [sys.executable, str(CONFORMANCE), lang]
+    junit_directory = env.get(JUNIT_DIRECTORY_ENV)
+    if junit_directory:
+        junit_path = Path(junit_directory) / f"conformance-{lang}.junit.xml"
+        command += ["--junit-xml", str(junit_path)]
     with phase("run conformance"):
         try:
             proc = run(
-                [sys.executable, str(CONFORMANCE), lang],
+                command,
                 cwd=ROOT,
                 env=env,
                 check=False,

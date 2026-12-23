@@ -204,6 +204,10 @@ Per-impl mechanism (see module docstring for detail):
   `ZIG_GLOBAL_CACHE_DIR` before applying a short deadline. The observed fleet
   CI build finished in about 12 s; its cache state was not logged.
 
+`--junit-dir DIR` writes `DIR/conformance-<lang>.junit.xml` (or, on the harness
+alone, `conformance.py --junit-xml <path>`): one testcase per check function and
+implementation. `test-linux` uses it on pushes to `main` to upload CI timings.
+
 `WALKER_BIN_<LANG>` env vars (honored by `conformance.find_binary`) point
 the harness at the instrumented builds without clobbering release binaries
 — except Rust/Zig, whose coverage builds do replace the binary at the
