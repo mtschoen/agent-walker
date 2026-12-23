@@ -146,3 +146,22 @@ func TestInvalidUTF8LineIsSkipped(t *testing.T) {
 		t.Fatalf("visited %d lines; want 1", visited)
 	}
 }
+
+// TestForEachTranscriptRawLineKeepsEveryLine: search and beacons read through
+// the unfiltered walk, so a line that is not valid UTF-8 still reaches them.
+func TestForEachTranscriptRawLineKeepsEveryLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lines.jsonl")
+	if err := os.WriteFile(path, []byte("a\xff\nb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	forEachTranscriptRawLine(path, func(line []byte) { lines = append(lines, string(line)) })
+	if strings.Join(lines, "|") != "a\xff|b" {
+		t.Fatalf("lines = %q", lines)
+	}
+	visited := false
+	forEachTranscriptRawLine(filepath.Join(t.TempDir(), "missing.jsonl"), func([]byte) { visited = true })
+	if visited {
+		t.Fatal("a missing file visited a line")
+	}
+}

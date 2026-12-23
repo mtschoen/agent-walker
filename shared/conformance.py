@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, overload
 
+import conformance_long_inputs
 from generate_search_corpus import (
     build_opencode_database,
     generate_kimi,
@@ -5289,6 +5290,10 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
 # tempfile directories, passing environment changes as per-call copies, so
 # checks are independent of each other and may run on a worker pool.  Each
 # entry is (check function, whether it also takes the `expected` document).
+def check_long_inputs(lang: str, binary: Path) -> bool:
+    return conformance_long_inputs.check(lang, binary, run_walker_process)
+
+
 CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_implementation, True),
     (check_beacons, False),
@@ -5308,6 +5313,7 @@ CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_search_transcript_format, False),
     (check_events, False),
     (check_pace_hourly, False),
+    (check_long_inputs, False),
     (check_help, False),
     (check_empty_root, True),
     (check_cli_argument_matrix, False),

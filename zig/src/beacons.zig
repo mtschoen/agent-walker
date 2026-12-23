@@ -378,7 +378,7 @@ const FileTailSource = struct {
 
 fn findLatestFromTail(alloc: Allocator, path: []const u8, chunk_size: usize) ?Found {
     if (is_windows) {
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return null;
+        const wpath = main.widePath(alloc, path) catch return null;
         defer alloc.free(wpath);
         const h = WinTailApi.CreateFileW(
             wpath.ptr,
@@ -1071,7 +1071,7 @@ fn probePlainParentsWindows(alloc: Allocator, root: main.ResolvedRoot, sid: []co
     const platform = main.platform;
     const slug_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{root.path});
     var fd: platform.WIN32_FIND_DATAW = undefined;
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, slug_pattern);
+    const wpat = try main.widePath(alloc, slug_pattern);
     const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return false;
     if (h == platform.INVALID_HANDLE_VALUE) return false;
     defer _ = platform.FindClose(h);
@@ -1147,7 +1147,7 @@ const RegularFileProbe = enum { regular, other, absent, unknown };
 fn probeRegularFile(alloc: Allocator, path: []const u8) RegularFileProbe {
     if (is_windows) {
         const platform = main.platform;
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return .unknown;
+        const wpath = main.widePath(alloc, path) catch return .unknown;
         defer alloc.free(wpath);
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
         if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) {
@@ -1250,7 +1250,7 @@ fn findSessionPathsWindows(alloc: Allocator, out: *std.ArrayList([]const u8), ro
     const platform = main.platform;
     const slug_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{root});
     var fd: platform.WIN32_FIND_DATAW = undefined;
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, slug_pattern);
+    const wpat = try main.widePath(alloc, slug_pattern);
     const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return;
     if (h == platform.INVALID_HANDLE_VALUE) return;
     defer _ = platform.FindClose(h);
@@ -1284,7 +1284,7 @@ fn findSubagentsForSidWindows(alloc: Allocator, out: *std.ArrayList([]const u8),
     const platform = main.platform;
     const sess_pat = try std.fmt.allocPrint(alloc, "{s}\\*", .{slug_dir});
     var fd: platform.WIN32_FIND_DATAW = undefined;
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, sess_pat);
+    const wpat = try main.widePath(alloc, sess_pat);
     const h = platform.FindFirstFileW(wpat.ptr, &fd) orelse return;
     if (h == platform.INVALID_HANDLE_VALUE) return;
     defer _ = platform.FindClose(h);
@@ -1389,7 +1389,7 @@ fn findSubagentsForSidLinux(alloc: Allocator, out: *std.ArrayList([]const u8), s
 fn fileExists(alloc: Allocator, path: []const u8) bool {
     if (is_windows) {
         const platform = main.platform;
-        const wpath = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return false;
+        const wpath = main.widePath(alloc, path) catch return false;
         defer alloc.free(wpath);
         var info: platform.WIN32_FILE_ATTRIBUTE_DATA = undefined;
         if (platform.GetFileAttributesExW(wpath.ptr, 0, &info) == 0) return false;

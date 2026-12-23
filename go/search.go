@@ -422,42 +422,34 @@ func searchCodexMessage(root searchRootRecord, lineNumber uint32, role, text str
 }
 
 func searchScanFile(path string, format transcriptFormat, includeQueueOps, includeToolBlocks bool) []searchMsg {
-	file, err := openTranscript(path)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = file.Close() }()
 	var out []searchMsg
-	scanner := bufio.NewScanner(file)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 4*1024*1024)
 	idx := 0
-	for scanner.Scan() {
+	forEachTranscriptRawLine(path, func(raw []byte) {
 		idx++
-		// scanner.Bytes() aliases the scanner's buffer (no allocation); every
-		// RawMessage we slice from it is consumed before the next Scan(), so the
-		// aliasing is safe. Avoids the Text()+[]byte() double copy per line.
-		line := bytes.TrimSpace(scanner.Bytes())
+		// raw is only valid for this call; every RawMessage sliced from it is
+		// consumed before it returns, so the aliasing is safe. Avoids the
+		// string+[]byte() double copy per line.
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
-			continue
+			return
 		}
 		// One typed root parse instead of a map + per-field re-parses of
 		// type/timestamp. Message/Content stay raw and are decoded lazily.
 		var root searchRootRecord
 		if err := sonic.Unmarshal(line, &root); err != nil {
-			continue
+			return
 		}
 		if format == transcriptFormatKimiCode {
 			if message, ok := searchParseKimi(root, uint32(idx)); ok {
 				out = append(out, message)
 			}
-			continue
+			return
 		}
 		if format == transcriptFormatQwenCode {
 			if message, ok := searchParseQwen(root, uint32(idx)); ok {
 				out = append(out, message)
 			}
-			continue
+			return
 		}
 		if format == transcriptFormatCodex {
 			var message searchMsg
@@ -471,7 +463,7 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 			if ok {
 				out = append(out, message)
 			}
-			continue
+			return
 		}
 		// Queue-operation entries have no message object: the text lives in a
 		// root-level `content` string. Only indexed when --include-queue-ops is
@@ -479,11 +471,11 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 		// dropped by searchExtractQueueOpText. They count as role:user. Mirrors search.rs.
 		if root.Type == "queue-operation" {
 			if !includeQueueOps {
-				continue
+				return
 			}
 			qtext, ok := searchExtractQueueOpText(root.Content)
 			if !ok {
-				continue
+				return
 			}
 			var qts float64
 			qhasTs := false
@@ -503,22 +495,22 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 				TextWithTools:    qtext,
 				IsOnlyToolBlocks: false,
 			})
-			continue
+			return
 		}
 		if len(root.Message) == 0 {
-			continue
+			return
 		}
 		var msg struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		}
 		if err := sonic.Unmarshal(root.Message, &msg); err != nil || msg.Role == "" {
-			continue
+			return
 		}
 		// Include ALL roles (user, assistant, etc.) — context needs all messages;
 		// processFile filters by role as needed.
 		if len(msg.Content) == 0 {
-			continue
+			return
 		}
 		var ts float64
 		hasTs := false
@@ -539,7 +531,7 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 			TextWithTools:    textWithTools,
 			IsOnlyToolBlocks: isOnly,
 		})
-	}
+	})
 	return out
 }
 

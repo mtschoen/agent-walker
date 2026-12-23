@@ -100,7 +100,7 @@ func readTranscript(path string) ([]byte, error) {
 	return plain, nil
 }
 
-// Line-oriented reader for the bufio.Scanner call sites. A live .jsonl keeps
+// Reader for the line-oriented call sites (see transcript_lines.go). A live .jsonl keeps
 // its os.File so the per-line hot path is unchanged; a .jsonl.zst is inflated
 // once and served from memory.
 func openTranscript(path string) (io.ReadCloser, error) {

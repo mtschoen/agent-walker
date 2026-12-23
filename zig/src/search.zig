@@ -1628,7 +1628,7 @@ fn rootReadable(alloc: Allocator, root: []const u8) bool {
     if (is_windows) {
         const platform = main.platform;
         const pattern = std.fmt.allocPrint(alloc, "{s}\\*", .{root}) catch return false;
-        const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, pattern) catch return false;
+        const wide = main.widePath(alloc, pattern) catch return false;
         var find_data: platform.WIN32_FIND_DATAW = undefined;
         const handle = platform.FindFirstFileW(wide.ptr, &find_data) orelse return false;
         if (handle == platform.INVALID_HANDLE_VALUE) return false;
@@ -1976,7 +1976,7 @@ fn listCodexDirectoriesWindows(alloc: Allocator, path: []const u8) ![]DateDirect
     const platform = main.platform;
     const pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{path});
     defer alloc.free(pattern);
-    const wide_pattern = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pattern);
+    const wide_pattern = try main.widePath(alloc, pattern);
     defer alloc.free(wide_pattern);
 
     var result: std.ArrayList(DateDirectory) = .empty;
@@ -2007,7 +2007,7 @@ fn listCodexRolloutsWindows(alloc: Allocator, path: []const u8, since: ?f64, for
     const platform = main.platform;
     const pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{path});
     defer alloc.free(pattern);
-    const wide_pattern = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pattern);
+    const wide_pattern = try main.widePath(alloc, pattern);
     defer alloc.free(wide_pattern);
 
     var result: std.ArrayList([]const u8) = .empty;
@@ -2149,7 +2149,7 @@ fn discoverWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), root: 
     const platform = main.platform;
     const slug_pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{root});
     defer alloc.free(slug_pattern);
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, slug_pattern);
+    const wpat = try main.widePath(alloc, slug_pattern);
     defer alloc.free(wpat);
 
     var fd: platform.WIN32_FIND_DATAW = undefined;
@@ -2181,7 +2181,7 @@ fn scanSlugJsonlWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), r
     const pat = try std.fmt.allocPrint(alloc, "{s}\\*", .{slug_dir});
     defer alloc.free(pat);
 
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pat);
+    const wpat = try main.widePath(alloc, pat);
     defer alloc.free(wpat);
 
     var fd: platform.WIN32_FIND_DATAW = undefined;
@@ -2248,7 +2248,7 @@ fn scanSubagentsWindows(alloc: Allocator, out: *std.ArrayList(DiscoveredFile), s
     const platform = main.platform;
     const pat = try std.fmt.allocPrint(alloc, "{s}\\{s}\\subagents\\agent-*", .{ slug_dir, sess });
     defer alloc.free(pat);
-    const wpat = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pat);
+    const wpat = try main.widePath(alloc, pat);
     defer alloc.free(wpat);
 
     var fd: platform.WIN32_FIND_DATAW = undefined;

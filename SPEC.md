@@ -276,6 +276,11 @@ subagents by file name, whatever root each came from.
 The mtime prune below runs BEFORE the session-key claim: a file the prune
 skips does not claim its key.
 
+**Input size.** Neither the length of a transcript line nor the length of its
+path limits what any mode reads: a multi-megabyte line does not end the walk of
+its file, and a path past Windows' 260-character `MAX_PATH` is listed and read
+like any other.
+
 ## Filters
 
 ### File-level (mtime)

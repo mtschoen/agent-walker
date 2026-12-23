@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -194,24 +193,14 @@ func parseLatestLine(raw []byte) (*beaconWithTimestamp, bool) {
 }
 
 func findLatestInPath(path string) (*beaconWithTimestamp, bool) {
-	file, err := openTranscript(path)
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 4*1024*1024)
-
 	var latest *beaconWithTimestamp
-	for scanner.Scan() {
-		if hit, ok := parseLatestLine(scanner.Bytes()); ok {
+	forEachTranscriptRawLine(path, func(line []byte) {
+		if hit, ok := parseLatestLine(line); ok {
 			if latest == nil || hit.timestamp >= latest.timestamp {
 				latest = hit
 			}
 		}
-	}
+	})
 	if latest == nil {
 		return nil, false
 	}
@@ -307,33 +296,23 @@ type sessionEvents struct {
 // concatenate across the session group and sort once.
 func collectSessionEventsInPath(path string) sessionEvents {
 	var out sessionEvents
-	file, err := openTranscript(path)
-	if err != nil {
-		return out
-	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 4*1024*1024)
-
-	for scanner.Scan() {
-		// scanner.Bytes() aliases the buffer; entry.Message.Content (the only
-		// RawMessage) is consumed before the next Scan(), so aliasing is safe.
-		line := bytes.TrimSpace(scanner.Bytes())
+	forEachTranscriptRawLine(path, func(raw []byte) {
+		// raw is only valid for this call; entry.Message.Content (the only
+		// RawMessage) is consumed before it returns, so aliasing is safe.
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
-			continue
+			return
 		}
 		var entry beaconEntry
 		if err := sonic.Unmarshal(line, &entry); err != nil {
-			continue
+			return
 		}
 		if entry.Timestamp == "" {
-			continue
+			return
 		}
 		ts, ok := parseISO8601(entry.Timestamp)
 		if !ok {
-			continue
+			return
 		}
 		if entry.EntryType == "user" {
 			var contentRaw json.RawMessage
@@ -342,13 +321,13 @@ func collectSessionEventsInPath(path string) sessionEvents {
 			}
 			isRealUser := !userContentIsToolResult(contentRaw)
 			out.events = append(out.events, event{timestamp: ts, isRealUser: isRealUser})
-			continue
+			return
 		}
 		if entry.Message == nil || entry.Message.Role != "assistant" {
-			continue
+			return
 		}
 		if len(entry.Message.Content) == 0 {
-			continue
+			return
 		}
 		out.events = append(out.events, event{timestamp: ts, isRealUser: false})
 		combined := extractText(entry.Message.Content)
@@ -366,7 +345,7 @@ func collectSessionEventsInPath(path string) sessionEvents {
 				})
 			}
 		}
-	}
+	})
 	return out
 }
 

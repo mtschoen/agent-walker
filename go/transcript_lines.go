@@ -1,4 +1,4 @@
-// Line iteration shared by cost, events and pace-hourly.
+// Line iteration shared by every mode that walks a transcript.
 
 package main
 
@@ -38,10 +38,30 @@ func forEachTranscriptLine(path string, visit func(line []byte)) {
 	forEachLine(file, visit)
 }
 
-// forEachLine splits source on '\n' and visits every line, including empty
+// forEachTranscriptRawLine is forEachTranscriptLine without the UTF-8 filter,
+// for search and beacons, which leave that judgement to their line parsers.
+func forEachTranscriptRawLine(path string, visit func(line []byte)) {
+	file, err := openTranscript(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	forEachRawLine(file, visit)
+}
+
+// forEachLine is forEachRawLine limited to the lines that are valid UTF-8.
+func forEachLine(source io.Reader, visit func(line []byte)) {
+	forEachRawLine(source, func(line []byte) {
+		if utf8.Valid(line) {
+			visit(line)
+		}
+	})
+}
+
+// forEachRawLine splits source on '\n' and visits every line, including empty
 // ones; a final line without a trailing newline is visited too. A read error
 // ends the walk as end of input does.
-func forEachLine(source io.Reader, visit func(line []byte)) {
+func forEachRawLine(source io.Reader, visit func(line []byte)) {
 	reader := transcriptReaders.Get().(*bufio.Reader)
 	reader.Reset(source)
 	defer func() {
@@ -65,9 +85,7 @@ func forEachLine(source io.Reader, visit func(line []byte)) {
 		} else if len(line) == 0 {
 			return
 		}
-		if utf8.Valid(line) {
-			visit(line)
-		}
+		visit(line)
 		longLine = longLine[:0]
 		if err != nil {
 			return
