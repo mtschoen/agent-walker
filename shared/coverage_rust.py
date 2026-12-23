@@ -12,9 +12,10 @@ from coverage_schedule import phase, say, warn
 
 def _rust_test_module_starts() -> dict[str, int]:
     """Map of source file path -> first line of its `#[cfg(test)] mod tests {`
-    block, or sys.maxsize when the file has no inline tests. Used to exclude
-    test-module lines from the Rust coverage denominator, since cargo test's
-    instrumentation otherwise counts test fns alongside production code.
+    block, or sys.maxsize when the file has no inline tests; integration test
+    files under rust/tests map to 0. Used to exclude test lines from the Rust
+    coverage denominator, since cargo test's instrumentation otherwise counts
+    test fns alongside production code.
     """
     starts: dict[str, int] = {}
     for src in (RUST_DIR / "src").rglob("*.rs"):
@@ -26,6 +27,8 @@ def _rust_test_module_starts() -> dict[str, int]:
                     first = lineno
                     break
         starts[str(src)] = first
+    for integration_test in (RUST_DIR / "tests").rglob("*.rs"):
+        starts[str(integration_test)] = 0
     return starts
 
 

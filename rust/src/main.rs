@@ -153,7 +153,7 @@ fn parse_cost_args(args: &[String]) -> Result<Args, String> {
                 result.read_config = false;
             }
             "--version" => {
-                println!("rust/{}", env!("CARGO_PKG_VERSION"));
+                crate::print_line(concat!("rust/", env!("CARGO_PKG_VERSION")));
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown flag: {flag}")),
@@ -278,10 +278,16 @@ enum Subcommand {
     PaceHourly,
 }
 
+/// Print one stdout line, ignoring a reader that has gone away: `println!`
+/// panics on a closed pipe and the release profile aborts on panic.
+fn print_line(line: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if wants_help(&raw) {
-        print!("{HELP}");
+        let _ = write!(std::io::stdout().lock(), "{HELP}");
         std::process::exit(0);
     }
     let first = raw.first().map(|s| s.as_str());

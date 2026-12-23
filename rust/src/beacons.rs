@@ -573,7 +573,7 @@ pub fn run_latest(args: &[String]) {
         "age_seconds": age_seconds,
         "elapsed_ms": elapsed_ms,
     });
-    println!("{}", out);
+    crate::print_line(out);
 }
 
 struct HistoryArgs {
@@ -796,7 +796,7 @@ pub fn run_history(args: &[String]) {
         "bias_factor": bias,
         "elapsed_ms": elapsed_ms,
     });
-    println!("{}", out);
+    crate::print_line(out);
 }
 
 #[cfg(test)]

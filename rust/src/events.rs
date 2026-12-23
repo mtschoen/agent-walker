@@ -96,7 +96,7 @@ pub(crate) fn parse_events_args(raw: &[String]) -> Result<EventsArgs, String> {
                 read_config = false;
             }
             "--version" => {
-                println!("rust/{}", env!("CARGO_PKG_VERSION"));
+                crate::print_line(concat!("rust/", env!("CARGO_PKG_VERSION")));
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown flag: {flag}")),
