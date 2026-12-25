@@ -1685,9 +1685,7 @@ def main():
             ):
                 slug_dir.mkdir(parents=True, exist_ok=True)
                 (slug_dir / "ignored.jsonl.gz").write_bytes(b"\x1f\x8b")
-                (slug_dir / "notes.txt").write_text(
-                    "ignored\n", encoding="utf-8", newline="\n"
-                )
+                (slug_dir / "notes.txt").write_bytes("ignored\n".encode("utf-8"))
         # 02 counts the live file only; every other scenario counts all files.
         if name == "02-live-shadows-archive":
             counted = {k: v for k, v in counted.items() if k.startswith("live/")}
@@ -1699,8 +1697,8 @@ def main():
             "forbid_stderr": forbid_stderr,
         }
 
-    (CORPUS_COST_ARCHIVE / "expected.json").write_text(
-        json.dumps(archive_expected, indent=2) + "\n", encoding="utf-8", newline="\n"
+    (CORPUS_COST_ARCHIVE / "expected.json").write_bytes(
+        (json.dumps(archive_expected, indent=2) + "\n").encode("utf-8")
     )
     archive_sub_dir = ROOT / "corpus" / "archive_subcommands"
     if archive_sub_dir.exists():
@@ -1743,17 +1741,13 @@ def main():
         }
     )
 
-    (live_sub / "my-sess.jsonl").write_text(
-        parent_payload + "\n", encoding="utf-8", newline="\n"
-    )
-    (live_sub_sub / "agent-sub1.jsonl").write_text(
-        subagent_payload + "\n", encoding="utf-8", newline="\n"
+    (live_sub / "my-sess.jsonl").write_bytes((parent_payload + "\n").encode("utf-8"))
+    (live_sub_sub / "agent-sub1.jsonl").write_bytes(
+        (subagent_payload + "\n").encode("utf-8")
     )
     write_jsonl_zst(archive_sub_host / "my-sess.jsonl.zst", [parent_payload])
     write_jsonl_zst(archive_sub_subagents / "agent-sub1.jsonl.zst", [subagent_payload])
-    (archive_sub_host / "ignored.xyz").write_text(
-        "skip me\n", encoding="utf-8", newline="\n"
-    )
+    (archive_sub_host / "ignored.xyz").write_bytes("skip me\n".encode("utf-8"))
 
     print(f"Wrote cost archive scenarios under {CORPUS_COST_ARCHIVE}")
 

@@ -18,7 +18,6 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +30,7 @@ if _SHARED_DIR.is_dir() and str(_SHARED_DIR) not in sys.path:
 from opencode_search import (
     OpenCodeSearchError,
     parse_cwd_filter,
+    parse_rfc3339,
     SearchOptions,
     search as search_opencode,
 )
@@ -179,9 +179,7 @@ def _search_arguments(
 def _hit_sort_key(hit: dict[str, Any]) -> tuple[float, str, str, int]:
     timestamp = str(hit.get("timestamp", ""))
     try:
-        timestamp_value = datetime.fromisoformat(
-            timestamp.replace("Z", "+00:00")
-        ).timestamp()
+        timestamp_value = parse_rfc3339(timestamp).timestamp()
     except ValueError:
         timestamp_value = 0.0
     return (

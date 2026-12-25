@@ -9,6 +9,9 @@
 # touching the banned APIs). An explicit `select` naming only TID251 keeps
 # this repo's lint surface at the requested bans without a broader baseline.
 
+# The stock macOS Python is the floor for everything that ships.
+target-version = "py39"
+
 [lint]
 select = ["TID251"]
 

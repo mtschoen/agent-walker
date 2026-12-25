@@ -520,8 +520,8 @@ def generate(
         "search_pattern": SEARCH_PATTERN,
         **extra_keys,
     }
-    (out_dir / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8", newline="\n"
+    (out_dir / "manifest.json").write_bytes(
+        json.dumps(manifest, indent=2).encode("utf-8")
     )
     return manifest
 

@@ -708,3 +708,9 @@ def test_recorded_directories_are_read_literally_and_best_effort():
     assert recorded_directory_key("\\rooted") is None
     assert recorded_directory_key("/c/Dev/X") == "p|/c/Dev/X"
     assert recorded_directory_key("C:\\Dev\\X") in parse_cwd_filter("/c/dev/x")
+
+
+def test_time_bound_accepts_any_rfc3339_fraction_length():
+    # fromisoformat before Python 3.11 rejects one, two or nine fraction digits.
+    assert opencode_search._parse_time("1970-01-01T00:00:01.5Z", 0.0) == 1500
+    assert opencode_search._parse_time("1970-01-01T00:00:01.123456789Z", 0.0) == 1123

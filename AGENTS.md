@@ -329,7 +329,7 @@ conformance-equal fallbacks for hosts with no C++ toolchain. A host needs
 exactly one of cmake + a C++ compiler, `go`, or `cargo` + a linker; when
 none is present the script reports that and exits non-zero.
 
-Both scripts also install the stdlib-only Python 3.10+ session-search CLI.
+Both scripts also install the stdlib-only Python 3.9+ session-search CLI.
 POSIX copies `search/session_search.py` to
 `~/.local/bin/agent-walker-search.py` and writes an executable
 `~/.local/bin/agent-walker-search` launcher pinned to the discovered absolute

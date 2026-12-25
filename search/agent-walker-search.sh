@@ -2,10 +2,14 @@
 # Git Bash launcher for agent-walker-search on Windows. Git Bash does not run a
 # `.bat` under its extensionless name, so install.bat copies this beside the
 # `.bat` as `agent-walker-search`. Interpreter choice mirrors the `.bat`:
-# `py -3` when it is Python 3.10 or newer, otherwise `python`.
+# `py -3` when it is Python 3.9 or newer, otherwise `python` under the same check.
 script="$(dirname "$0")/agent-walker-search.py"
-if command -v py >/dev/null 2>&1 \
-    && py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1; then
+supported='import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+if command -v py >/dev/null 2>&1 && py -3 -c "$supported" >/dev/null 2>&1; then
     exec py -3 "$script" "$@"
 fi
-exec python "$script" "$@"
+if python -c "$supported" >/dev/null 2>&1; then
+    exec python "$script" "$@"
+fi
+echo "agent-walker-search: no Python 3.9 or newer found (tried py -3, python); install Python 3.9 or newer." >&2
+exit 1

@@ -662,3 +662,8 @@ def test_valid_cwd_is_forwarded_verbatim_and_notes_survive_every_output(
     assert "claude: walker: search: no transcript matching --cwd" in result["note"]
     assert "note: " in session_search._format_human(result)
     assert json.loads(json.dumps(result))["note"] == result["note"]
+
+
+def test_hit_order_reads_any_rfc3339_fraction_length():
+    key = session_search._hit_sort_key({"timestamp": "1970-01-01T00:00:01.5Z"})
+    assert key[0] == -1.5

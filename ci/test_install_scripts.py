@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import shutil
 import stat
@@ -11,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from shared.process_safe import run_captured  # noqa: E402
+from shared.process_safe import ProcessResult, run_captured  # noqa: E402
 
 # Generous ceiling that only catches a hung shell, never a slow healthy one.
 HANG_GUARD_SECONDS = 300.0
@@ -84,8 +86,56 @@ class InstallScriptTests(unittest.TestCase):
     @staticmethod
     def _write_stub(path: Path, body: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n")
+        path.write_bytes(f"#!/bin/sh\n{body}\n".encode("utf-8"))
         path.chmod(0o755)
+
+    def _run_search_wrapper(
+        self, root: Path, interpreters: dict[str, str]
+    ) -> ProcessResult:
+        """Run the Git Bash launcher with only the given stub interpreters."""
+        bash = shutil.which("bash")
+        located = shutil.which("dirname")
+        if bash is None or located is None:
+            self.skipTest("bash or dirname is not available")
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "dirname").symlink_to(located)
+        for name, body in interpreters.items():
+            self._write_stub(tools / name, body)
+        wrapper = root / "agent-walker-search"
+        shutil.copy(ROOT / "search" / "agent-walker-search.sh", wrapper)
+        script = root / "agent-walker-search.py"
+        script.write_text("print('searched')", encoding="utf-8")
+        return run_captured(
+            [bash, str(wrapper)],
+            env={**os.environ, "PATH": str(tools)},
+            timeout=HANG_GUARD_SECONDS,
+        )
+
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
+    def test_search_wrapper_accepts_the_python_running_this_suite(self) -> None:
+        launcher = f'[ "$1" = -3 ] && shift\nexec "{sys.executable}" "$@"'
+        with tempfile.TemporaryDirectory() as directory:
+            completed = self._run_search_wrapper(Path(directory), {"py": launcher})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "searched")
+
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
+    def test_search_wrapper_reports_when_no_python_is_supported(self) -> None:
+        # Both stubs fail the version probe the way an old interpreter does.
+        with tempfile.TemporaryDirectory() as directory:
+            completed = self._run_search_wrapper(
+                Path(directory), {"py": "exit 1", "python": "exit 1"}
+            )
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout, "")
+        self.assertEqual(
+            completed.stderr.splitlines(),
+            [
+                "agent-walker-search: no Python 3.9 or newer found "
+                "(tried py -3, python); install Python 3.9 or newer."
+            ],
+        )
 
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_discovers_an_absolute_supported_python(self) -> None:
@@ -118,6 +168,21 @@ class InstallScriptTests(unittest.TestCase):
                         "find_python", f"{path_entry}:{tools}", root
                     ).strip()
                     self.assertEqual(discovered, str(interpreters / expected_name))
+
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
+    def test_posix_installer_accepts_the_python_running_this_suite(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self._write_stub(root / "bin" / "python3", f'exec "{sys.executable}" "$@"')
+            for tool in ("dirname", "basename"):
+                located = shutil.which(tool)
+                if located is None:
+                    self.skipTest(f"{tool} is not available")
+                (root / "bin" / tool).symlink_to(located)
+            discovered = self._run_installer_functions(
+                "find_python", str(root / "bin"), root
+            ).strip()
+        self.assertEqual(discovered, str(root / "bin" / "python3"))
 
     @unittest.skipUnless(os.name == "posix", "exercises POSIX file semantics")
     def test_posix_installer_replaces_the_binary_without_writing_through_it(

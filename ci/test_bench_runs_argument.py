@@ -1,5 +1,7 @@
 """The legacy bench CLI rejects nonpositive --runs before any corpus work."""
 
+from __future__ import annotations
+
 import io
 import sys
 import unittest

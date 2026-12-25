@@ -285,6 +285,18 @@ def _load_v2_messages(
     return messages
 
 
+def parse_rfc3339(value: str) -> datetime:
+    """Parse RFC3339 text. Before Python 3.11, fromisoformat rejects a Z suffix
+    and any fraction that is not three or six digits, so normalize both."""
+    normalized = re.sub(
+        r"\.(\d+)",
+        lambda match: "." + match.group(1)[:6].ljust(6, "0"),
+        value.replace("Z", "+00:00"),
+        count=1,
+    )
+    return datetime.fromisoformat(normalized)
+
+
 def _parse_time(value: str | None, now: float) -> int | None:
     if value is None:
         return None
@@ -295,7 +307,7 @@ def _parse_time(value: str | None, now: float) -> int | None:
         seconds = float(relative.group(1)) * multipliers[relative.group(2)]
         return int((now - seconds) * 1000)
     try:
-        parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        parsed = parse_rfc3339(cleaned)
     except ValueError as error:
         raise OpenCodeSearchError(f"bad time: {value}") from error
     if parsed.tzinfo is None:
