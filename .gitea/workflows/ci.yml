@@ -136,6 +136,25 @@ jobs:
           cat "$selection_file"
           cat "$selection_file" >> "$GITHUB_OUTPUT"
 
+  python-3-9:
+    # The session-search CLI and the install scripts ship to the stock macOS
+    # Python, so their tests also run on a real 3.9 interpreter. The fleet
+    # runner supplies it from its tool cache; the GitHub mirror skips this job.
+    # pytest is pinned below 9 because pytest 9 dropped Python 3.9.
+    name: Python 3.9
+    if: github.server_url != 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: Install pytest
+        run: python -m pip install "pytest<9"
+      - name: Test the shipped code on 3.9
+        run: python -m pytest search ci -q
+
   test-linux:
     name: Build + Conformance (Linux)
     needs: [detect-changes]
