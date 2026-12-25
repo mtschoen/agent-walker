@@ -1249,13 +1249,6 @@ discoverFiles(const TranscriptRoot &root, std::optional<double> since,
   return out;
 }
 
-static std::vector<DiscoveredFile>
-discoverFiles(const TranscriptRoot &root, std::optional<double> since,
-              const CwdFilter *cwd_filter) {
-  std::unordered_set<std::string> claimed;
-  return discoverFiles(root, since, cwd_filter, claimed);
-}
-
 // True when any record of a Claude or Qwen transcript carries a top-level
 // `cwd` naming the filter's directory. Reads the whole file through the
 // archive-aware loader, independent of the literal-text prefilter.

@@ -241,8 +241,9 @@ the other modes' corpus.
 lifecycle. See `PERF-RESULTS.md` for the rationale and the beacon-walker
 optimization it enabled.
 
-For C++ profiling, `WALKER_PROFILE=1` makes `events` print per-phase
-wall-clock (discover / walk+merge / sort / emit) to stderr; off otherwise.
+For C++ profiling, setting `WALKER_PROFILE` to any value, even an empty one,
+makes `events` print per-phase wall-clock (discover / walk+merge / sort / emit)
+to stderr; unset it to turn the output off.
 
 Current numbers, methodology, and optimization notes live in `PERF-RESULTS.md`.
 

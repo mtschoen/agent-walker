@@ -41,9 +41,13 @@ add_executable(walker main.cpp beacons.cpp events.cpp pace_hourly.cpp search.cpp
 target_link_libraries(walker PRIVATE simdjson::simdjson libzstd_static)
 
 if(MSVC)
-    # /GL + /LTCG = whole-program optimization (MSVC's LTO). Already enabled.
-    target_compile_options(walker PRIVATE /W3 $<$<CONFIG:Release>:/O2 /GL>)
-    target_link_options(walker PRIVATE $<$<CONFIG:Release>:/LTCG>)
+    target_compile_options(walker PRIVATE /W3 $<$<CONFIG:Release>:/O2>)
+    # /GL + /LTCG = whole-program optimization (MSVC's LTO). clang-cl ignores
+    # /GL, so its Release build has no link-time optimization.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(walker PRIVATE $<$<CONFIG:Release>:/GL>)
+        target_link_options(walker PRIVATE $<$<CONFIG:Release>:/LTCG>)
+    endif()
     # Lock standard ECMAScript non-multiline ^/$ behavior on MSVC STL (LWG-2503).
     target_compile_definitions(walker PRIVATE _REGEX_LEGACY_MULTILINE_MODE=0)
     # UTF-8 activeCodePage manifest: argv and narrow path APIs arrive UTF-8

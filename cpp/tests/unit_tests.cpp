@@ -32,6 +32,18 @@
 #include <unistd.h>
 #endif
 
+namespace walker::search {
+
+// Discovery of one root on its own, with no sessions claimed by earlier roots.
+static std::vector<DiscoveredFile>
+discoverFiles(const TranscriptRoot &root, std::optional<double> since,
+              const CwdFilter *cwd_filter) {
+  std::unordered_set<std::string> claimed;
+  return discoverFiles(root, since, cwd_filter, claimed);
+}
+
+} // namespace walker::search
+
 namespace {
 
 namespace fs = std::filesystem;
