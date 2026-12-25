@@ -37,11 +37,23 @@ class SearchOptions:
     db_path: str | None = None
 
 
+_LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
+
+
+def _replace_lone_surrogates(text: str) -> str:
+    return _LONE_SURROGATES.sub("\ufffd", text)
+
+
 @dataclass
 class _PartSegment:
     rowid: int
     part_id: str
     text: str
+
+    def __post_init__(self) -> None:
+        self.text = _replace_lone_surrogates(self.text)
+        if isinstance(self.part_id, str):
+            self.part_id = _replace_lone_surrogates(self.part_id)
 
 
 @dataclass

@@ -714,3 +714,59 @@ def test_time_bound_accepts_any_rfc3339_fraction_length():
     # fromisoformat before Python 3.11 rejects one, two or nine fraction digits.
     assert opencode_search._parse_time("1970-01-01T00:00:01.5Z", 0.0) == 1500
     assert opencode_search._parse_time("1970-01-01T00:00:01.123456789Z", 0.0) == 1123
+
+
+@pytest.mark.parametrize("schema", ["legacy", "v2"])
+def test_lone_surrogates_are_replaced_on_load(tmp_path, schema):
+    db = tmp_path / f"{schema}.db"
+    tool_json = (
+        r'{"type":"tool","id":"tool-\ud83d","state":{"input":{"q":"cut \ud83d toolneedle"},'
+        r'"output":"out \ude00","content":[{"type":"text","text":"blk \ud83d"}]}}'
+    )
+    with sqlite3.connect(db) as conn:
+        if schema == "legacy":
+            conn.executescript(
+                "CREATE TABLE session (id TEXT, slug TEXT, directory TEXT, title TEXT);"
+                "CREATE TABLE message (id TEXT, session_id TEXT, time_created INT, data TEXT);"
+                "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INT, data TEXT);"
+            )
+            conn.execute("INSERT INTO session VALUES ('s1','s','/work/a','T')")
+            conn.executemany(
+                "INSERT INTO message VALUES (?,'s1',?,?)",
+                [("m1", 1000, '{"role":"user"}'), ("m2", 2000, '{"role":"assistant"}'), ("m3", 3000, '{"role":"assistant"}')],
+            )
+            conn.executemany(
+                "INSERT INTO part VALUES (?,?,'s1',?,?)",
+                [
+                    ("p1", "m1", 1000, r'{"type":"text","text":"cut \ud83d needle"}'),
+                    ("p2", "m2", 2000, r'{"type":"text","text":"plain \ud83d\ude00 needle"}'),
+                    ("p3", "m3", 3000, r'{"type":"text","text":"cut \ud83d and \ude00"}'),
+                    ("p4", "m3", 3001, tool_json),
+                ],
+            )
+        else:
+            conn.executescript(
+                "CREATE TABLE session_v2 (id TEXT, slug TEXT, directory TEXT, title TEXT);"
+                "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INT, time_created INT, data TEXT);"
+            )
+            conn.execute("INSERT INTO session_v2 VALUES ('s1','s','/work/a','T')")
+            conn.executemany(
+                "INSERT INTO session_message VALUES (?,'s1',?,?,?,?)",
+                [
+                    ("m1", "user", 1, 1000, r'{"text":"cut \ud83d needle"}'),
+                    ("m2", "assistant", 2, 2000, r'{"content":[{"type":"text","text":"plain \ud83d\ude00 needle"}]}'),
+                    ("m3", "assistant", 3, 3000, '{"content":[{"type":"text","text":"cut \\ud83d and \\ude00"},' + tool_json + "]}"),
+                ],
+            )
+    result = search(SearchOptions(pattern="needle", db_path=str(db), context_turns=1))
+    assert len(result["hits"]) == 2
+    normal, surrogate = result["hits"]
+    assert normal["snippet"] == "plain \U0001f600 needle"
+    assert normal["context_after"][0]["text"] == "cut \ufffd and \ufffd"
+    assert surrogate["snippet"] == "cut \ufffd needle"
+    assert surrogate["match_offsets"] == [[8, 14]]
+    tools = search(SearchOptions(pattern="toolneedle", db_path=str(db), include_tool_blocks=True))
+    assert len(tools["hits"]) == 1
+    assert tools["hits"][0]["snippet"] == 'cut \ufffd and \ufffd\n{"q":"cut \ufffd toolneedle"}\nout \ufffd\nblk \ufffd'
+    if schema == "v2":
+        assert tools["hits"][0]["source_id"] == "tool-\ufffd"

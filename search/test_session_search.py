@@ -10,6 +10,7 @@ raises process_safe.ProcessTimeout, matching the production wrapper's contract.
 
 import io
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -667,3 +668,51 @@ def test_valid_cwd_is_forwarded_verbatim_and_notes_survive_every_output(
 def test_hit_order_reads_any_rfc3339_fraction_length():
     key = session_search._hit_sort_key({"timestamp": "1970-01-01T00:00:01.5Z"})
     assert key[0] == -1.5
+
+
+@pytest.mark.parametrize("case", ["before_match", "context_after"])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_cli_survives_opencode_lone_surrogates(monkeypatch, tmp_path, case, as_json):
+    db = tmp_path / "opencode.db"
+    second = r'{"type":"text","text":"cut \ud83d needle"}' if case == "before_match" else r'{"type":"text","text":"cut \ud83d"}'
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            "CREATE TABLE session (id TEXT, slug TEXT, directory TEXT, title TEXT);"
+            "CREATE TABLE message (id TEXT, session_id TEXT, time_created INT, data TEXT);"
+            "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INT, data TEXT);"
+        )
+        conn.execute("INSERT INTO session VALUES ('oc1','oc','/work/a','OC')")
+        conn.executemany(
+            "INSERT INTO message VALUES (?,'oc1',?,?)",
+            [("m1", 1_700_000_000_000, '{"role":"user"}'), ("m2", 1_700_000_001_000, '{"role":"assistant"}')],
+        )
+        conn.executemany(
+            "INSERT INTO part VALUES (?,?,'oc1',?,?)",
+            [("p1", "m1", 1_700_000_000_000, '{"type":"text","text":"normal opencode needle"}'), ("p2", "m2", 1_700_000_001_000, second)],
+        )
+    monkeypatch.setattr(
+        session_search,
+        "_run_search",
+        lambda _args: {
+            "hits": [{"session_id": "cl1", "timestamp": "2025-01-01T00:00:00Z", "line_number": 1, "snippet": "normal claude needle"}],
+            "summary": {"hits": 1, "sessions_matched": 1, "truncated": False},
+            "note": None,
+        },
+    )
+    raw = _legacy_console(monkeypatch)
+    argv = ["--query", "needle", "--providers", "claude", "opencode", "--opencode-db", str(db)] + (["--json"] if as_json else [])
+    assert session_search.main(argv) == 0
+    text = raw.getvalue().decode("utf-8")
+    if as_json:
+        payload = json.loads(text)
+        snippets = [hit["snippet"] for hit in payload["hits"]]
+        assert {"normal claude needle", "normal opencode needle"} <= set(snippets)
+        if case == "before_match":
+            assert "cut \ufffd needle" in snippets
+        else:
+            oc_hit = next(h for h in payload["hits"] if h["provider"] == "opencode")
+            assert oc_hit["context_after"][0]["text"] == "cut \ufffd"
+    else:
+        assert "normal claude needle" in text and "normal opencode needle" in text
+        if case == "before_match":
+            assert "cut \ufffd needle" in text
