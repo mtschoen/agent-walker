@@ -129,11 +129,17 @@ def _run_search(arguments: list[str]) -> dict[str, Any]:
 
     hits: list[dict[str, Any]] = []
     summary: dict[str, Any] | None = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         line = line.strip()
         if not line:
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as err:
+            raise RuntimeError(f"walker search unreadable JSONL record: {err}") from err
+        if not isinstance(record, dict):
+            kind = type(record).__name__
+            raise RuntimeError(f"walker search non-object JSONL record: {kind}")
         if record.get("type") == "summary":
             summary = record
         else:

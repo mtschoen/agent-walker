@@ -670,6 +670,92 @@ def test_hit_order_reads_any_rfc3339_fraction_length():
     assert key[0] == -1.5
 
 
+@pytest.mark.parametrize("terminator", ["\n", "\r\n"])
+def test_run_search_preserves_unicode_line_separators(monkeypatch, terminator):
+    snippet = "needle one\u0085two\u2028three\u2029four"
+    context = "ctx\u0085a\u2028b\u2029c"
+    hit_line = json.dumps(
+        {
+            "type": "hit",
+            "session_id": "s1",
+            "snippet": snippet,
+            "context_before": [{"role": "user", "text": context}],
+        },
+        ensure_ascii=False,
+    )
+    summary_line = json.dumps({"type": "summary", "hits": 1, "truncated": False})
+    stdout = hit_line + terminator + summary_line + terminator
+    monkeypatch.setattr(
+        session_search,
+        "run_captured",
+        lambda *a, **k: _fake_result(0, stdout, ""),
+    )
+    result = session_search._run_search(["needle"])
+    assert len(result["hits"]) == 1
+    assert result["hits"][0]["snippet"] == snippet
+    assert result["hits"][0]["context_before"][0]["text"] == context
+    assert result["summary"]["hits"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad_stdout", ['{"type": "hit", "snippet": "broken\n', '"scalar"\n', "[1, 2]\n"]
+)
+def test_run_search_wraps_unreadable_jsonl_as_runtime_error(monkeypatch, bad_stdout):
+    monkeypatch.setattr(
+        session_search,
+        "run_captured",
+        lambda *a, **k: _fake_result(0, bad_stdout, ""),
+    )
+    with pytest.raises(RuntimeError, match="JSONL record"):
+        session_search._run_search(["needle"])
+
+
+def test_agent_search_isolates_unreadable_provider_and_fails_when_all_unreadable(
+    monkeypatch, capsys
+):
+    def fake_run_captured(command, **kwargs):
+        fmt = command[command.index("--transcript-format") + 1]
+        if fmt == "claude-code":
+            return _fake_result(0, '{"type": "hit", "snippet": "unterminated\n', "")
+        stdout = (
+            json.dumps(
+                {
+                    "type": "hit",
+                    "session_id": "codex-1",
+                    "timestamp": "2026-05-10T12:00:00Z",
+                    "line_number": 1,
+                    "snippet": "healthy needle",
+                }
+            )
+            + "\n"
+            + json.dumps({"type": "summary", "hits": 1, "sessions_matched": 1})
+            + "\n"
+        )
+        return _fake_result(0, stdout, "")
+
+    monkeypatch.setattr(session_search, "run_captured", fake_run_captured)
+    result = session_search._run_agent_search(
+        session_search.SearchOptions(pattern="needle"), ["claude", "codex"]
+    )
+    assert [hit["provider"] for hit in result["hits"]] == ["codex"]
+    assert result["hits"][0]["snippet"] == "healthy needle"
+    assert result["summary"]["providers"]["codex"]["available"] is True
+    assert result["summary"]["providers"]["claude"]["available"] is False
+    assert (
+        "unreadable JSONL record" in result["summary"]["providers"]["claude"]["error"]
+    )
+    assert "claude:" in result["note"]
+
+    exit_code = session_search.main(
+        ["--query", "needle", "--providers", "claude", "--json"]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "unreadable JSONL record" in captured.err
+    assert "Traceback" not in captured.err
+
+
 @pytest.mark.parametrize("case", ["before_match", "context_after"])
 @pytest.mark.parametrize("as_json", [True, False])
 def test_cli_survives_opencode_lone_surrogates(monkeypatch, tmp_path, case, as_json):

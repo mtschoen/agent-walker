@@ -62,7 +62,7 @@ def _run(run: Runner, command: list[str], root: Path) -> list[dict]:
     result = run(command, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"exit {result.returncode}: {result.stderr.strip()}")
-    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    return [json.loads(line) for line in result.stdout.split("\n") if line.strip()]
 
 
 def _observe(run: Runner, binary: Path, root: Path) -> dict[str, object]:

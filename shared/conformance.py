@@ -155,6 +155,11 @@ def find_binary(lang: str) -> Path | None:
     return None
 
 
+def split_jsonl_lines(text: str) -> list[str]:
+    """Split JSONL output on ASCII LF only (never U+0085/U+2028/U+2029)."""
+    return [stripped for line in text.split("\n") if (stripped := line.strip())]
+
+
 def run_walker(
     lang: str,
     binary: Path,
@@ -182,7 +187,7 @@ def run_walker(
         raise RuntimeError(
             f"{binary.name} exited {result.returncode}\nstderr:\n{result.stderr}"
         )
-    line = result.stdout.strip().splitlines()[-1]
+    line = split_jsonl_lines(result.stdout)[-1]
     return json.loads(line)
 
 
@@ -260,7 +265,7 @@ def run_walker_subcommand(
             f"{binary.name} {subcommand} exited {result.returncode}\n"
             f"stderr:\n{result.stderr}"
         )
-    line = result.stdout.strip().splitlines()[-1]
+    line = split_jsonl_lines(result.stdout)[-1]
     return json.loads(line)
 
 
@@ -461,9 +466,7 @@ def run_walker_search(
         )
     hits: list[dict] = []
     summary: dict | None = None
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
+    for line in split_jsonl_lines(result.stdout):
         try:
             obj = json.loads(line)
         except json.JSONDecodeError as e:
@@ -592,7 +595,7 @@ def run_walker_search_pretty(
 def _count_hit_headers(stdout: str) -> int:
     """A hit header looks like `[<timestamp>] cwd=... role=... session=...`."""
     count = 0
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         stripped = line.lstrip()
         if (
             stripped.startswith("[")
@@ -662,7 +665,7 @@ def assert_search_pretty(
     # Each hit must render the SPEC-exact highlight line, built from the
     # first match_offsets pair (byte offsets into the snippet).
     if not suppress_hits:
-        stdout_lines = stdout.splitlines()
+        stdout_lines = stdout.split("\n")
         for index, hit in enumerate(expected_hits):
             offsets = hit.get("match_offsets") or []
             snippet = hit.get("snippet", "")
@@ -685,10 +688,10 @@ def assert_search_pretty(
         expected_before = sum(len(h.get("context_before", [])) for h in expected_hits)
         expected_after = sum(len(h.get("context_after", [])) for h in expected_hits)
         got_before = sum(
-            1 for line in stdout.splitlines() if line.lstrip().startswith("before:")
+            1 for line in stdout.split("\n") if line.lstrip().startswith("before:")
         )
         got_after = sum(
-            1 for line in stdout.splitlines() if line.lstrip().startswith("after:")
+            1 for line in stdout.split("\n") if line.lstrip().startswith("after:")
         )
         if got_before != expected_before:
             problems.append(
@@ -709,7 +712,7 @@ def assert_search_pretty(
             trunc="true" if expected_summary.get("truncated") else "false",
         )
     )
-    final_lines = [line for line in stdout.splitlines() if line.strip()]
+    final_lines = [line for line in stdout.split("\n") if line.strip()]
     if not final_lines or not summary_re.match(final_lines[-1]):
         problems.append(
             f"missing SPEC summary line matching {summary_re.pattern!r}; "
@@ -813,9 +816,7 @@ def assert_search_truncated(lang: str, binary: Path) -> bool:
     # Parse jsonl: exactly 1 hit + 1 summary, summary truncated=true, hits=1.
     hits = []
     summary = None
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
+    for line in split_jsonl_lines(result.stdout):
         try:
             obj = json.loads(line)
         except json.JSONDecodeError as e:
@@ -1106,9 +1107,7 @@ def check_events(lang: str, binary: Path) -> bool:
 
         got_records: list[dict] = []
         parse_error: str | None = None
-        for line in result.stdout.splitlines():
-            if not line.strip():
-                continue
+        for line in split_jsonl_lines(result.stdout):
             try:
                 got_records.append(json.loads(line))
             except json.JSONDecodeError as exc:
@@ -1213,7 +1212,7 @@ def check_qwen_search_case(lang, binary, home, expected, case) -> bool:
     ]
     result = run_walker_process(command, text=True, encoding="utf-8", env=env)
     try:
-        records = [json.loads(line) for line in result.stdout.splitlines()]
+        records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
         hits = [record for record in records if record["type"] == "hit"]
         summary_record = next(
             record for record in records if record["type"] == "summary"
@@ -1276,7 +1275,7 @@ def check_qwen_mode_isolation(lang, binary, home, primary, qwen, expected) -> bo
         ]
 
         def normalized(result):
-            records = [json.loads(line) for line in result.stdout.splitlines()]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             return [
                 {key: value for key, value in record.items() if key != "elapsed_ms"}
                 for record in records
@@ -1485,7 +1484,7 @@ def check_kimi_search_case(lang, binary, home, expected, case) -> bool:
     ]
     result = run_walker_process(command, text=True, encoding="utf-8", env=env)
     try:
-        records = [json.loads(line) for line in result.stdout.splitlines()]
+        records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
         hits = [record for record in records if record["type"] == "hit"]
         summary_record = next(
             record for record in records if record["type"] == "summary"
@@ -1533,7 +1532,7 @@ def check_kimi_mode_isolation(lang, binary, home, primary, kimi, expected) -> bo
         ]
 
         def normalized(result):
-            records = [json.loads(line) for line in result.stdout.splitlines()]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             return [
                 {key: value for key, value in record.items() if key != "elapsed_ms"}
                 for record in records
@@ -1739,9 +1738,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
             ]
             result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
         try:
-            records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
-            ]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             hits = [strip_search_hit(x) for x in records if x.get("type") == "hit"]
             summary_record = next(x for x in records if x.get("type") == "summary")
             large_rollout_ok = (
@@ -1800,9 +1797,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
         ]
         result = run_walker_process(cmd, text=True, encoding="utf-8", env=env)
         try:
-            records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
-            ]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             hits = [strip_search_hit(x) for x in records if x.get("type") == "hit"]
             summary_value = strip_search_summary(
                 next(x for x in records if x.get("type") == "summary")
@@ -1850,9 +1845,7 @@ def check_search_codex(lang: str, binary: Path) -> bool:
             env=env,
         )
         try:
-            records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
-            ]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             hits = [strip_search_hit(x) for x in records if x.get("type") == "hit"]
             summary_value = strip_search_summary(
                 next(x for x in records if x.get("type") == "summary")
@@ -1924,9 +1917,7 @@ def _cwd_native_search(
         env=_cwd_environment(run.home),
         cwd=str(run.working_directory),
     )
-    records = [
-        json.loads(line) for line in (result.stdout or "").splitlines() if line.strip()
-    ]
+    records = [json.loads(line) for line in split_jsonl_lines(result.stdout or "")]
     sessions = sorted(r["session_id"] for r in records if r.get("type") == "hit")
     summary_record = next((r for r in records if r.get("type") == "summary"), None)
     return result, sessions, summary_record
@@ -2287,9 +2278,7 @@ def check_search_transcript_format(lang: str, binary: Path) -> bool:
         )
 
         def parse(result):
-            records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
-            ]
+            records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
             return (
                 [
                     strip_search_hit(record)
@@ -2404,7 +2393,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
         cost_ok = result.returncode == 0
         if cost_ok:
             try:
-                line = result.stdout.strip().splitlines()[-1]
+                line = split_jsonl_lines(result.stdout)[-1]
                 payload = json.loads(line)
                 cost_ok = (
                     abs(payload.get("trailing_usd", 1) - 0.0) < TOLERANCE
@@ -2432,9 +2421,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
         result = run_walker_process(cmd, text=True, encoding="utf-8")
         # events allows empty stdout per SPEC §events ("Exit 0 even when
         # the output stream is empty.").
-        events_ok = result.returncode == 0 and all(
-            not line.strip() for line in result.stdout.splitlines()
-        )
+        events_ok = result.returncode == 0 and not split_jsonl_lines(result.stdout)
         print(
             f"  [{lang:>4s}] {'empty-root: events':38s} "
             f"{' OK ' if events_ok else 'FAIL'}"
@@ -2455,7 +2442,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
         bl_ok = result.returncode == 0
         if bl_ok:
             try:
-                line = result.stdout.strip().splitlines()[-1]
+                line = split_jsonl_lines(result.stdout)[-1]
                 payload = json.loads(line)
                 bl_ok = payload.get("beacon") is None
             except Exception:
@@ -2482,7 +2469,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
         bh_ok = result.returncode == 0
         if bh_ok:
             try:
-                line = result.stdout.strip().splitlines()[-1]
+                line = split_jsonl_lines(result.stdout)[-1]
                 payload = json.loads(line)
                 bh_ok = (
                     payload.get("n_pairs") == 0 and payload.get("bias_factor") is None
@@ -2506,9 +2493,7 @@ def check_empty_root(lang: str, binary: Path, expected: dict) -> bool:
             summary_ok = False
             if search_ok:
                 try:
-                    for line in result.stdout.splitlines():
-                        if not line.strip():
-                            continue
+                    for line in split_jsonl_lines(result.stdout):
                         obj = json.loads(line)
                         kind = obj.get("type")
                         if kind == "hit":
@@ -2575,7 +2560,7 @@ def _pace_hourly_win_start(args: list[str]) -> float:
 
 def _pace_hourly_stdout_problem(stdout: str, expected: dict) -> str | None:
     """SPEC "Output": exactly one JSON line, matching the expectation."""
-    lines = stdout.strip().splitlines()
+    lines = split_jsonl_lines(stdout)
     if len(lines) != 1:
         return f"expected one stdout line, got {len(lines)}: {lines[:3]!r}"
     try:
@@ -3321,7 +3306,7 @@ def check_cli_argument_matrix(lang: str, binary: Path) -> bool:
 
 def _cost_zero_stdout_problem(stdout: str) -> str | None:
     """Cost mode over an empty root: one JSON line with both totals at 0."""
-    lines = stdout.strip().splitlines()
+    lines = split_jsonl_lines(stdout)
     if len(lines) != 1:
         return f"expected one stdout line, got {len(lines)}"
     try:
@@ -3484,7 +3469,7 @@ def run_walker_env(
         raise RuntimeError(
             f"{binary.name} exited {result.returncode}\nstderr:\n{result.stderr}"
         )
-    line = result.stdout.strip().splitlines()[-1]
+    line = split_jsonl_lines(result.stdout)[-1]
     parsed = json.loads(line)
     if return_stderr:
         return parsed, result.stderr
@@ -3693,7 +3678,7 @@ def check_cost_subcommand(lang: str, binary: Path, expected: dict) -> bool:
     got: dict = {}
     if ok:
         try:
-            got = json.loads(result.stdout.strip().splitlines()[-1])
+            got = json.loads(split_jsonl_lines(result.stdout)[-1])
         except Exception:
             ok = False
     if ok:
@@ -3945,7 +3930,7 @@ def check_events_archive_ids(lang: str, binary: Path) -> bool:
     if ok:
         try:
             got_records = [
-                json.loads(line) for line in result.stdout.splitlines() if line.strip()
+                json.loads(line) for line in split_jsonl_lines(result.stdout)
             ]
         except json.JSONDecodeError:
             ok = False
@@ -4011,9 +3996,7 @@ def check_events_extra_root_profile(lang: str, binary: Path) -> bool:
             if ok:
                 try:
                     got_records = [
-                        json.loads(line)
-                        for line in result.stdout.splitlines()
-                        if line.strip()
+                        json.loads(line) for line in split_jsonl_lines(result.stdout)
                     ]
                 except Exception:
                     ok = False
@@ -4089,9 +4072,7 @@ def check_search_cpuprofile(lang: str, binary: Path) -> bool:
     hits = []
     if ok:
         try:
-            for line in result.stdout.splitlines():
-                if not line.strip():
-                    continue
+            for line in split_jsonl_lines(result.stdout):
                 obj = json.loads(line)
                 if obj.get("type") == "hit":
                     for key in SEARCH_HIT_STRIP_KEYS:
@@ -4402,16 +4383,13 @@ def check_search_mtime_prune(lang: str, binary: Path) -> bool:
     sub_snippets = set()
     for sub in aged:
         # The fixture generator writes one assistant turn per subagent file.
-        for line in (
-            (SEARCH_CORPUS / scenario_name / sub.relative_to(scen))
-            .read_text(encoding="utf-8")
-            .splitlines()
+        for line in split_jsonl_lines(
+            (SEARCH_CORPUS / scenario_name / sub.relative_to(scen)).read_text(
+                encoding="utf-8"
+            )
         ):
-            if line.strip():
-                blocks = json.loads(line)["message"]["content"]
-                sub_snippets.update(
-                    b["text"] for b in blocks if b.get("type") == "text"
-                )
+            blocks = json.loads(line)["message"]["content"]
+            sub_snippets.update(b["text"] for b in blocks if b.get("type") == "text")
     exp_hits = [h for h in combo["hits"] if h["snippet"] not in sub_snippets]
     sessions = len({h["session_id"] for h in exp_hits})
     ok = (
@@ -4494,7 +4472,7 @@ def check_cost_archive(lang: str, binary: Path) -> bool:
         if result.returncode != 0:
             problems.append(f"exit={result.returncode}")
         else:
-            got = json.loads(result.stdout.strip().splitlines()[-1])
+            got = json.loads(split_jsonl_lines(result.stdout)[-1])
             ok, delta_trailing, delta_window = within_tolerance(got, want)
             if not ok:
                 problems.append(
@@ -4565,9 +4543,7 @@ def check_search_archive(lang: str, binary: Path) -> bool:
             got_hits: list[dict] = []
             got_summary: dict | None = None
             archive_paths: list[str] = []
-            for line in result.stdout.splitlines():
-                if not line.strip():
-                    continue
+            for line in split_jsonl_lines(result.stdout):
                 record = json.loads(line)
                 if record.get("type") == "hit":
                     if record.get("file_path", "").endswith(".jsonl.zst"):
@@ -4671,7 +4647,7 @@ def check_archive_implicit_root(lang: str, binary: Path) -> bool:
             )
             ok = result.returncode == 0
             if ok:
-                got = json.loads(result.stdout.strip().splitlines()[-1])
+                got = json.loads(split_jsonl_lines(result.stdout)[-1])
                 ok, _, _ = within_tolerance(got, target)
             print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
             if not ok:
@@ -4746,7 +4722,7 @@ def check_archive_config_root(lang: str, binary: Path) -> bool:
             )
             ok = result.returncode == 0
             if ok:
-                got = json.loads(result.stdout.strip().splitlines()[-1])
+                got = json.loads(split_jsonl_lines(result.stdout)[-1])
                 ok, _, _ = within_tolerance(got, target)
             print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
             if not ok:
@@ -4794,7 +4770,7 @@ def check_archive_mtime_prune(lang: str, binary: Path) -> bool:
         result = run_walker_process(command, text=True, encoding="utf-8")
         ok = result.returncode == 0
         if ok:
-            got = json.loads(result.stdout.strip().splitlines()[-1])
+            got = json.loads(split_jsonl_lines(result.stdout)[-1])
             ok, _, _ = within_tolerance(got, target)
     print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
     if not ok:
@@ -4865,7 +4841,7 @@ def check_archive_dedup_and_subcommands(lang: str, binary: Path) -> bool:
         encoding="utf-8",
     )
     raw_lines = (
-        [json.loads(line) for line in res.stdout.strip().splitlines() if line]
+        [json.loads(line) for line in split_jsonl_lines(res.stdout)]
         if res.returncode == 0
         else []
     )
@@ -5128,9 +5104,12 @@ def check_search_tool_blocks_rich(lang: str, binary: Path) -> bool:
             if ok:
                 try:
                     hits = [
-                        json.loads(line)
-                        for line in result.stdout.splitlines()
-                        if line.strip() and json.loads(line).get("type") == "hit"
+                        rec
+                        for rec in (
+                            json.loads(line)
+                            for line in split_jsonl_lines(result.stdout)
+                        )
+                        if rec.get("type") == "hit"
                     ]
                 except Exception:
                     ok = False
@@ -5190,9 +5169,12 @@ def check_search_tool_blocks_rich(lang: str, binary: Path) -> bool:
             if ok:
                 try:
                     hits = [
-                        json.loads(line)
-                        for line in result.stdout.splitlines()
-                        if line.strip() and json.loads(line).get("type") == "hit"
+                        rec
+                        for rec in (
+                            json.loads(line)
+                            for line in split_jsonl_lines(result.stdout)
+                        )
+                        if rec.get("type") == "hit"
                     ]
                 except Exception:
                     ok = False
@@ -5262,7 +5244,7 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
                     env=env,
                     cwd=str(home_p) if use_cwd else None,
                 )
-                got = json.loads(result.stdout.strip().splitlines()[-1])
+                got = json.loads(split_jsonl_lines(result.stdout)[-1])
                 ok, _, _ = within_tolerance(got, target)
                 ok = ok and result.returncode == 0
                 # Same fallback resolution through the events subcommand's
@@ -5291,6 +5273,77 @@ def check_home_fallbacks(lang: str, binary: Path, expected: dict) -> bool:
 # tempfile directories, passing environment changes as per-call copies, so
 # checks are independent of each other and may run on a worker pool.  Each
 # entry is (check function, whether it also takes the `expected` document).
+def check_search_unicode_line_separators(lang: str, binary: Path) -> bool:
+    """Native search and agent-walker-search preserve U+0085, U+2028, and U+2029."""
+    if lang not in IMPLS_WITH_SEARCH:
+        return True
+    expected_text = "needle one\u0085two\u2028three\u2029four"
+    now_unix = 1778414400.0
+    record = {
+        "type": "user",
+        "timestamp": "2026-05-10T12:00:00.000Z",
+        "cwd": "/work/unicode",
+        "message": {"role": "user", "content": expected_text},
+    }
+    with tempfile.TemporaryDirectory(prefix="walker-unicode-sep-") as temporary:
+        home = Path(os.path.realpath(temporary))
+        projects = home / ".claude" / "projects"
+        transcript = projects / "unicode-line-sep" / "sid1.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(
+            json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+        native_problems: list[str] = []
+        try:
+            hits, summary = run_walker_search(
+                lang, binary, projects, "needle", ["--context", "0"], now_unix
+            )
+            if len(hits) != 1 or hits[0].get("snippet") != expected_text:
+                native_problems.append(f"unexpected native hits={hits!r}")
+            if not summary or summary.get("hits") != 1:
+                native_problems.append(f"unexpected native summary={summary!r}")
+        except Exception as error:
+            native_problems.append(str(error))
+        native_ok = _report_cwd_case(lang, "search-unicode-sep/native", native_problems)
+
+        wrapper_problems: list[str] = []
+        result = run_walker_process(
+            [
+                sys.executable,
+                str(SESSION_SEARCH),
+                "--query",
+                "needle",
+                "--providers",
+                "claude",
+                "--json",
+            ],
+            text=True,
+            encoding="utf-8",
+            env=_cwd_environment(home, binary),
+        )
+        if result.returncode != 0:
+            wrapper_problems.append(
+                f"exit={result.returncode} stderr={result.stderr.strip()!r}"
+            )
+        else:
+            try:
+                document = json.loads(result.stdout)
+                hits = document.get("hits", [])
+                if (
+                    len(hits) != 1
+                    or hits[0].get("provider") != "claude"
+                    or hits[0].get("snippet") != expected_text
+                ):
+                    wrapper_problems.append(f"unexpected wrapper hits={hits!r}")
+            except Exception as error:
+                wrapper_problems.append(f"bad wrapper json: {error}")
+        wrapper_ok = _report_cwd_case(
+            lang, "search-unicode-sep/wrapper", wrapper_problems
+        )
+        return native_ok and wrapper_ok
+
+
 def check_long_inputs(lang: str, binary: Path) -> bool:
     return conformance_long_inputs.check(lang, binary, run_walker_process)
 
@@ -5311,6 +5364,7 @@ CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_search_codex, False),
     (check_search_cwd, False),
     (check_search_cwd_wrapper, False),
+    (check_search_unicode_line_separators, False),
     (check_search_transcript_format, False),
     (check_events, False),
     (check_pace_hourly, False),
