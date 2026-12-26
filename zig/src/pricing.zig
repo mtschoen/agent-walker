@@ -200,9 +200,9 @@ fn priceRowForLowercase(id: []const u8, prompt_token_count: u64) PriceRow {
         return .{ .input_rate = 0.50, .output_rate = 2.50, .cache_read_multiplier = CACHE_READ_MULTIPLIER };
     if (isFableVersion(id, "2")) return .{ .input_rate = 8.0, .output_rate = 40.0, .cache_read_multiplier = 0.025 };
     if (isFableVersion(id, "1")) return .{ .input_rate = 10.0, .output_rate = 50.0, .cache_read_multiplier = 0.025 };
-    if (containsVersioned(id, "opus-5", "5")) return .{ .input_rate = 4.0, .output_rate = 20.0, .cache_read_multiplier = 0.05 };
+    if (containsVersioned(id, "opus-5", "5") or containsVersioned(id, "opus-5", "6")) return .{ .input_rate = 4.0, .output_rate = 20.0, .cache_read_multiplier = 0.05 };
     if (isOpus4Exact(id)) return .{ .input_rate = 15.0, .output_rate = 75.0, .cache_read_multiplier = CACHE_READ_MULTIPLIER };
-    if (containsVersioned(id, "sonnet-5", "5")) return .{ .input_rate = 2.0, .output_rate = 10.0, .cache_read_multiplier = 0.05 };
+    if (containsVersioned(id, "sonnet-5", "5") or containsVersioned(id, "sonnet-5", "6")) return .{ .input_rate = 2.0, .output_rate = 10.0, .cache_read_multiplier = 0.05 };
     if (isSonnet5(id)) return .{ .input_rate = 2.0, .output_rate = 10.0, .cache_read_multiplier = CACHE_READ_MULTIPLIER };
     if (haiku_5_5) return .{ .input_rate = 0.10, .output_rate = 0.50, .cache_read_multiplier = CACHE_READ_MULTIPLIER };
     if (contains(id, "haiku-3-5") or contains(id, "3-5-haiku"))
@@ -268,6 +268,8 @@ const cost_cases = [_]CostCase{
     .{ .model = "claude-fable-5", .usage = .{ .cache_read_tokens = million }, .expected = 1.0 },
     .{ .model = "claude-opus-5-5", .usage = .{ .input_tokens = million }, .expected = 4.0 },
     .{ .model = "claude-opus-5-5", .usage = .{ .cache_read_tokens = million }, .expected = 0.2 },
+    .{ .model = "claude-opus-5-6", .usage = .{ .input_tokens = million }, .expected = 4.0 },
+    .{ .model = "claude-opus-5-6", .usage = .{ .cache_read_tokens = million }, .expected = 0.2 },
     .{ .model = "claude-opus-4-20250514", .usage = .{ .input_tokens = million }, .expected = 15.0 },
     .{ .model = "claude-opus-4-1", .usage = .{ .input_tokens = million }, .expected = 15.0 },
     .{ .model = "claude-opus-4-1-v1:0", .usage = .{ .input_tokens = million }, .expected = 15.0 },
@@ -276,6 +278,7 @@ const cost_cases = [_]CostCase{
     .{ .model = "claude-opus-4-8", .usage = .{ .input_tokens = million }, .expected = 5.0 },
     .{ .model = "claude-sonnet-5", .usage = .{ .input_tokens = million }, .expected = 2.0 },
     .{ .model = "claude-sonnet-5-5", .usage = .{ .cache_read_tokens = million }, .expected = 0.1 },
+    .{ .model = "claude-sonnet-5-6", .usage = .{ .cache_read_tokens = million }, .expected = 0.1 },
     .{ .model = "claude-sonnet-4-5", .usage = .{ .input_tokens = million }, .expected = 3.0 },
     .{ .model = "claude-haiku-5-5", .usage = .{ .input_tokens = 100_000 }, .expected = 0.01 },
     .{ .model = "claude-haiku-5-5", .usage = .{ .input_tokens = 100_001 }, .expected = 0.0500005 },
@@ -328,6 +331,14 @@ test "priceRow covers every family row and the sonnet default" {
     // Cache-read multipliers for the discounted rows.
     try std.testing.expectEqual(@as(f64, 0.025), priceRow("fable-5-2", 0).cache_read_multiplier);
     try std.testing.expectEqual(@as(f64, 0.05), priceRow("opus-5-5", 0).cache_read_multiplier);
+    for ([_][]const u8{ "claude-opus-5.6", "claude-opus-5-6-20261201", "claude-opus-5-6[1m]" }) |model| {
+        try std.testing.expectEqual(@as(f64, 4.0), inputRate(model));
+        try std.testing.expectEqual(@as(f64, 0.05), priceRow(model, 0).cache_read_multiplier);
+    }
+    for ([_][]const u8{ "claude-sonnet-5.6", "claude-sonnet-5-6-20261201", "claude-sonnet-5-6[1m]" }) |model| {
+        try std.testing.expectEqual(@as(f64, 2.0), inputRate(model));
+        try std.testing.expectEqual(@as(f64, 0.05), priceRow(model, 0).cache_read_multiplier);
+    }
     // The Haiku 5.5 tier flips on prompt tokens, not on the model alone.
     try std.testing.expectEqual(@as(f64, 0.50), priceRow("haiku-5-5", 100_001).input_rate);
     try std.testing.expectEqual(@as(f64, 0.10), priceRow("haiku-5-5", 100_000).input_rate);

@@ -9,7 +9,7 @@ func almostEqual(left, right float64) bool {
 	return math.Abs(left-right) < 1e-9
 }
 
-// TestCostForPriceTable mirrors all 32 rows of COST_CASES in ci/test_pricing_model.py.
+// TestCostForPriceTable mirrors all 35 rows of COST_CASES in ci/test_pricing_model.py.
 func TestCostForPriceTable(t *testing.T) {
 	const million = 1_000_000
 	cases := []struct {
@@ -23,6 +23,8 @@ func TestCostForPriceTable(t *testing.T) {
 		{"fable-5-family-read", "claude-fable-5", Usage{CacheReadTokens: million}, 1.0},
 		{"opus-5-5-input", "claude-opus-5-5", Usage{InputTokens: million}, 4.0},
 		{"opus-5-5-read", "claude-opus-5-5", Usage{CacheReadTokens: million}, 0.2},
+		{"opus-5-6-input", "claude-opus-5-6", Usage{InputTokens: million}, 4.0},
+		{"opus-5-6-read", "claude-opus-5-6", Usage{CacheReadTokens: million}, 0.2},
 		{"opus-4-dated", "claude-opus-4-20250514", Usage{InputTokens: million}, 15.0},
 		{"opus-4-1", "claude-opus-4-1", Usage{InputTokens: million}, 15.0},
 		{"opus-4-1-bedrock", "claude-opus-4-1-v1:0", Usage{InputTokens: million}, 15.0},
@@ -31,6 +33,7 @@ func TestCostForPriceTable(t *testing.T) {
 		{"opus-4-8-family", "claude-opus-4-8", Usage{InputTokens: million}, 5.0},
 		{"sonnet-5", "claude-sonnet-5", Usage{InputTokens: million}, 2.0},
 		{"sonnet-5-5-read", "claude-sonnet-5-5", Usage{CacheReadTokens: million}, 0.1},
+		{"sonnet-5-6-read", "claude-sonnet-5-6", Usage{CacheReadTokens: million}, 0.1},
 		{"sonnet-4-5", "claude-sonnet-4-5", Usage{InputTokens: million}, 3.0},
 		{"haiku-5-5-low-boundary", "claude-haiku-5-5", Usage{InputTokens: 100_000}, 0.01},
 		{"haiku-5-5-high-boundary", "claude-haiku-5-5", Usage{InputTokens: 100_001}, 0.0500005},
@@ -81,6 +84,12 @@ func TestPriceRowBranchesAndMatchers(t *testing.T) {
 		{"fable-5.1-dotted", "fable-5.1", 0, PriceRow{10.0, 50.0, 0.025}},
 		{"opus-5.5-dotted", "opus-5.5", 0, PriceRow{4.0, 20.0, 0.05}},
 		{"sonnet-5.5-dotted", "sonnet-5.5", 0, PriceRow{2.0, 10.0, 0.05}},
+		{"opus-5.6-dotted", "claude-opus-5.6", 0, PriceRow{4.0, 20.0, 0.05}},
+		{"opus-5-6-dated", "claude-opus-5-6-20261201", 0, PriceRow{4.0, 20.0, 0.05}},
+		{"opus-5-6-bracket", "claude-opus-5-6[1m]", 0, PriceRow{4.0, 20.0, 0.05}},
+		{"sonnet-5.6-dotted", "claude-sonnet-5.6", 0, PriceRow{2.0, 10.0, 0.05}},
+		{"sonnet-5-6-dated", "claude-sonnet-5-6-20261201", 0, PriceRow{2.0, 10.0, 0.05}},
+		{"sonnet-5-6-bracket", "claude-sonnet-5-6[1m]", 0, PriceRow{2.0, 10.0, 0.05}},
 		{"sonnet-5-bracket", "sonnet-5[1m]", 0, PriceRow{2.0, 10.0, 0.10}},
 		{"sonnet-5-dash", "sonnet-5-20260101", 0, PriceRow{2.0, 10.0, 0.10}},
 		{"sonnet-5-trailing-newline", "sonnet-5\n", 0, PriceRow{2.0, 10.0, 0.10}},

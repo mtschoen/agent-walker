@@ -45,14 +45,14 @@ HAIKU_5_5_PATTERN = ascii_pattern(r"haiku-5[-.]5")
 VERSION_PRICES = (
     (ascii_pattern(r"(fable|mythos)-5[-.]2"), 8.0, 40.0, 0.025),
     (ascii_pattern(r"(fable|mythos)-5[-.]1"), 10.0, 50.0, 0.025),
-    (ascii_pattern(r"opus-5[-.]5"), 4.0, 20.0, 0.05),
+    (ascii_pattern(r"opus-5[-.][56]"), 4.0, 20.0, 0.05),
     (
         ascii_pattern(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)"),
         15.0,
         75.0,
         CACHE_READ_MULTIPLIER,
     ),
-    (ascii_pattern(r"sonnet-5[-.]5"), 2.0, 10.0, 0.05),
+    (ascii_pattern(r"sonnet-5[-.][56]"), 2.0, 10.0, 0.05),
     (ascii_pattern(r"sonnet-5(?:-|\[|$)"), 2.0, 10.0, CACHE_READ_MULTIPLIER),
     (HAIKU_5_5_PATTERN, 0.10, 0.50, CACHE_READ_MULTIPLIER),
     (ascii_pattern(r"haiku-3-5|3-5-haiku"), 0.8, 4.0, CACHE_READ_MULTIPLIER),

@@ -223,9 +223,11 @@ inline PriceRow price_row(std::string_view model, uint64_t prompt_token_count) {
         return {0.50, 2.50, CACHE_READ_MULTIPLIER};
     if (is_fable_version(id, "2")) return {8.0, 40.0, 0.025};
     if (is_fable_version(id, "1")) return {10.0, 50.0, 0.025};
-    if (contains_versioned(id, "opus-5", "5")) return {4.0, 20.0, 0.05};
+    if (contains_versioned(id, "opus-5", "5") || contains_versioned(id, "opus-5", "6"))
+        return {4.0, 20.0, 0.05};
     if (is_opus_4_exact(id)) return {15.0, 75.0, CACHE_READ_MULTIPLIER};
-    if (contains_versioned(id, "sonnet-5", "5")) return {2.0, 10.0, 0.05};
+    if (contains_versioned(id, "sonnet-5", "5") || contains_versioned(id, "sonnet-5", "6"))
+        return {2.0, 10.0, 0.05};
     if (is_sonnet_5(id)) return {2.0, 10.0, CACHE_READ_MULTIPLIER};
     if (haiku_5_5) return {0.10, 0.50, CACHE_READ_MULTIPLIER};
     if (contains(id, "haiku-3-5") || contains(id, "3-5-haiku"))

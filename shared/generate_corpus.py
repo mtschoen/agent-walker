@@ -966,6 +966,23 @@ def fixture_20_haiku55_tiers():
     return "20-haiku55-tiers", {"haiku55.jsonl": turns}
 
 
+def fixture_31_opus_sonnet_56():
+    """Opus 5.6 and Sonnet 5.6 rates with all four token kinds on one turn."""
+    turns = [
+        turn(
+            model,
+            FRESH,
+            msg_id=msg_id,
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            cache_read=10_000_000,
+            cache_write=1_000_000,
+        )
+        for model, msg_id in (("claude-opus-5-6", "o56"), ("claude-sonnet-5-6", "s56"))
+    ]
+    return "31-opus-sonnet-56", {"opus-sonnet-56.jsonl": turns}
+
+
 def planner_response(step_index: int, ts_unix: float, **tokens: int) -> dict:
     return {
         "type": "PLANNER_RESPONSE",
@@ -1488,6 +1505,7 @@ FIXTURES = [
     fixture_28_truncated_final_line,
     fixture_29_invalid_utf8_string,
     fixture_30_case_sensitive_keys,
+    fixture_31_opus_sonnet_56,
 ]
 
 

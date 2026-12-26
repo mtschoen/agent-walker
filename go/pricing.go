@@ -141,11 +141,11 @@ func priceRow(model string, promptTokens uint64) PriceRow {
 		return PriceRow{8.0, 40.0, 0.025}
 	case isFableVersion(id, "1"):
 		return PriceRow{10.0, 50.0, 0.025}
-	case containsVersioned(id, "opus-5", "5"):
+	case containsVersioned(id, "opus-5", "5") || containsVersioned(id, "opus-5", "6"):
 		return PriceRow{4.0, 20.0, 0.05}
 	case opus4ExactPattern.MatchString(id):
 		return PriceRow{15.0, 75.0, cacheReadMultiplier}
-	case containsVersioned(id, "sonnet-5", "5"):
+	case containsVersioned(id, "sonnet-5", "5") || containsVersioned(id, "sonnet-5", "6"):
 		return PriceRow{2.0, 10.0, 0.05}
 	case isSonnet5(id):
 		return PriceRow{2.0, 10.0, cacheReadMultiplier}

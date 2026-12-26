@@ -19,6 +19,10 @@ fn price_matchers_search_ascii_aliases_in_precedence_order() {
         ("sonnet-50", 0, 3.0),
         ("sonnet-50 sonnet-5\n", 0, 2.0),
         ("sonnet-5.5", 0, 2.0),
+        ("claude-opus-5.6", 0, 4.0),
+        ("claude-opus-5-6-20261201", 0, 4.0),
+        ("claude-opus-5-6[1m]", 0, 4.0),
+        ("claude-sonnet-5.6", 0, 2.0),
         ("opus-4-5 opus-4\n", 0, 15.0),
         ("anthropic.claude-opus-4@20250514-v1:0", 0, 15.0),
         ("claude-opus-4-1-20250805-v2[1m]", 0, 15.0),
@@ -37,6 +41,14 @@ fn price_matchers_search_ascii_aliases_in_precedence_order() {
         assert_eq!(price_row(model, prompt).input_rate, expected, "{model}");
     }
     assert_eq!(price_row("sonnet-5.5", 0).cache_read_multiplier, 0.05);
+    for model in [
+        "claude-opus-5.6",
+        "claude-sonnet-5.6",
+        "claude-sonnet-5-6-20261201",
+        "claude-sonnet-5-6[1m]",
+    ] {
+        assert_eq!(price_row(model, 0).cache_read_multiplier, 0.05, "{model}");
+    }
     assert_eq!(price_row("fable-5.1", 0).cache_read_multiplier, 0.025);
 }
 
@@ -107,6 +119,12 @@ fn pricing_matches_reference_cost_rows() {
             r#"{"cache_read_input_tokens":1000000}"#,
             0.2,
         ),
+        ("claude-opus-5-6", r#"{"input_tokens":1000000}"#, 4.0),
+        (
+            "claude-opus-5-6",
+            r#"{"cache_read_input_tokens":1000000}"#,
+            0.2,
+        ),
         (
             "claude-opus-4-20250514",
             r#"{"input_tokens":1000000}"#,
@@ -120,6 +138,11 @@ fn pricing_matches_reference_cost_rows() {
         ("claude-sonnet-5", r#"{"input_tokens":1000000}"#, 2.0),
         (
             "claude-sonnet-5-5",
+            r#"{"cache_read_input_tokens":1000000}"#,
+            0.1,
+        ),
+        (
+            "claude-sonnet-5-6",
             r#"{"cache_read_input_tokens":1000000}"#,
             0.1,
         ),

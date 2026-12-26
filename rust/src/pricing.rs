@@ -60,11 +60,11 @@ pub fn price_row(model: &str, prompt_tokens: u64) -> PriceRow {
             (8.0, 40.0, 0.025)
         } else if contains_any(&["fable-5-1", "fable-5.1", "mythos-5-1", "mythos-5.1"]) {
             (10.0, 50.0, 0.025)
-        } else if contains_any(&["opus-5-5", "opus-5.5"]) {
+        } else if contains_any(&["opus-5-5", "opus-5.5", "opus-5-6", "opus-5.6"]) {
             (4.0, 20.0, 0.05)
         } else if model.contains("opus-4") && OPUS_FOUR.is_match(&model) {
             (15.0, 75.0, CACHE_READ_MULTIPLIER)
-        } else if contains_any(&["sonnet-5-5", "sonnet-5.5"]) {
+        } else if contains_any(&["sonnet-5-5", "sonnet-5.5", "sonnet-5-6", "sonnet-5.6"]) {
             (2.0, 10.0, 0.05)
         } else if model.contains("sonnet-5") && SONNET_FIVE.is_match(&model) {
             (2.0, 10.0, CACHE_READ_MULTIPLIER)

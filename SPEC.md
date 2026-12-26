@@ -373,9 +373,9 @@ the lowercased model id; first match wins, in this order:
 | 0 | Haiku 5.5 (`haiku-5-5` or `haiku-5.5`) with prompt tokens over 100,000 | 0.50 | 2.50 | 0.10 |
 | 1 | `fable-5-2`, `fable-5.2`, `mythos-5-2`, `mythos-5.2` | 8.0 | 40.0 | 0.025 |
 | 2 | `fable-5-1`, `fable-5.1`, `mythos-5-1`, `mythos-5.1` | 10.0 | 50.0 | 0.025 |
-| 3 | `opus-5-5`, `opus-5.5` | 4.0 | 20.0 | 0.05 |
+| 3 | `opus-5-5`, `opus-5.5`, `opus-5-6`, `opus-5.6` | 4.0 | 20.0 | 0.05 |
 | 4 | Opus 4 and Opus 4.1 exactly (see below) | 15.0 | 75.0 | 0.10 |
-| 5 | `sonnet-5-5`, `sonnet-5.5` | 2.0 | 10.0 | 0.05 |
+| 5 | `sonnet-5-5`, `sonnet-5.5`, `sonnet-5-6`, `sonnet-5.6` | 2.0 | 10.0 | 0.05 |
 | 6 | `sonnet-5` followed by `-`, `[` or end of string | 2.0 | 10.0 | 0.10 |
 | 7 | Haiku 5.5 at or under 100,000 prompt tokens | 0.10 | 0.50 | 0.10 |
 | 8 | `haiku-3-5` or `3-5-haiku` | 0.8 | 4.0 | 0.10 |

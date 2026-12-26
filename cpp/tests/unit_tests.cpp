@@ -510,6 +510,8 @@ void test_price_rows() {
       {"claude-fable-5", cache_read(million), 1.0},
       {"claude-opus-5-5", input(million), 4.0},
       {"claude-opus-5-5", cache_read(million), 0.2},
+      {"claude-opus-5-6", input(million), 4.0},
+      {"claude-opus-5-6", cache_read(million), 0.2},
       {"claude-opus-4-20250514", input(million), 15.0},
       {"claude-opus-4-1", input(million), 15.0},
       {"claude-opus-4-1-v1:0", input(million), 15.0},
@@ -518,6 +520,7 @@ void test_price_rows() {
       {"claude-opus-4-8", input(million), 5.0},
       {"claude-sonnet-5", input(million), 2.0},
       {"claude-sonnet-5-5", cache_read(million), 0.1},
+      {"claude-sonnet-5-6", cache_read(million), 0.1},
       {"claude-sonnet-4-5", input(million), 3.0},
       {"claude-haiku-5-5", input(100'000), 0.01},
       {"claude-haiku-5-5", input(100'001), 0.0500005},
@@ -561,6 +564,14 @@ void test_price_row_branches() {
   expect(input_rate("sonnet-5.5") == 2.0, "sonnet 5.5 dotted");
   expect(walker::price_row("sonnet-5.5", 0).cache_read_multiplier == 0.05, "sonnet 5.5 read multiplier");
   expect(walker::price_row("sonnet-5-5", 0).cache_read_multiplier == 0.05, "sonnet 5-5 read multiplier");
+  for (const char *model : {"claude-opus-5.6", "claude-opus-5-6-20261201", "claude-opus-5-6[1m]"}) {
+    expect(input_rate(model) == 4.0, model);
+    expect(walker::price_row(model, 0).cache_read_multiplier == 0.05, model);
+  }
+  for (const char *model : {"claude-sonnet-5.6", "claude-sonnet-5-6-20261201", "claude-sonnet-5-6[1m]"}) {
+    expect(input_rate(model) == 2.0, model);
+    expect(walker::price_row(model, 0).cache_read_multiplier == 0.05, model);
+  }
   expect(walker::price_row("sonnet-5[1m]", 0).input_rate == 2.0, "sonnet-5 then bracket");
   expect(walker::price_row("sonnet-5-20260101", 0).input_rate == 2.0, "sonnet-5 then dash");
   expect(walker::price_row("sonnet-5\n", 0).input_rate == 2.0, "sonnet-5 before final newline");
