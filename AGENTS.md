@@ -108,8 +108,9 @@ If you change a fixture, regenerate the expected files via the matching
 
 ## Linting / static analysis
 
-CI runs `ruff check --no-cache .`, module-scoped `golangci-lint` in `go/`, and
-`aislop ci .` independently of the Linux and Windows test jobs, which wait only
+CI runs `ruff check --no-cache .`, module-scoped `golangci-lint` in `go/`,
+`aislop ci .`, and `cargo clippy --locked --all-targets -- -D warnings` in
+`rust/` independently of the Linux and Windows test jobs, which wait only
 for implementation selection. The per-implementation commands below remain the
 deeper language-specific checks:
 

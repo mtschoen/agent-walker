@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestPaceHourlyParseArguments(t *testing.T) {
@@ -237,8 +236,9 @@ func TestPaceHourlyWalkAndRun(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("USERPROFILE", fakeHome)
-	currentEpoch := strconv.FormatInt(time.Now().Unix(), 10)
-	if exitCode := runPaceHourly([]string{"--win-start", currentEpoch, "--no-config"}); exitCode != 0 {
+	// 2100-01-01: a window start after any run's "now" yields one bucket
+	// without reading the clock here.
+	if exitCode := runPaceHourly([]string{"--win-start", "4102444800", "--no-config"}); exitCode != 0 {
 		t.Fatalf("runPaceHourly(default root and omitted --now) = %d; want 0", exitCode)
 	}
 }

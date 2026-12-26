@@ -89,6 +89,21 @@ jobs:
       - name: Run aislop quality gate
         run: node "$RUNNER_TEMP/aislop/dist/cli.js" ci .
 
+      # After the aislop gate, so Rust on PATH does not change which analyzers
+      # aislop finds.
+      - name: Put the baked Rust on PATH
+        shell: bash
+        run: |
+          bash ci/baked-toolchain.sh rust
+          grep -qx "rust=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake rust" >&2; exit 1; }
+
+      # Wall-clock bans from rust/clippy.toml (issue 148).
+      - name: Run Rust lint
+        working-directory: rust
+        run: |
+          cargo clippy --version
+          cargo clippy --locked --all-targets -- -D warnings
+
   detect-changes:
     name: Select implementations
     runs-on: ubuntu-latest

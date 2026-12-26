@@ -1,0 +1,18 @@
+# Wall-clock bans for Go tests (agent-walker issue 148): tests must not depend
+# on real time. Production files may read the clock.
+version: "2"
+
+linters:
+  enable:
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.(Now|Sleep|After|Since)$
+          msg: "tests must not rely on wall-clock time: inject the clock or pass --now; see issue 148"
+  exclusions:
+    rules:
+      - path-except: _test\.go$
+        linters:
+          - forbidigo
