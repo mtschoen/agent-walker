@@ -1206,7 +1206,7 @@ void test_decimal_number_grammar() {
   for (const char *text :
        {"", ".", "+", "-", "+-5", "-+5", "--5", "e5", ".e5", "1e", "1e+",
         "1e-", " 1", "1 ", "0x10", "0x1p3", "1_0", "nan", "inf", "-inf",
-        "infinity", "1.2.3", "1e5.0", "1e5e5", "1,5", "5d", "Ù¡"})
+        "infinity", "1.2.3", "1e5.0", "1e5e5", "1,5", "5d", "\xd9\xa1"})
     accepted += ph::is_decimal_number(text) ? 1 : 0;
   expect(accepted == 0, "the grammar rejects every non-decimal form");
 }

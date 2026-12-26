@@ -165,11 +165,13 @@ def discover(root: Path) -> list[tuple[tuple, Path]]:
             found.append((("antigravity", directory.name), transcript))
         for parent in sorted(directory.glob("*.jsonl")):
             found.append(((directory.name, parent.stem), parent))
-            subagents = directory / parent.stem / "subagents"
-            for agent in sorted(subagents.glob("agent-*.jsonl")):
-                found.append(
-                    ((directory.name, parent.stem, agent.stem[len("agent-") :]), agent)
-                )
+        # A subagent needs no parent beside it: the parent may come from
+        # another root (SPEC "Discovery").
+        for agent in sorted(directory.glob("*/subagents/agent-*.jsonl")):
+            session_id = agent.parent.parent.name
+            found.append(
+                ((directory.name, session_id, agent.stem[len("agent-") :]), agent)
+            )
     return found
 
 
@@ -559,14 +561,18 @@ def scenario_walk_order_subagent_names() -> Scenario:
 
 def scenario_walk_order_across_roots() -> Scenario:
     """One group whose subagent comes from the primary root and whose parent
-    comes from the extra root: the parent still walks first."""
+    comes from the extra root: the parent still walks first, and the turn only
+    the parentless subagent holds still counts."""
     scenario = Scenario("walk_order_across_roots")
     start = scenario.win_start
     scenario.add_flags("--extra-projects-root", "{root2}")
     scenario.has_second_root = True
     scenario.write(
         "proj/sess/subagents/agent-x.jsonl",
-        [claude_line(start + 100, SONNET_46, "wo-roots", 2)],
+        [
+            claude_line(start + 100, SONNET_46, "wo-roots", 2),
+            claude_line(start + 7300, SONNET_46, "wo-roots-subagent", 1),
+        ],
     )
     scenario.write(
         "proj/sess.jsonl",
