@@ -10,20 +10,29 @@
 {"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr10", "model": "claude-opus-4[1m]", "usage": {"input_tokens": 1000000}}}
 {"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr11", "model": "claude-opus-4-5", "usage": {"input_tokens": 1000000}}}
 {"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr12", "model": "claude-opus-4-8", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr13", "model": "claude-sonnet-5", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr14", "model": "claude-sonnet-5-5", "usage": {"cache_read_input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr15", "model": "claude-sonnet-5-6", "usage": {"cache_read_input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr16", "model": "claude-sonnet-4-5", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr17", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr18", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100001}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr19", "model": "claude-haiku-5-5", "usage": {"input_tokens": 1, "cache_read_input_tokens": 100000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr20", "model": "claude-3-5-haiku-20241022", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr21", "model": "claude-haiku-4-5", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr22", "model": "carbon-1", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr23", "model": "gemini-3.5-pro", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr24", "model": "gemini 3 pro", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr25", "model": "gemini-pro", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr26", "model": "neon", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr27", "model": "argon-2", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr28", "model": "gemini-3-flash", "usage": {"input_tokens": 1000000}}}
-{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr29", "model": "mystery-model", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr13", "model": "claude-opus-4.1", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr14", "model": "claude-opus-4.1-thinking", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr15", "model": "claude-opus-4-1-thinking", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr16", "model": "claude-opus-4-thinking", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr17", "model": "claude-opus-4.1-low", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr18", "model": "claude-opus-4.1-medium", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr19", "model": "claude-opus-4-1-high", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr20", "model": "claude-opus-4.5-thinking", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr21", "model": "claude-opus-4.6-high", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr22", "model": "claude-sonnet-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr23", "model": "claude-sonnet-5-5", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr24", "model": "claude-sonnet-5-6", "usage": {"cache_read_input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr25", "model": "claude-sonnet-4-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr26", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr27", "model": "claude-haiku-5-5", "usage": {"input_tokens": 100001}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr28", "model": "claude-haiku-5-5", "usage": {"input_tokens": 1, "cache_read_input_tokens": 100000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr29", "model": "claude-3-5-haiku-20241022", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr30", "model": "claude-haiku-4-5", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr31", "model": "carbon-1", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr32", "model": "gemini-3.5-pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr33", "model": "gemini 3 pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr34", "model": "gemini-pro", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr35", "model": "neon", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr36", "model": "argon-2", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr37", "model": "gemini-3-flash", "usage": {"input_tokens": 1000000}}}
+{"type": "assistant", "timestamp": "2026-05-10T11:30:00.000Z", "message": {"role": "assistant", "id": "pr38", "model": "mystery-model", "usage": {"input_tokens": 1000000}}}

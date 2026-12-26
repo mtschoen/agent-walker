@@ -93,8 +93,17 @@ fn bedrockVersionEnd(id: []const u8, position: usize) ?usize {
     return cursor;
 }
 
-/// The tail after `opus-4`:
-/// `(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`. Every optional group is
+/// `(?:-(?:thinking|low|medium|high))?(?:\[|$)`, starting at position.
+fn opus4End(id: []const u8, position: usize) bool {
+    var end = position;
+    for ([_][]const u8{ "-thinking", "-low", "-medium", "-high" }) |tier| {
+        if (std.mem.startsWith(u8, id[position..], tier)) end = position + tier.len;
+    }
+    return atEnd(id, end) or id[end] == '[';
+}
+
+/// The tail after `opus-4`: `(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?`
+/// followed by opus4End. Every optional group is
 /// tried both taken and skipped (regex backtracking); candidates hold the
 /// positions reachable after each stage.
 fn opus4Tail(id: []const u8, position: usize) bool {
@@ -102,7 +111,7 @@ fn opus4Tail(id: []const u8, position: usize) bool {
     var count: usize = 0;
     candidates[count] = position;
     count += 1;
-    if (std.mem.startsWith(u8, id[position..], "-1")) {
+    if (std.mem.startsWith(u8, id[position..], "-1") or std.mem.startsWith(u8, id[position..], ".1")) {
         candidates[count] = position + 2;
         count += 1;
     }
@@ -128,12 +137,13 @@ fn opus4Tail(id: []const u8, position: usize) bool {
     }
 
     for (candidates[0..count]) |at| {
-        if (atEnd(id, at) or id[at] == '[') return true;
+        if (opus4End(id, at)) return true;
     }
     return false;
 }
 
-/// `opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`
+/// `opus-4(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?
+/// (?:-(?:thinking|low|medium|high))?(?:\[|$)`
 fn isOpus4Exact(id: []const u8) bool {
     const stem = "opus-4";
     var from: usize = 0;
@@ -356,12 +366,13 @@ test "model ids longer than the stack buffer still price" {
 
 test "opus 4 matcher mirrors the regex" {
     const accepted = [_][]const u8{
-        "claude-opus-4",          "claude-opus-4-1",
-        "claude-opus-4-20250514", "claude-opus-4-1-20250805",
-        "claude-opus-4-1-v1:0",   "claude-opus-4@20250514",
-        "claude-opus-4[1m]",      "anthropic.claude-opus-4-20250514-v1:0",
-        "claude-opus-4-v2",       "claude-opus-4-5 claude-opus-4",
-        "claude-opus-4\n",
+        "claude-opus-4",            "claude-opus-4-1",
+        "claude-opus-4-20250514",   "claude-opus-4-1-20250805",
+        "claude-opus-4-1-v1:0",     "claude-opus-4@20250514",
+        "claude-opus-4[1m]",        "anthropic.claude-opus-4-20250514-v1:0",
+        "claude-opus-4-v2",         "claude-opus-4-5 claude-opus-4",
+        "claude-opus-4\n",          "claude-opus-4.1",
+        "claude-opus-4.1-thinking", "claude-opus-4-thinking",
     };
     for (accepted) |model| try std.testing.expect(isOpus4Exact(model));
     const rejected = [_][]const u8{
@@ -370,7 +381,8 @@ test "opus 4 matcher mirrors the regex" {
         "claude-opus-4-",                  "claude-opus-4-2025",
         "claude-opus-4-202505141",         "claude-opus-4-v",
         "claude-opus-4-v1:",               "claude-opus-4-1x",
-        "claude-opus-4-5 claude-opus-4-5",
+        "claude-opus-4-5 claude-opus-4-5", "claude-opus-4.5",
+        "claude-opus-4.10",                "claude-opus-4-thinkingx",
     };
     for (rejected) |model| try std.testing.expect(!isOpus4Exact(model));
 }

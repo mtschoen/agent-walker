@@ -125,6 +125,9 @@ func TestPriceRowBranchesAndMatchers(t *testing.T) {
 		"claude-opus-4-v2",
 		"claude-opus-4-5 claude-opus-4",
 		"claude-opus-4\n",
+		"claude-opus-4.1",
+		"claude-opus-4.1-thinking",
+		"claude-opus-4-thinking",
 	}
 	for _, model := range opus4Accepted {
 		if got := priceRow(model, 0).InputRate; got != 15.0 {
@@ -145,6 +148,9 @@ func TestPriceRowBranchesAndMatchers(t *testing.T) {
 		"claude-opus-4-1x",
 		"claude-opus-4-5 claude-opus-4-5",
 		"claude-opus-4\nx",
+		"claude-opus-4.5",
+		"claude-opus-4.10",
+		"claude-opus-4-thinkingx",
 	}
 	for _, model := range opus4Rejected {
 		if got := priceRow(model, 0).InputRate; got == 15.0 {

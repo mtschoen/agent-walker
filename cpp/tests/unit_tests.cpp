@@ -598,13 +598,15 @@ void test_opus4_matcher() {
         "claude-opus-4-1-20250805", "claude-opus-4-1-v1:0",
         "claude-opus-4@20250514", "claude-opus-4[1m]",
         "anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4-v2",
-        "claude-opus-4-5 claude-opus-4", "claude-opus-4\n"})
+        "claude-opus-4-5 claude-opus-4", "claude-opus-4\n",
+        "claude-opus-4.1", "claude-opus-4.1-thinking", "claude-opus-4-thinking"})
     expect(is_opus4(accepted), accepted);
   for (const char *rejected :
        {"claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-1-5",
         "claude-opus-40", "claude-opus-4-", "claude-opus-4-2025",
         "claude-opus-4-202505141", "claude-opus-4-v", "claude-opus-4-v1:",
-        "claude-opus-4-1x", "claude-opus-4-5 claude-opus-4-5"})
+        "claude-opus-4-1x", "claude-opus-4-5 claude-opus-4-5",
+        "claude-opus-4.5", "claude-opus-4.10", "claude-opus-4-thinkingx"})
     expect(!is_opus4(rejected), rejected);
 }
 

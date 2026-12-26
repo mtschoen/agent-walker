@@ -47,7 +47,10 @@ VERSION_PRICES = (
     (ascii_pattern(r"(fable|mythos)-5[-.]1"), 10.0, 50.0, 0.025),
     (ascii_pattern(r"opus-5[-.][56]"), 4.0, 20.0, 0.05),
     (
-        ascii_pattern(r"opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)"),
+        ascii_pattern(
+            r"opus-4(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?"
+            r"(?:-(?:thinking|low|medium|high))?(?:\[|$)"
+        ),
         15.0,
         75.0,
         CACHE_READ_MULTIPLIER,

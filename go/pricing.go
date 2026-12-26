@@ -78,7 +78,8 @@ func (target *lenientCount) UnmarshalJSON(raw []byte) error {
 var (
 	// RE2 `$` matches only at end-of-text; `\n?$` matches end-of-text or right
 	// before a final trailing newline, matching Python re `$` and C++ at_end.
-	opus4ExactPattern = regexp.MustCompile(`opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|\n?$)`)
+	opus4ExactPattern = regexp.MustCompile(`opus-4(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?` +
+		`(?:-(?:thinking|low|medium|high))?(?:\[|\n?$)`)
 	// RE2 `\s` excludes vertical tab `\v`; `[\s\v-]` matches ASCII whitespace + `-`.
 	geminiProPattern = regexp.MustCompile(`gemini[\s\v-]*(?:\d+(?:\.\d+)?[\s\v-]*)?pro`)
 

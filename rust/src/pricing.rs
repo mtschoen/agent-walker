@@ -16,8 +16,11 @@ const MAXIMUM_CACHED_MODELS: usize = 1024;
 const MAXIMUM_CACHED_MODEL_BYTES: usize = 256;
 
 static OPUS_FOUR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"opus-4(?:-1)?(?:[-@][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?(?:\[|\n?\z)")
-        .expect("Opus 4 pattern")
+    Regex::new(concat!(
+        r"opus-4(?:[-.]1)?(?:[-@][0-9]{8})?(?:-v[0-9]+(?::[0-9]+)?)?",
+        r"(?:-(?:thinking|low|medium|high))?(?:\[|\n?\z)",
+    ))
+    .expect("Opus 4 pattern")
 });
 static SONNET_FIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"sonnet-5(?:-|\[|\n?\z)").expect("Sonnet 5 pattern"));

@@ -423,9 +423,11 @@ the lowercased model id; first match wins, in this order:
 | 16 | anything else (sonnet default) | 3.0 | 15.0 | 0.10 |
 
 - Row 4 is the regex
-  `opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`: `opus-4`, optional
-  `-1`, optional date suffix, optional Bedrock version suffix, then `[` or end
-  of string. `opus-4-5`, `opus-4-6` and later must not match it.
+  `opus-4(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:-(?:thinking|low|medium|high))?(?:\[|$)`:
+  `opus-4`, optional `-1` or `.1`, optional date suffix, optional Bedrock
+  version suffix, optional tier word (as in Antigravity ids such as
+  `claude-opus-4.1-thinking`), then `[` or end of string. `opus-4-5`,
+  `opus-4-6` and later must not match it.
 - Row 10's third form is the regex
   `gemini[\s-]*(?:\d+(?:\.\d+)?[\s-]*)?pro`.
 - Implementations without a regex engine on this path (C++, Zig) hand-write

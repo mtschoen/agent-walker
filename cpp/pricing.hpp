@@ -121,15 +121,27 @@ inline size_t bedrock_version_end(std::string_view id, size_t pos) {
     return cursor;
 }
 
-// The tail after `opus-4`:
-// `(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`. Every optional group is
+// `(?:-(?:thinking|low|medium|high))?(?:\[|$)`, starting at pos.
+inline bool opus_4_end(std::string_view id, size_t pos) {
+    for (std::string_view tier : {"-thinking", "-low", "-medium", "-high"}) {
+        if (id.substr(pos, tier.size()) == tier) {
+            pos += tier.size();
+            break;
+        }
+    }
+    return at_end(id, pos) || id[pos] == '[';
+}
+
+// The tail after `opus-4`: `(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?`
+// followed by opus_4_end. Every optional group is
 // tried both taken and skipped (regex backtracking); candidates hold the
 // positions reachable after each stage.
 inline bool opus_4_tail(std::string_view id, size_t pos) {
     std::array<size_t, 8> candidates{};
     size_t count = 0;
     candidates[count++] = pos;
-    if (id.substr(pos, 2) == "-1") candidates[count++] = pos + 2;
+    if (id.substr(pos, 2) == "-1" || id.substr(pos, 2) == ".1")
+        candidates[count++] = pos + 2;
 
     size_t after_dash_one = count;
     for (size_t index = 0; index < after_dash_one; ++index) {
@@ -150,13 +162,13 @@ inline bool opus_4_tail(std::string_view id, size_t pos) {
     }
 
     for (size_t index = 0; index < count; ++index) {
-        size_t at = candidates[index];
-        if (at_end(id, at) || id[at] == '[') return true;
+        if (opus_4_end(id, candidates[index])) return true;
     }
     return false;
 }
 
-// `opus-4(?:-1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?(?:\[|$)`
+// `opus-4(?:[-.]1)?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?
+// (?:-(?:thinking|low|medium|high))?(?:\[|$)`
 inline bool is_opus_4_exact(std::string_view id) {
     constexpr std::string_view stem = "opus-4";
     for (size_t at = id.find(stem); at != std::string_view::npos;
