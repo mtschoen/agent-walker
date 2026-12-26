@@ -17,6 +17,8 @@
 #include "../pace_hourly.cpp"
 #include "../search.cpp"
 
+#include "test_timing.hpp"
+
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -1925,52 +1927,52 @@ void test_search_line_anchor_adapter() {
 } // namespace
 
 int main() {
-  test_effective_workers();
-  test_lenient_count();
-  test_price_rows();
-  test_price_row_branches();
-  test_opus4_matcher();
-  test_gemini_pro_matcher();
-  test_prompt_tokens_and_saturation();
-  test_parse_usage();
-  test_model_selection();
-  test_read_turn_planner_response();
-  test_read_turn_claude_message();
-  test_discover_antigravity_brain();
-  test_antigravity_marker_names();
-  test_antigravity_probe_skips_marker_free_slugs();
-  test_pool_for_model();
-  test_pace_hourly_parse_args();
-  test_pace_hourly_buckets_and_output();
-  test_pace_hourly_walk();
-  test_read_turn_rejects_incomplete_lines();
-  test_incomplete_line_does_not_claim_its_id();
-  test_decimal_number_grammar();
-  test_pace_hourly_underflow_and_overflow();
-  test_group_walk_order();
-  test_parse_iso8601_separators();
-  test_read_environment_variable();
-  test_nudge_to_whitespace_bounds();
-  test_codex_scan_messages();
-  test_codex_discovery();
-  test_cwd_windows_and_posix_matching();
-  test_cwd_git_bash_and_unc();
-  test_cwd_case_folding();
-  test_cwd_relative_and_errors();
-  test_cwd_directory_selection();
-  test_search_regex_anchors_and_multiline();
-  test_search_line_anchor_adapter();
-  test_archive_name_classification();
-  test_archive_root_expansion_is_sorted();
-  test_load_transcript_inflates_and_rejects();
-  test_beacons_tail_edges();
-  test_beacons_fast_path_and_fallbacks();
-  test_beacons_fast_path_decoy_counts();
+  RUN_TEST(test_effective_workers);
+  RUN_TEST(test_lenient_count);
+  RUN_TEST(test_price_rows);
+  RUN_TEST(test_price_row_branches);
+  RUN_TEST(test_opus4_matcher);
+  RUN_TEST(test_gemini_pro_matcher);
+  RUN_TEST(test_prompt_tokens_and_saturation);
+  RUN_TEST(test_parse_usage);
+  RUN_TEST(test_model_selection);
+  RUN_TEST(test_read_turn_planner_response);
+  RUN_TEST(test_read_turn_claude_message);
+  RUN_TEST(test_discover_antigravity_brain);
+  RUN_TEST(test_antigravity_marker_names);
+  RUN_TEST(test_antigravity_probe_skips_marker_free_slugs);
+  RUN_TEST(test_pool_for_model);
+  RUN_TEST(test_pace_hourly_parse_args);
+  RUN_TEST(test_pace_hourly_buckets_and_output);
+  RUN_TEST(test_pace_hourly_walk);
+  RUN_TEST(test_read_turn_rejects_incomplete_lines);
+  RUN_TEST(test_incomplete_line_does_not_claim_its_id);
+  RUN_TEST(test_decimal_number_grammar);
+  RUN_TEST(test_pace_hourly_underflow_and_overflow);
+  RUN_TEST(test_group_walk_order);
+  RUN_TEST(test_parse_iso8601_separators);
+  RUN_TEST(test_read_environment_variable);
+  RUN_TEST(test_nudge_to_whitespace_bounds);
+  RUN_TEST(test_codex_scan_messages);
+  RUN_TEST(test_codex_discovery);
+  RUN_TEST(test_cwd_windows_and_posix_matching);
+  RUN_TEST(test_cwd_git_bash_and_unc);
+  RUN_TEST(test_cwd_case_folding);
+  RUN_TEST(test_cwd_relative_and_errors);
+  RUN_TEST(test_cwd_directory_selection);
+  RUN_TEST(test_search_regex_anchors_and_multiline);
+  RUN_TEST(test_search_line_anchor_adapter);
+  RUN_TEST(test_archive_name_classification);
+  RUN_TEST(test_archive_root_expansion_is_sorted);
+  RUN_TEST(test_load_transcript_inflates_and_rejects);
+  RUN_TEST(test_beacons_tail_edges);
+  RUN_TEST(test_beacons_fast_path_and_fallbacks);
+  RUN_TEST(test_beacons_fast_path_decoy_counts);
 #ifndef _WIN32
-  test_beacons_probe_error_falls_back();
-  test_entry_mtime_before_dangling_symlink();
-  test_discover_groups_unreadable_dirs();
-  test_unreadable_transcripts();
+  RUN_TEST(test_beacons_probe_error_falls_back);
+  RUN_TEST(test_entry_mtime_before_dangling_symlink);
+  RUN_TEST(test_discover_groups_unreadable_dirs);
+  RUN_TEST(test_unreadable_transcripts);
 #endif
   if (failures != 0) {
     std::fprintf(stderr, "%d test(s) FAILED\n", failures);

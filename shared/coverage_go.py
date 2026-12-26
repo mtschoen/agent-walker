@@ -6,8 +6,21 @@ import os
 import shutil
 from pathlib import Path
 
-from coverage_common import GO_DIR, Result, have, run, run_conformance
+from coverage_common import (
+    GO_DIR,
+    JUNIT_DIRECTORY_ENV,
+    Result,
+    have,
+    run,
+    run_conformance,
+)
 from coverage_schedule import phase, say, warn
+from native_junit import go_cases, go_output_text, write_report
+
+
+def json_flags(env: dict[str, str]) -> list[str]:
+    """``-json`` only when timings are wanted: it is where the times come from."""
+    return ["-json"] if env.get(JUNIT_DIRECTORY_ENV) else []
 
 
 def cov_go() -> Result | None:
@@ -36,6 +49,7 @@ def cov_go() -> Result | None:
                 "test",
                 "-count=1",
                 "-cover",
+                *json_flags(env),
                 "./...",
                 "-args",
                 f"-test.gocoverdir={unitdir}",
@@ -44,11 +58,12 @@ def cov_go() -> Result | None:
             env=env,
             check=False,
         )
+    write_report(env, "go", go_cases(test_proc.stdout))
     if test_proc.returncode != 0:
         ok = False
         failed += 1
         warn("[coverage] go: go test FAILED:")
-        warn((test_proc.stdout or "")[-2000:])
+        warn(go_output_text(test_proc.stdout or "")[-2000:])
     else:
         passed += 1
     # Merge integration + unit coverage by passing both dirs to textfmt.

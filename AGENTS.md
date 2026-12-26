@@ -207,7 +207,12 @@ Per-impl mechanism (see module docstring for detail):
 
 `--junit-dir DIR` writes `DIR/conformance-<lang>.junit.xml` (or, on the harness
 alone, `conformance.py --junit-xml <path>`): one testcase per check function and
-implementation. `test-linux` uses it on pushes to `main` to upload CI timings.
+implementation. `coverage.py --junit-dir` also writes `DIR/unit-<lang>.junit.xml`
+for the Rust, C++ and Go unit tests, converted by `shared/native_junit.py` from
+the same runs coverage already makes. Go and C++ report a time per test. Stable
+Rust has no per-test time, so each Rust test binary is one timed case and only
+failed or skipped tests get (untimed) cases of their own. Zig unit tests are not
+reported. `test-linux` uses the flag on pushes to `main` to upload CI timings.
 
 `WALKER_BIN_<LANG>` env vars (honored by `conformance.find_binary`) point
 the harness at the instrumented builds without clobbering release binaries

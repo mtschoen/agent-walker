@@ -29,7 +29,8 @@ Usage:
     python shared/coverage.py [rust cpp go zig] [--baseline rust=99.6,...]
                               [--sequential | --jobs N] [--junit-dir DIR]
 
---junit-dir writes DIR/conformance-<lang>.junit.xml for each language's run.
+--junit-dir writes DIR/conformance-<lang>.junit.xml for each language's run,
+and DIR/unit-<lang>.junit.xml for the Rust, C++ and Go unit tests.
 
 Languages run concurrently by default (one worker each); each language's
 output is printed as one block, in request order, with per-phase timings.

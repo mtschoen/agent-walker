@@ -9,6 +9,7 @@ import sys
 from coverage_common import CPP_DIR, Result, have, run, run_conformance
 from coverage_llvm import accumulate_region_lines, summarize_lines
 from coverage_schedule import phase, say, warn
+from native_junit import cpp_cases, write_report
 
 _FETCHCONTENT_SOURCE_VARIABLES = (
     ("WALKER_ZSTD_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_ZSTD"),
@@ -103,6 +104,7 @@ def cov_cpp() -> Result | None:
     # same per-line counts via the extra -object below.
     with phase("unit tests"):
         test_proc = run([str(test_binary)], env=env, check=False)
+    write_report(env, "cpp", cpp_cases(test_proc.stderr))
     if test_proc.returncode != 0:
         ok = False
         failed += 1

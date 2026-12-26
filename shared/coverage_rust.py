@@ -8,6 +8,7 @@ import sys
 from coverage_common import RUST_DIR, Result, have, run, run_conformance
 from coverage_llvm import llvm_lines_excluding_tests
 from coverage_schedule import phase, say, warn
+from native_junit import rust_cases, write_report
 
 
 def _rust_test_module_starts() -> dict[str, int]:
@@ -88,6 +89,7 @@ def cov_rust() -> Result | None:
             env=env,
             check=False,
         )
+    write_report(env, "rust", rust_cases(test_proc.stdout, test_proc.stderr))
     if test_proc.returncode != 0:
         ok = False
         failed += 1
