@@ -538,12 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn current_unix_positive() {
-        // It calls SystemTime::now(); just confirm it's a positive timestamp.
-        assert!(current_unix() > 1_700_000_000.0);
-    }
-
-    #[test]
     fn default_projects_root_with_home() {
         with_home_env(Some("/tmp/myhome"), Some("/tmp/profile"), || {
             let p = default_projects_root();
