@@ -161,6 +161,67 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "searched")
 
+    @unittest.skipUnless(os.name == "nt", "exercises cmd.exe batch transfer")
+    def test_windows_installer_continues_past_batch_shim_build_tools(self) -> None:
+        # A batch file run without `call` never returns, so a `cmake`, `go` or
+        # `cargo` shim would abandon its build routine partway.
+        script = (ROOT / "install.bat").read_text(encoding="utf-8")
+        builders = script[script.index("\n:build_cpp\n") :]
+        system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+        cases = (
+            ("cpp", "cmake", "cpp\\build\\walker.exe", ["cmake -S", "cmake --build"]),
+            ("go", "go", "go\\walker.exe", ["go build"]),
+            ("rust", "cargo", "rust\\target\\release\\walker.exe", ["cargo build"]),
+        )
+        for language, tool, binary, expected_calls in cases:
+            with self.subTest(language=language):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    tools = root / "tools"
+                    tools.mkdir()
+                    (tools / f"{tool}.bat").write_text(
+                        f'@>>"%STUB_LOG%" echo {tool} %1\n@exit /b 0\n',
+                        encoding="utf-8",
+                    )
+                    built = root.joinpath(*binary.split("\\"))
+                    built.parent.mkdir(parents=True)
+                    built.write_bytes(b"")
+                    harness = root / "harness.bat"
+                    harness.write_text(
+                        f"@echo off\ncall :build_{language}\n"
+                        "echo %WALKER_BIN%\nexit /b 0\n" + builders,
+                        encoding="utf-8",
+                    )
+                    log = root / "calls.log"
+                    completed = run_captured(
+                        [str(system32 / "cmd.exe"), "/d", "/c", str(harness)],
+                        env={
+                            **os.environ,
+                            "PATH": f"{tools}{os.pathsep}{system32}",
+                            "STUB_LOG": str(log),
+                            "WALKER_BIN": "",
+                        },
+                        cwd=str(root),
+                        timeout=HANG_GUARD_SECONDS,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout.strip(), binary)
+                    self.assertEqual(
+                        log.read_text(encoding="utf-8").splitlines(), expected_calls
+                    )
+
+    def test_windows_installer_calls_each_build_tool(self) -> None:
+        # The behaviour test above needs cmd.exe; this holds on every host.
+        script = (ROOT / "install.bat").read_text(encoding="utf-8")
+
+        for expected in (
+            "\ncall cmake -S cpp ",
+            "\ncall cmake --build ",
+            "\ncall go build ",
+            "\ncall cargo build ",
+        ):
+            self.assertIn(expected, script)
+
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_discovers_an_absolute_supported_python(self) -> None:
         cases = (

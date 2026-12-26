@@ -133,8 +133,8 @@ REM Only the caller, once every impl has been tried, treats that as an error.
 
 :build_cpp
 where cmake >nul 2>&1 || goto :eof
-cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release || goto :eof
-cmake --build cpp\build --config Release -j || goto :eof
+call cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release || goto :eof
+call cmake --build cpp\build --config Release -j || goto :eof
 for %%f in (cpp\build\Release\walker.exe cpp\build\walker.exe) do (
     if exist "%%f" (
         set "WALKER_BIN=%%f"
@@ -150,7 +150,7 @@ where go >nul 2>&1 || goto :eof
 REM CGO off so the pure-Go linker is used -- no system C compiler required.
 pushd go
 set "CGO_ENABLED=0"
-go build -o walker.exe .
+call go build -o walker.exe .
 set "GO_RC=%ERRORLEVEL%"
 popd
 if not "%GO_RC%"=="0" goto :eof
@@ -165,7 +165,7 @@ where cargo >nul 2>&1 || goto :eof
 REM rustc shells out to a system linker (MSVC link.exe, or gcc under MinGW). If
 REM none is installed cargo fails here and we fall through with WALKER_BIN unset.
 pushd rust
-cargo build --release
+call cargo build --release
 set "RUST_RC=%ERRORLEVEL%"
 popd
 if not "%RUST_RC%"=="0" goto :eof
