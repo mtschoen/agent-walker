@@ -18,8 +18,8 @@ switching the status line over to it is separate work:
 3. **Pace mode** (`pace-hourly`): `walker pace-hourly --win-start T [--now T]
    [--pool gemini|3p]` emits hourly USD buckets since the window start. It
    prices Claude turns and Antigravity (`PLANNER_RESPONSE`) turns with the
-   shared price model. Antigravity turns are counted only when the caller
-   adds `~/.gemini/antigravity/brain` as an extra projects root.
+   shared price model. `~/.gemini/antigravity/brain` is a default root when
+   `--projects-root` is omitted.
 
 Two auxiliary subcommands round out the native tool (not used by the status
 line): `events` (one NDJSON line per assistant turn, feeds the `/spend`

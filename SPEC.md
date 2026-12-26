@@ -135,7 +135,10 @@ not exist.
 Every subcommand walks an effective set of project roots assembled as:
 
 1. **Primary root.** From `--projects-root <path>` if given, else
-   `~/.claude/projects`.
+   `~/.claude/projects`. When `--projects-root` is omitted, the Antigravity
+   brain folder `~/.gemini/antigravity/brain` is added directly after it if
+   the directory exists, and skipped silently otherwise. Search has no use
+   for this root.
 2. **CLI extras.** Zero or more `--extra-projects-root <path>` flags.
 3. **Config extras.** Read from `~/.claude/walker-roots.json` unless
    `--no-config` is passed.
@@ -169,8 +172,9 @@ archive roots come last.
 
 ### Home directory
 
-`~` in both the default primary root (`~/.claude/projects`) and the config
-path (`~/.claude/walker-roots.json`) resolves identically across subcommands:
+`~` in the default roots (`~/.claude/projects`, the Antigravity brain folder,
+the archive root) and in the config path (`~/.claude/walker-roots.json`)
+resolves identically across subcommands:
 
 - **Windows:** `USERPROFILE`, falling back to `HOME`. `USERPROFILE` is the
   canonical Windows home; `HOME` is frequently unset, or set by git-bash to a
@@ -354,10 +358,10 @@ and, in `pace-hourly`, nothing to carry forward prices at the default row
 
 **Where Antigravity transcripts live.** Antigravity writes each conversation
 to `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
-No default root reaches that directory: a caller that wants Antigravity turns
-adds `~/.gemini/antigravity/brain` as an extra projects root, with
-`--extra-projects-root` or a `walker-roots.json` entry. Without it,
-`pace-hourly --pool gemini` reports all zeros.
+`~/.gemini/antigravity/brain` is a default root (see "## Roots"), so `cost`,
+`events` and `pace-hourly` count these turns with no root flags. With an
+explicit `--projects-root`, a caller that wants them adds the brain folder
+with `--extra-projects-root` or a `walker-roots.json` entry.
 
 ## Pricing
 
@@ -1163,6 +1167,9 @@ bucket boundaries, the bucket limit, dedup, the in-group walk order, the
 id-marking order, line shapes, model carry-forward, Antigravity directories
 and step ids, the `--pool` filter, multi-root and empty roots.
 Price fixtures cover every row of the Pricing table.
+
+The default Antigravity root is checked against a scratch home built at run
+time (`shared/conformance_antigravity_root.py`).
 
 Archive fixtures live under `shared/corpus/cost_archive/<scenario>/` and
 `shared/corpus/search_archive/<scenario>/`. Each scenario holds a `live/`

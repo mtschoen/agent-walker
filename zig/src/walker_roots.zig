@@ -146,6 +146,14 @@ pub fn readTaggedExtraRootsFromConfig(alloc: Allocator) ![]TranscriptRoot {
     return out.toOwnedSlice(alloc);
 }
 
+pub fn defaultAntigravityRoot(alloc: Allocator) ![]const u8 {
+    if (main.homeDir(alloc)) |home| {
+        defer alloc.free(home);
+        return std.fmt.allocPrint(alloc, "{s}{c}.gemini{c}antigravity{c}brain", .{ home, PATH_SEP, PATH_SEP, PATH_SEP });
+    }
+    return alloc.dupe(u8, ".gemini/antigravity/brain");
+}
+
 pub fn defaultQwenRoot(alloc: Allocator) ![]const u8 {
     if (main.homeDir(alloc)) |home| {
         defer alloc.free(home);
@@ -360,6 +368,14 @@ pub fn resolveRoots(
     const Entry = struct { path: []const u8, is_primary: bool, from_archive: bool };
     var combined: std.ArrayList(Entry) = .empty;
     try combined.append(alloc, .{ .path = primary, .is_primary = true, .from_archive = false });
+    // The implicit Antigravity root, silent when absent. Search has its own
+    // resolver and ignores Antigravity transcripts.
+    if (!primary_explicit) {
+        const brain = try defaultAntigravityRoot(alloc);
+        if (isExistingDir(alloc, brain)) {
+            try combined.append(alloc, .{ .path = brain, .is_primary = false, .from_archive = false });
+        }
+    }
     for (cli_extras) |p| {
         try combined.append(alloc, .{ .path = p, .is_primary = false, .from_archive = false });
     }

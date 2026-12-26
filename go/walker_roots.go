@@ -179,6 +179,10 @@ func defaultKimiRoot() string {
 	return filepath.Join(homeDirectory(), ".kimi-code")
 }
 
+func defaultAntigravityRoot() string {
+	return filepath.Join(homeDirectory(), ".gemini", "antigravity", "brain")
+}
+
 func defaultCodexRoot() string {
 	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
 		return filepath.Join(codexHome, "sessions")
@@ -272,6 +276,14 @@ func ResolveRoots(primary string, primaryExplicit bool, cliExtras, cliArchives [
 	}
 	config := configRootsByFormat(readConfig)
 	combined := []candidate{{path: primary, isPrimary: true, fromArchive: false}}
+	// The implicit Antigravity root, silent when absent. Search has its own
+	// resolver and ignores Antigravity transcripts.
+	if !primaryExplicit {
+		brain := defaultAntigravityRoot()
+		if info, err := os.Stat(brain); err == nil && info.IsDir() {
+			combined = append(combined, candidate{path: brain})
+		}
+	}
 	for _, p := range cliExtras {
 		combined = append(combined, candidate{path: p, fromArchive: false})
 	}

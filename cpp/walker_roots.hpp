@@ -198,6 +198,11 @@ inline fs::path default_kimi_root() {
   return fs::path(".kimi-code");
 }
 
+inline fs::path default_antigravity_root() {
+  return fs::path(home_directory().value_or("")) / ".gemini" / "antigravity" /
+         "brain";
+}
+
 inline fs::path default_codex_root() {
   if (auto codex_home = read_environment_variable("CODEX_HOME");
       codex_home && !codex_home->empty())
@@ -272,6 +277,14 @@ resolve_roots(const std::optional<fs::path> &primary,
 
   std::vector<ResolvedRoot> all;
   all.push_back({primary.value_or(default_projects_root()), false});
+  // The implicit Antigravity root, silent when absent. Search has its own
+  // resolver and ignores Antigravity transcripts.
+  if (!primary_explicit) {
+    fs::path brain = default_antigravity_root();
+    std::error_code brain_ec;
+    if (fs::is_directory(brain, brain_ec))
+      all.push_back({std::move(brain), false});
+  }
   for (const auto &path : cli_extras)
     all.push_back({path, false});
   for (const auto &path : config.claude_code)

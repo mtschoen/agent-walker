@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, overload
 
+import conformance_antigravity_root
 import conformance_junit
 import conformance_long_inputs
 from generate_search_corpus import (
@@ -5344,6 +5345,10 @@ def check_search_unicode_line_separators(lang: str, binary: Path) -> bool:
         return native_ok and wrapper_ok
 
 
+def check_antigravity_default_root(lang: str, binary: Path) -> bool:
+    return conformance_antigravity_root.check(lang, binary, run_walker_process)
+
+
 def check_long_inputs(lang: str, binary: Path) -> bool:
     return conformance_long_inputs.check(lang, binary, run_walker_process)
 
@@ -5390,6 +5395,7 @@ CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
     (check_archive_dedup_and_subcommands, False),
     (check_search_tool_blocks_rich, False),
     (check_home_fallbacks, True),
+    (check_antigravity_default_root, False),
 )
 
 WORKERS_ENV = "WALKER_CONFORMANCE_WORKERS"

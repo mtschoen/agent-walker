@@ -162,6 +162,15 @@ pub(crate) fn default_kimi_root() -> PathBuf {
         .join(".kimi-code")
 }
 
+pub(crate) fn default_antigravity_root() -> PathBuf {
+    home_directory()
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".gemini")
+        .join("antigravity")
+        .join("brain")
+}
+
 pub(crate) fn default_codex_root() -> PathBuf {
     if let Some(codex_home) = std::env::var_os("CODEX_HOME") {
         if !codex_home.is_empty() {
@@ -240,6 +249,14 @@ pub fn resolve_roots(
         true,
         false,
     )];
+    // The implicit Antigravity root, silent when absent. Search has its own
+    // resolver and ignores Antigravity transcripts.
+    if !primary_explicit {
+        let brain = default_antigravity_root();
+        if brain.is_dir() {
+            combined.push((brain, false, false));
+        }
+    }
     for path in cli_extras {
         combined.push((path.clone(), false, false));
     }

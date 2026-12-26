@@ -45,7 +45,8 @@ OpenCode as unavailable rather than substituting Python's potentially
 backtracking regex engine.
 
 The walker reads a configurable set of project roots (default
-`~/.claude/projects` plus any extras listed in `~/.claude/walker-roots.json`).
+`~/.claude/projects` plus any extras listed in `~/.claude/walker-roots.json`;
+cost, events and pace-hourly also read the Antigravity brain folder, see below).
 Search also includes `$CODEX_HOME/sessions` when `CODEX_HOME` is non-empty (otherwise
 `~/.codex/sessions`) and accepts tagged Codex
 roots in that config, so the same subscription used from multiple machines can
@@ -53,11 +54,11 @@ be aggregated by the host that has filesystem access to all of them. See
 "Multi-host setup" below and the `## Roots` section in [`SPEC.md`](SPEC.md).
 
 Antigravity writes its transcripts to
-`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`, and
-no default root reaches them. To count Antigravity turns, add the brain
-directory as an extra projects root, either per call with
-`--extra-projects-root ~/.gemini/antigravity/brain` or as a
-`walker-roots.json` entry; without it `pace-hourly --pool gemini` reports zeros.
+`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
+The brain folder is a default root, so `cost`, `events` and `pace-hourly` count
+those turns with no root flags. An explicit `--projects-root` leaves it out;
+add it back with `--extra-projects-root ~/.gemini/antigravity/brain` or a
+`walker-roots.json` entry.
 
 Native search accepts `--transcript-format claude-code|codex|qwen-code|kimi-code` to select a provider
 before discovery, counts, and limits. Codex search supports current
