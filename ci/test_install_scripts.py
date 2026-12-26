@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -160,6 +161,41 @@ class InstallScriptTests(unittest.TestCase):
             )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "searched")
+
+    @unittest.skipUnless(os.name == "nt", "exercises Git Bash argument conversion")
+    def test_search_wrapper_passes_the_query_unconverted_from_git_bash(self) -> None:
+        # Git Bash rewrites slash-bearing arguments to Windows paths when it
+        # starts a native program, which would change the text searched for.
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("git is not available")
+        usr_bins = [parent / "usr" / "bin" for parent in Path(git).parents]
+        usr_bin = next(
+            (path for path in usr_bins if (path / "bash.exe").is_file()), None
+        )
+        if usr_bin is None:
+            self.skipTest("Git Bash is not available")
+        # "/c" is also how the script's own directory starts under Git Bash.
+        arguments = ["--query", "/c", "--query=/wrap", "--query", "key=/tmp"]
+        interpreter = Path(sys.executable).as_posix()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_stub(
+                root / "tools" / "py",
+                f'[ "$1" = -3 ] && shift\nexec "{interpreter}" "$@"',
+            )
+            wrapper = root / "agent-walker-search"
+            shutil.copy(ROOT / "search" / "agent-walker-search.sh", wrapper)
+            (root / "agent-walker-search.py").write_text(
+                "import json, sys\nprint(json.dumps(sys.argv[1:]))", encoding="utf-8"
+            )
+            completed = run_captured(
+                [str(usr_bin / "bash.exe"), wrapper.as_posix(), *arguments],
+                env={**os.environ, "PATH": f"{root / 'tools'}{os.pathsep}{usr_bin}"},
+                timeout=HANG_GUARD_SECONDS,
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout), arguments)
 
     @unittest.skipUnless(os.name == "nt", "exercises cmd.exe batch transfer")
     def test_windows_installer_continues_past_batch_shim_build_tools(self) -> None:
