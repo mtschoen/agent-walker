@@ -137,6 +137,30 @@ class InstallScriptTests(unittest.TestCase):
             ],
         )
 
+    @unittest.skipUnless(os.name == "nt", "exercises cmd.exe batch transfer")
+    def test_batch_launcher_falls_back_from_a_batch_py_shim(self) -> None:
+        # A batch file run without `call` never returns, so a `py` shim that
+        # fails the version probe would end the launcher before the fallback.
+        command = Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "tools"
+            tools.mkdir()
+            (tools / "py.bat").write_text("@exit /b 1\n", encoding="utf-8")
+            (tools / "python.bat").write_text(
+                '@if "%~1"=="-c" exit /b 0\n@echo searched\n', encoding="utf-8"
+            )
+            wrapper = root / "agent-walker-search.bat"
+            shutil.copy(ROOT / "search" / "agent-walker-search.bat", wrapper)
+            completed = run_captured(
+                [str(command), "/d", "/c", str(wrapper)],
+                env={**os.environ, "PATH": str(tools)},
+                cwd=str(root),
+                timeout=HANG_GUARD_SECONDS,
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "searched")
+
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_discovers_an_absolute_supported_python(self) -> None:
         cases = (

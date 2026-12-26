@@ -362,9 +362,9 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
           Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
 
-      - name: Test build launcher failure reporting
+      - name: Test build and search launchers
         shell: pwsh
-        run: python -m unittest ci.test_build_windows -v
+        run: python -m unittest ci.test_build_windows ci.test_install_scripts -v
 
       - name: Build selected implementations (concurrently)
         # The builds are independent, so ci/build-windows.ps1 runs them at
