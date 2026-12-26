@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from shared.pricing_model import (
+    antigravity_selected_model,
+    apply_selected_model,
     cost_for,
     normalize_antigravity,
     pool_for_model,
@@ -176,6 +178,52 @@ class NormalizeAntigravityTests(unittest.TestCase):
                 entry = dict(self.ENTRY, step_index=step_index)
                 self.assertEqual(
                     normalize_antigravity(entry)["message"]["id"], expected
+                )
+
+
+def settings_change(target: str) -> dict:
+    return {
+        "type": "USER_INPUT",
+        "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting "
+        f"`Model Selection` from None to {target}",
+    }
+
+
+class AntigravityModelSelectionTests(unittest.TestCase):
+    def test_display_names_become_model_ids(self) -> None:
+        cases = (
+            ("Gemini 4 Hydrogen (Medium). More.", "gemini-4-hydrogen-medium"),
+            ("Gemini 3.5 Flash (High).", "gemini-3.5-flash-high"),
+            ("Orchestrator (Neon)\nMore.", "orchestrator-neon"),
+            ("Claude Opus 5.5", "claude-opus-5.5"),
+            ("None.", ""),
+            ("()", ""),
+            ("", ""),
+        )
+        for target, expected in cases:
+            with self.subTest(target=target):
+                self.assertEqual(
+                    antigravity_selected_model(settings_change(target)), expected
+                )
+
+    def test_other_lines_select_nothing(self) -> None:
+        entry = settings_change("Gemini 4 Neon (High)")
+        for other in (
+            [],
+            dict(entry, type="PLANNER_RESPONSE"),
+            dict(entry, content=7),
+            dict(entry, content=entry["content"].replace("<USER_", "<OTHER_")),
+            dict(entry, content="<USER_SETTINGS_CHANGE> nothing changed"),
+        ):
+            with self.subTest(entry=other):
+                self.assertEqual(antigravity_selected_model(other), "")
+
+    def test_selection_fills_only_a_missing_model(self) -> None:
+        for model, expected in ((None, "neon"), ("", "neon"), ("carbon", "carbon")):
+            with self.subTest(model=model):
+                turn = {"message": {"model": model}}
+                self.assertEqual(
+                    apply_selected_model(turn, "neon")["message"]["model"], expected
                 )
 
 

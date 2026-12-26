@@ -15,6 +15,7 @@ const search = @import("search.zig");
 const events = @import("events.zig");
 const pace_hourly = @import("pace_hourly.zig");
 const pricing = @import("pricing.zig");
+const model_selection = @import("model_selection.zig");
 const turn_reader = @import("turn.zig");
 const walker_roots = @import("walker_roots.zig");
 const archive = @import("archive.zig");
@@ -384,6 +385,7 @@ test {
     _ = beacons;
     _ = pricing;
     _ = turn_reader;
+    _ = model_selection;
     _ = pace_hourly;
     _ = events;
     _ = search;
@@ -420,9 +422,10 @@ test "the first subagent file by name claims a shared message id" {
     var seen = std.StringHashMap(void).init(alloc);
     var trailing: f64 = 0.0;
     var window: f64 = 0.0;
+    var turns: model_selection.TurnReader = .{};
     for (paths) |path| {
         const line = if (std.mem.endsWith(u8, path, "agent-a.jsonl")) line_for_a else line_for_b;
-        processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+        processLine(alloc, line, &turns, &seen, 0.0, 0.0, 0.0, &trailing, &window);
     }
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
@@ -435,11 +438,12 @@ test "a cost line with trailing content is skipped and does not claim its id" {
     var seen = std.StringHashMap(void).init(alloc);
     var trailing: f64 = 0.0;
     var window: f64 = 0.0;
-    processLine(alloc, line ++ " xyz", &seen, 0.0, 0.0, 0.0, &trailing, &window);
-    processLine(alloc, line ++ "}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
-    processLine(alloc, line ++ "{\"x\":1}", &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    var turns: model_selection.TurnReader = .{};
+    processLine(alloc, line ++ " xyz", &turns, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "}", &turns, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line ++ "{\"x\":1}", &turns, &seen, 0.0, 0.0, 0.0, &trailing, &window);
     try std.testing.expectEqual(@as(f64, 0.0), trailing);
-    processLine(alloc, line, &seen, 0.0, 0.0, 0.0, &trailing, &window);
+    processLine(alloc, line, &turns, &seen, 0.0, 0.0, 0.0, &trailing, &window);
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
@@ -993,9 +997,10 @@ fn walkGroup(alloc: Allocator, file_arena: *std.heap.ArenaAllocator, paths: []co
         defer releaseFileBuffer(file_arena);
         const data = readEntireFile(file_arena.allocator(), path) catch continue;
 
+        var turns: model_selection.TurnReader = .{};
         var iter = std.mem.splitScalar(u8, data, '\n');
         while (iter.next()) |line| {
-            processLine(alloc, line, &seen, earliest, pc, ws, &trailing, &window);
+            processLine(alloc, line, &turns, &seen, earliest, pc, ws, &trailing, &window);
         }
     }
     return .{ .trailing = trailing, .window = window };
@@ -1004,6 +1009,7 @@ fn walkGroup(alloc: Allocator, file_arena: *std.heap.ArenaAllocator, paths: []co
 fn processLine(
     alloc: Allocator,
     raw: []const u8,
+    turns: *model_selection.TurnReader,
     seen: *std.StringHashMap(void),
     earliest: f64,
     pc: f64,
@@ -1014,7 +1020,7 @@ fn processLine(
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return;
 
-    const turn = turn_reader.readTurn(alloc, line) orelse return;
+    const turn = turns.read(alloc, line) orelse return;
     if (!turn.is_assistant) return;
 
     if (turn.message_id.len > 0) {

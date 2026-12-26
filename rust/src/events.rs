@@ -9,9 +9,9 @@ use serde::Serialize;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
+use crate::model_selection::TurnReader;
 use crate::pricing::cost_for;
 use crate::transcript::discover_groups;
-use crate::turn::read_turn;
 use crate::{current_unix, parse_iso8601, walker_roots};
 
 // ── Output record ─────────────────────────────────────────────────────────────
@@ -144,6 +144,7 @@ fn walk_group_events(
             Some(reader) => reader,
             None => continue,
         };
+        let mut turns = TurnReader::default();
         loop {
             line.clear();
             match reader.read_line(&mut line) {
@@ -155,7 +156,7 @@ fn walk_group_events(
             if trimmed.is_empty() {
                 continue;
             }
-            let Some(turn) = read_turn(trimmed) else {
+            let Some(turn) = turns.read(trimmed) else {
                 continue;
             };
             let turn_id = turn.message_id.clone().unwrap_or_default();

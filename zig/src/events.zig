@@ -8,7 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const main = @import("main.zig");
 const pricing = @import("pricing.zig");
-const turn_reader = @import("turn.zig");
+const model_selection = @import("model_selection.zig");
 const walker_roots = @import("walker_roots.zig");
 
 // ─── Args ────────────────────────────────────────────────────────────────────
@@ -127,9 +127,10 @@ fn walkGroupEvents(
         defer main.releaseFileBuffer(file_arena);
         const data = main.readEntireFile(file_arena.allocator(), path) catch continue;
 
+        var turns: model_selection.TurnReader = .{};
         var iter = std.mem.splitScalar(u8, data, '\n');
         while (iter.next()) |line| {
-            processLine(alloc, line, &seen, slug, session_id, cutoff, out);
+            processLine(alloc, line, &turns, &seen, slug, session_id, cutoff, out);
         }
     }
 }
@@ -137,6 +138,7 @@ fn walkGroupEvents(
 fn processLine(
     alloc: Allocator,
     raw: []const u8,
+    turns: *model_selection.TurnReader,
     seen: *std.StringHashMap(void),
     slug: []const u8,
     session_id: []const u8,
@@ -146,7 +148,7 @@ fn processLine(
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return;
 
-    const turn = turn_reader.readTurn(alloc, line) orelse return;
+    const turn = turns.read(alloc, line) orelse return;
 
     // Filter 1: assistant role only.
     if (!turn.is_assistant) return;
@@ -359,11 +361,12 @@ test "an events line with trailing content is skipped and does not claim its id"
     const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"m\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000000}}}";
     var seen = std.StringHashMap(void).init(alloc);
     var records: std.ArrayList(EventRecord) = .empty;
-    processLine(alloc, line ++ " xyz", &seen, "slug", "sid", 0.0, &records);
-    processLine(alloc, line ++ "}", &seen, "slug", "sid", 0.0, &records);
-    processLine(alloc, line ++ "{\"x\":1}", &seen, "slug", "sid", 0.0, &records);
+    var turns: model_selection.TurnReader = .{};
+    processLine(alloc, line ++ " xyz", &turns, &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line ++ "}", &turns, &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line ++ "{\"x\":1}", &turns, &seen, "slug", "sid", 0.0, &records);
     try std.testing.expectEqual(@as(usize, 0), records.items.len);
-    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line, &turns, &seen, "slug", "sid", 0.0, &records);
     try std.testing.expectEqual(@as(usize, 1), records.items.len);
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), records.items[0].usd, 1e-9);
     try std.testing.expectEqualStrings("m", records.items[0].id);
@@ -376,8 +379,9 @@ test "an events line with no message id carries an empty id and is not deduplica
     const line = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\"}}";
     var seen = std.StringHashMap(void).init(alloc);
     var records: std.ArrayList(EventRecord) = .empty;
-    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
-    processLine(alloc, line, &seen, "slug", "sid", 0.0, &records);
+    var turns: model_selection.TurnReader = .{};
+    processLine(alloc, line, &turns, &seen, "slug", "sid", 0.0, &records);
+    processLine(alloc, line, &turns, &seen, "slug", "sid", 0.0, &records);
     try std.testing.expectEqual(@as(usize, 2), records.items.len);
     try std.testing.expectEqualStrings("", records.items[0].id);
 }

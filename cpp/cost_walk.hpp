@@ -7,6 +7,7 @@
 
 #include "archive.hpp"
 #include "common.hpp"
+#include "model_selection.hpp"
 #include "pricing.hpp"
 #include "turn.hpp"
 
@@ -55,6 +56,7 @@ inline GroupResult walk_group(const std::vector<fs::path> &paths,
 
     std::string_view buffer(data);
     size_t pos = 0;
+    walker::ModelSelection selection;
     while (pos < buffer.size()) {
       size_t newline = buffer.find('\n', pos);
       size_t end =
@@ -80,6 +82,8 @@ inline GroupResult walk_group(const std::vector<fs::path> &paths,
       simdjson::padded_string_view view(line.data(), line.size(),
                                   buffer.size() - line_off +
                                       simdjson::SIMDJSON_PADDING);
+      if (selection.note(parser, view))
+        continue;
       simdjson::ondemand::document doc;
       if (parser.iterate(view).get(doc) != simdjson::SUCCESS)
         continue;
@@ -87,6 +91,7 @@ inline GroupResult walk_group(const std::vector<fs::path> &paths,
       walker::TurnFields turn;
       if (!walker::read_turn(doc, turn, id_storage) || !turn.is_assistant)
         continue;
+      selection.apply(turn);
 
       if (!turn.message_id.empty()) {
         std::string mid(turn.message_id);

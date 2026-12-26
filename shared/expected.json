@@ -229,6 +229,15 @@
       "files": [
         "opus-sonnet-56.jsonl"
       ]
+    },
+    "32-antigravity-settings-model": {
+      "trailing_usd": 23.0,
+      "window_usd": 23.0,
+      "files": [
+        "brain-selected/.system_generated/logs/transcript.jsonl",
+        "brain-unselected/.system_generated/logs/transcript.jsonl"
+      ],
+      "root_layout": true
     }
   }
 }

@@ -173,6 +173,38 @@ def antigravity_step_id(step_index) -> str | None:
     return None
 
 
+SETTINGS_CHANGE_TAG = "<USER_SETTINGS_CHANGE>"
+MODEL_SELECTION_NOTICE = "The user changed setting `Model Selection` from "
+ASCII_WHITESPACE = " \t\n\r\f\v"
+MODEL_NAME_SEPARATORS = ascii_pattern(r"[\s()]+")
+
+
+def antigravity_selected_model(entry) -> str:
+    """SPEC "Antigravity model selection": the model id a settings-change line
+    selects ("Gemini 4 Neon (High)" is "gemini-4-neon-high"), else ""."""
+    if not isinstance(entry, dict) or entry.get("type") != "USER_INPUT":
+        return ""
+    content = entry.get("content")
+    if not isinstance(content, str) or SETTINGS_CHANGE_TAG not in content:
+        return ""
+    change = content.partition(MODEL_SELECTION_NOTICE)[2]
+    target = change.partition(" to ")[2].partition("\n")[0].partition(". ")[0]
+    target = target.strip(ASCII_WHITESPACE).removesuffix(".")
+    if target == "None":
+        return ""
+    words = MODEL_NAME_SEPARATORS.split(ascii_lower(target))
+    return "-".join(word for word in words if word)
+
+
+def apply_selected_model(turn: dict, selected_model: str) -> dict:
+    """Give a normalized planner turn that names no model the selected one."""
+    message = turn["message"]
+    model = message.get("model")
+    if selected_model and not (isinstance(model, str) and model):
+        message["model"] = selected_model
+    return turn
+
+
 def normalize_antigravity(entry: dict) -> dict:
     """Turn a PLANNER_RESPONSE line into the Claude assistant-turn shape."""
     return {

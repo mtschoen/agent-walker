@@ -6,9 +6,9 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::model_selection::TurnReader;
 use crate::pricing::cost_for;
 use crate::transcript::discover_groups;
-use crate::turn::read_turn;
 use crate::{current_unix, parse_iso8601, walker_roots};
 
 const SECONDS_PER_HOUR: f64 = 3600.0;
@@ -117,12 +117,15 @@ fn walk_group(paths: &[PathBuf], settings: &WalkSettings) -> SparseBuckets {
             continue;
         };
         let mut model = String::new();
+        let mut turns = TurnReader::default();
         loop {
             line.clear();
             if !matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
                 break;
             }
-            if let Some((index, cost)) = accept_line(&line, settings, &mut seen, &mut model) {
+            if let Some((index, cost)) =
+                accept_line(&line, settings, &mut seen, &mut model, &mut turns)
+            {
                 *hourly.entry(index).or_default() += cost;
             }
         }
@@ -135,8 +138,9 @@ fn accept_line(
     settings: &WalkSettings,
     seen: &mut HashSet<String>,
     model: &mut String,
+    turns: &mut TurnReader,
 ) -> Option<(usize, f64)> {
-    let turn = read_turn(std::str::from_utf8(line).ok()?)?;
+    let turn = turns.read(std::str::from_utf8(line).ok()?)?;
     if turn
         .message_id
         .as_ref()

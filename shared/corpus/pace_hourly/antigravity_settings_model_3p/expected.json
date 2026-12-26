@@ -1,0 +1,24 @@
+{
+  "args": [
+    "--win-start",
+    "1779989200",
+    "--now",
+    "1780010800",
+    "--projects-root",
+    "{root}",
+    "--pool",
+    "3p"
+  ],
+  "buckets": 7,
+  "exit": 0,
+  "hourly": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    4.3,
+    0.0,
+    0.0
+  ],
+  "source_tree": "pace_hourly/antigravity_settings_model/root"
+}

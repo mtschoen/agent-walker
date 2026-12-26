@@ -11,6 +11,9 @@ Walks `~/.claude/projects/**/*.jsonl` (parent transcripts + their
 assistant turns by `message.id`, and prices each turn against the canonical
 per-MTok rate table (Anthropic models plus the Gemini rows used by Antigravity
 turns, whose transcripts live at `<root>/<id>/.system_generated/logs/transcript.jsonl`).
+An Antigravity turn that names no model takes the one chosen by the latest
+model-selection settings line earlier in its transcript; with no such line it
+has no model to price or pool by.
 Emits two dollar totals on stdout. The `pace-hourly` subcommand emits the same
 spend as hourly buckets since a window start, for the weekly pace needle.
 

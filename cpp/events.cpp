@@ -6,6 +6,7 @@
 #include "events.hpp"
 #include "archive.hpp"
 #include "common.hpp"
+#include "model_selection.hpp"
 #include "discovery.hpp"
 #include "json_writer.hpp"
 #include "pricing.hpp"
@@ -156,6 +157,7 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
 
     std::string_view buffer(data);
     size_t pos = 0;
+    walker::ModelSelection selection;
     while (pos < buffer.size()) {
       size_t newline = buffer.find('\n', pos);
       size_t end =
@@ -181,6 +183,8 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
       sj::padded_string_view view(line.data(), line.size(),
                                   buffer.size() - line_off +
                                       sj::SIMDJSON_PADDING);
+      if (selection.note(parser, view))
+        continue;
       sj::ondemand::document doc;
       if (parser.iterate(view).get(doc) != sj::SUCCESS)
         continue;
@@ -188,6 +192,7 @@ walk_group_events(const std::vector<fs::path> &paths, const std::string &slug,
       walker::TurnFields turn;
       if (!walker::read_turn(doc, turn, id_storage) || !turn.is_assistant)
         continue;
+      selection.apply(turn);
 
       // Dedup by message.id within this group
       if (!turn.message_id.empty()) {

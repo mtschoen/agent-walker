@@ -138,8 +138,9 @@ func walkGroupEvents(paths []string, slug, sessionID string, cutoff float64) []e
 	seenIDs := make(map[string]struct{})
 
 	for _, path := range paths {
+		var turns turnReader
 		forEachTranscriptLine(path, func(line []byte) {
-			turn, ok := readTurn(line)
+			turn, ok := turns.read(line)
 			if !ok || !turn.isAssistant {
 				return
 			}

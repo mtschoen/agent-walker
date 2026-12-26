@@ -145,8 +145,8 @@ type paceHourlySettings struct {
 // An id is marked seen only after the line validates (parseable timestamp and
 // inside the window), and model carry-forward applies among accepted turns of
 // one file.
-func acceptPaceHourlyLine(line []byte, settings paceHourlySettings, seenIDs map[string]struct{}, carriedModel *string) (int, float64, bool) {
-	turn, ok := readTurn(line)
+func acceptPaceHourlyLine(line []byte, settings paceHourlySettings, seenIDs map[string]struct{}, carriedModel *string, turns *turnReader) (int, float64, bool) {
+	turn, ok := turns.read(line)
 	if !ok || !turn.isAssistant {
 		return 0, 0, false
 	}
@@ -184,8 +184,9 @@ func walkPaceHourlyGroup(paths []string, settings paceHourlySettings) []sparseBu
 
 	for _, path := range paths {
 		carriedModel := ""
+		var turns turnReader
 		forEachTranscriptLine(path, func(line []byte) {
-			bucketIndex, cost, accepted := acceptPaceHourlyLine(line, settings, seenIDs, &carriedModel)
+			bucketIndex, cost, accepted := acceptPaceHourlyLine(line, settings, seenIDs, &carriedModel, &turns)
 			if accepted {
 				byBucket[bucketIndex] += cost
 			}

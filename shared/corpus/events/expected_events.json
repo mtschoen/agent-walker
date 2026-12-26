@@ -587,6 +587,56 @@
         "slug": "project-xi",
         "id": ""
       }
+    ],
+    "18-antigravity-settings-model": [
+      {
+        "ts": 1747899941.0,
+        "usd": 3.0,
+        "model": "",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "agy-step:1"
+      },
+      {
+        "ts": 1747899942.0,
+        "usd": 3.0,
+        "model": "gemini-4-neon-high",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "agy-step:2"
+      },
+      {
+        "ts": 1747899943.0,
+        "usd": 8.0,
+        "model": "carbon",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "agy-step:3"
+      },
+      {
+        "ts": 1747899944.0,
+        "usd": 3.0,
+        "model": "gemini-4-neon-high",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "agy-step:4"
+      },
+      {
+        "ts": 1747899945.0,
+        "usd": 8.0,
+        "model": "orchestrator-carbon",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "agy-step:5"
+      },
+      {
+        "ts": 1747899948.0,
+        "usd": 0.0045,
+        "model": "",
+        "session_id": "brain-selected",
+        "slug": "antigravity",
+        "id": "msg-018"
+      }
     ]
   }
 }

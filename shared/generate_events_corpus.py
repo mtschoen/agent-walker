@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from generate_corpus import price_row_cases, write_jsonl_zst
+from generate_corpus import price_row_cases, settings_change, write_jsonl_zst
 from pricing_model import (
     WEB_SEARCH_COST_USD,
+    apply_selected_model,
     cost_for,
     normalize_antigravity,
     price_row,
@@ -724,6 +725,55 @@ def fixture_16_antigravity():
     return name, records
 
 
+def fixture_18_antigravity_settings_model():
+    """A planner line that names no model reports and prices the model the
+    latest settings-change line selected; settings lines are not events and a
+    Claude line never takes the selection."""
+    name = "18-antigravity-settings-model"
+    brain = "brain-selected"
+
+    def planner(step_index: int, model: str | None = None) -> dict:
+        line = {
+            "type": "PLANNER_RESPONSE",
+            "step_index": step_index,
+            "created_at": iso_z(_IN_WINDOW + step_index),
+            "input_tokens": 1_000_000,
+        }
+        if model is not None:
+            line["model"] = model
+        return line
+
+    claude = turn("msg-018", _IN_WINDOW + 8, "claude-sonnet-4-6", 1000, 100)
+    del claude["message"]["model"]
+    lines = [
+        planner(1),
+        settings_change(_IN_WINDOW, "None", "Gemini 4 Neon (High)"),
+        planner(2),
+        planner(3, "Carbon"),
+        planner(4, ""),
+        settings_change(_IN_WINDOW, "Gemini 4 Neon (High)", "Orchestrator (Carbon)"),
+        planner(5),
+        claude,
+    ]
+    target = EVENTS_CORPUS / name / brain / ".system_generated" / "logs"
+    target.mkdir(parents=True, exist_ok=True)
+    with open(target / "transcript.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        for line in lines:
+            f.write(json.dumps(line) + "\n")
+
+    selections = ("", "gemini-4-neon-high", "", "gemini-4-neon-high")
+    selections += ("orchestrator-carbon",)
+    planners = (lines[0], lines[2], lines[3], lines[4], lines[6])
+    records = []
+    for line, selected_model in zip(planners, selections):
+        turn_dict = apply_selected_model(normalize_antigravity(line), selected_model)
+        turn_dict["message"]["model"] = turn_dict["message"]["model"] or ""
+        records.append(expected_record(turn_dict, "antigravity", brain))
+    claude["message"]["model"] = ""
+    records.append(expected_record(claude, "antigravity", brain))
+    return name, records
+
+
 def _turn_ids_lines() -> "tuple[dict, dict, dict, dict]":
     """Shared turns for the live and archive turn-id fixtures: two distinct
     turns of one session that share ts and model, a copy of the first turn
@@ -783,6 +833,7 @@ FIXTURES = [
     fixture_15_price_rows,
     fixture_16_antigravity,
     fixture_17_turn_ids,
+    fixture_18_antigravity_settings_model,
 ]
 
 

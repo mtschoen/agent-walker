@@ -9,7 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const main = @import("main.zig");
 const pricing = @import("pricing.zig");
-const turn_reader = @import("turn.zig");
+const model_selection = @import("model_selection.zig");
 const walker_roots = @import("walker_roots.zig");
 
 const USAGE_LINE = "usage: agent-walker pace-hourly --win-start <unix> [--now <unix>] [--pool gemini|3p] [root flags]\n";
@@ -134,10 +134,11 @@ fn acceptLine(
     settings: WalkSettings,
     seen: *std.StringHashMap(void),
     carried_model: *[]const u8,
+    turns: *model_selection.TurnReader,
 ) ?BucketCost {
     const line = std.mem.trim(u8, raw, " \t\r\n");
     if (line.len == 0) return null;
-    const turn = turn_reader.readTurn(scratch, line) orelse return null;
+    const turn = turns.read(scratch, line) orelse return null;
     if (!turn.is_assistant) return null;
     if (turn.message_id.len > 0 and seen.contains(turn.message_id)) return null;
     const timestamp_seconds = main.parseTs(turn.timestamp) catch return null;
@@ -170,9 +171,10 @@ fn walkGroup(scratch: Allocator, file_arena: *std.heap.ArenaAllocator, result_al
         const data = main.readEntireFile(file_arena.allocator(), path) catch continue;
         // A model never carries across files, and the slice points into data.
         var carried_model: []const u8 = "";
+        var turns: model_selection.TurnReader = .{};
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
-            const accepted = acceptLine(scratch, line, settings, &seen, &carried_model) orelse continue;
+            const accepted = acceptLine(scratch, line, settings, &seen, &carried_model, &turns) orelse continue;
             found.append(result_alloc, accepted) catch continue;
         }
     }
@@ -397,25 +399,26 @@ test "acceptLine applies the pace-hourly accept rules" {
     const alloc = arena.allocator();
     var seen = std.StringHashMap(void).init(alloc);
     var carried: []const u8 = "";
+    var turns: model_selection.TurnReader = .{};
     const settings = testSettings(null);
     const million: u64 = 1_000_000;
 
     // In window: bucket 0, opus 5.5 input at $4 per MTok.
-    const first = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:10:00Z", .id = "m1", .model = "claude-opus-5-5", .input_tokens = million }), settings, &seen, &carried).?;
+    const first = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:10:00Z", .id = "m1", .model = "claude-opus-5-5", .input_tokens = million }), settings, &seen, &carried, &turns).?;
     try std.testing.expectEqual(@as(usize, 0), first.index);
     try std.testing.expectApproxEqAbs(@as(f64, 4.0), first.cost, 1e-9);
     // A duplicate id, blank line, non-turn, bad timestamp and early turn are dropped.
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:20:00Z", .id = "m1", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, "  \r", settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, "[1]", settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, "{\"message\":{\"role\":\"user\"}}", settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "", .id = "no-time", .model = "claude-opus-5-5", .input_tokens = 5 }), settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-09T23:00:00Z", .id = "early", .model = "claude-opus-5-5", .input_tokens = 5 }), settings, &seen, &carried) == null);
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:20:00Z", .id = "m1", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, "  \r", settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, "[1]", settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, "{\"message\":{\"role\":\"user\"}}", settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "", .id = "no-time", .model = "claude-opus-5-5", .input_tokens = 5 }), settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-09T23:00:00Z", .id = "early", .model = "claude-opus-5-5", .input_tokens = 5 }), settings, &seen, &carried, &turns) == null);
     // A turn past the last bucket is dropped but still feeds the model carry.
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T09:00:00Z", .id = "late", .model = "claude-sonnet-4-6", .input_tokens = 5 }), settings, &seen, &carried) == null);
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T09:00:00Z", .id = "late", .model = "claude-sonnet-4-6", .input_tokens = 5 }), settings, &seen, &carried, &turns) == null);
     try std.testing.expectEqualStrings("claude-sonnet-4-6", carried);
     // No model: takes the carried one; bucket 1.
-    const carried_turn = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T01:10:00Z", .id = "", .model = "", .input_tokens = million }), settings, &seen, &carried).?;
+    const carried_turn = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T01:10:00Z", .id = "", .model = "", .input_tokens = million }), settings, &seen, &carried, &turns).?;
     try std.testing.expectEqual(@as(usize, 1), carried_turn.index);
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), carried_turn.cost, 1e-9);
 }
@@ -426,10 +429,11 @@ test "an invalid copy does not suppress a later valid copy of the same id" {
     const alloc = arena.allocator();
     var seen = std.StringHashMap(void).init(alloc);
     var carried: []const u8 = "";
+    var turns: model_selection.TurnReader = .{};
     const settings = testSettings(null);
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried) == null);
-    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-09T23:00:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried) == null);
-    const valid = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:05:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 1_000_000 }), settings, &seen, &carried).?;
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-09T23:00:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 9 }), settings, &seen, &carried, &turns) == null);
+    const valid = acceptLine(alloc, try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:05:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 1_000_000 }), settings, &seen, &carried, &turns).?;
     try std.testing.expectApproxEqAbs(@as(f64, 4.0), valid.cost, 1e-9);
 }
 
@@ -443,20 +447,21 @@ test "--pool counts only Antigravity turns of that pool, using the carried model
 
     var seen = std.StringHashMap(void).init(alloc);
     var carried: []const u8 = "";
+    var turns: model_selection.TurnReader = .{};
     const gemini = testSettings(.gemini);
-    try std.testing.expectEqual(@as(usize, 2), acceptLine(alloc, planner, gemini, &seen, &carried).?.index);
-    try std.testing.expectApproxEqAbs(@as(f64, 3.0), acceptLine(alloc, planner_no_model, gemini, &seen, &carried).?.cost, 1e-9);
-    try std.testing.expect(acceptLine(alloc, claude, gemini, &seen, &carried) == null);
+    try std.testing.expectEqual(@as(usize, 2), acceptLine(alloc, planner, gemini, &seen, &carried, &turns).?.index);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), acceptLine(alloc, planner_no_model, gemini, &seen, &carried, &turns).?.cost, 1e-9);
+    try std.testing.expect(acceptLine(alloc, claude, gemini, &seen, &carried, &turns) == null);
 
     var other_seen = std.StringHashMap(void).init(alloc);
     var other_carried: []const u8 = "";
     const third_party = testSettings(.third_party);
-    try std.testing.expect(acceptLine(alloc, planner, third_party, &other_seen, &other_carried) == null);
-    try std.testing.expect(acceptLine(alloc, claude, third_party, &other_seen, &other_carried) == null);
+    try std.testing.expect(acceptLine(alloc, planner, third_party, &other_seen, &other_carried, &turns) == null);
+    try std.testing.expect(acceptLine(alloc, claude, third_party, &other_seen, &other_carried, &turns) == null);
 
     var plain_seen = std.StringHashMap(void).init(alloc);
     var plain_carried: []const u8 = "";
-    try std.testing.expect(acceptLine(alloc, claude, testSettings(null), &plain_seen, &plain_carried) != null);
+    try std.testing.expect(acceptLine(alloc, claude, testSettings(null), &plain_seen, &plain_carried, &turns) != null);
 }
 
 test "a line with trailing content is dropped and does not claim its id" {
@@ -465,10 +470,11 @@ test "a line with trailing content is dropped and does not claim its id" {
     const alloc = arena.allocator();
     var seen = std.StringHashMap(void).init(alloc);
     var carried: []const u8 = "";
+    var turns: model_selection.TurnReader = .{};
     const line = try claudeLine(&arena, .{ .timestamp = "2026-05-10T00:05:00Z", .id = "dup", .model = "claude-opus-5-5", .input_tokens = 1_000_000 });
     for ([_][]const u8{ " xyz", "}", "{\"x\":1}" }) |trailing| {
         const joined = try std.mem.concat(alloc, u8, &.{ line, trailing });
-        try std.testing.expect(acceptLine(alloc, joined, testSettings(null), &seen, &carried) == null);
+        try std.testing.expect(acceptLine(alloc, joined, testSettings(null), &seen, &carried, &turns) == null);
     }
-    try std.testing.expectApproxEqAbs(@as(f64, 4.0), acceptLine(alloc, line, testSettings(null), &seen, &carried).?.cost, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.0), acceptLine(alloc, line, testSettings(null), &seen, &carried, &turns).?.cost, 1e-9);
 }

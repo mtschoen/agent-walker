@@ -338,7 +338,7 @@ treated as an assistant turn, in place of rule 2, with these fields:
 | ------------------- | ------------------------------------------------------- |
 | timestamp           | `created_at` (same ISO 8601 parse)                      |
 | message id          | `agy-step:<step_index>` when `step_index` is an integer or string (see below), none otherwise |
-| model               | `model`                                                 |
+| model               | `model`, else the selected model (below)                |
 | `input_tokens`      | `input_tokens`                                          |
 | cache read          | `cache_read_tokens`                                     |
 | cache write         | `cache_creation_tokens` (no TTL split: flat write form) |
@@ -351,10 +351,40 @@ possibly empty). Floats (`7.0`, `7e0`), booleans, null, arrays, objects and
 integers outside the 64-bit range give no id, so the turn skips dedup.
 
 Lenient per-field parsing applies as for Claude lines. The remaining rules
-(dedup, timestamp, window) apply unchanged. A planner line with no `model`
-and, in `pace-hourly`, nothing to carry forward prices at the default row
-(row 16) and maps to no `--pool`. This shape applies to `cost`, `events` and
-`pace-hourly`; `search` ignores Antigravity transcripts.
+(dedup, timestamp, window) apply unchanged. A planner line that has no `model`
+after **model selection** and, in `pace-hourly`, nothing to carry forward
+prices at the default row (row 16) and maps to no `--pool`. This shape applies
+to `cost`, `events` and `pace-hourly`; `search` ignores Antigravity
+transcripts.
+
+**Antigravity model selection.** A planner line's model is, first match wins:
+
+1. its own non-empty string `model`;
+2. the latest selection made by a settings-change line earlier in the same
+   transcript file;
+3. otherwise none (`events` reports `""`, and `pace-hourly` applies its model
+   carry-forward).
+
+The selection never applies to Claude lines or to another file. A settings-change
+line is not a turn: it prices nothing, emits no event and claims no id. It
+selects whatever its `created_at`, so one before `--win-start` still applies. It
+is a line that meets rule 1 of **Line-level**, has `type` equal to
+`"USER_INPUT"` and a string `content` holding `<USER_SETTINGS_CHANGE>`, and
+names a model as follows:
+
+- Take the text of `content` after the first
+  ``The user changed setting `Model Selection` from ``, then after the first
+  `" to "` in that.
+- Cut it at the first line feed, then at the first `". "`. Trim ASCII
+  whitespace (space, tab, LF, CR, VT, FF) and drop one trailing `.`.
+- The text `None` selects nothing.
+- Otherwise it is a display name. Its model id is the words between ASCII
+  whitespace and parentheses, joined with `-`, with ASCII letters lowercased:
+  `Gemini 4 Hydrogen (Medium)` is `gemini-4-hydrogen-medium`, and
+  `Claude Opus 5.5 (High)` is `claude-opus-5.5-high`. A name with no words
+  selects nothing.
+
+A line that selects nothing leaves the earlier selection in place.
 
 **Where Antigravity transcripts live.** Antigravity writes each conversation
 to `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`.
@@ -764,7 +794,8 @@ Antigravity layout.
   `cost` and `events` keep the order in Line-level (id check before the
   timestamp), so `pace-hourly` has its own filter order in each language.
 - **Model carry-forward.** Within one file, a turn with an empty or missing
-  model is priced with the most recent non-empty model among the turns already
+  model (a planner line: after **Antigravity model selection**) is priced with
+  the most recent non-empty model among the turns already
   accepted from that file. Lines dropped by dedup, by an unparseable timestamp
   or by a timestamp before `--win-start` never feed the carry. With no such model the model is the empty string, which
   prices as the sonnet default. `cost` and `events` keep their per-turn model
@@ -1164,8 +1195,8 @@ Pace-hourly fixtures live under `shared/corpus/pace_hourly/<scenario>/` with a
 sibling `expected.json`; the harness compares each `hourly` bucket to within
 0.01 and ignores `elapsed_ms`, `files_walked` and `groups`. Scenarios cover the
 bucket boundaries, the bucket limit, dedup, the in-group walk order, the
-id-marking order, line shapes, model carry-forward, Antigravity directories
-and step ids, the `--pool` filter, multi-root and empty roots.
+id-marking order, line shapes, model carry-forward, Antigravity directories,
+model selection and step ids, the `--pool` filter, multi-root and empty roots.
 Price fixtures cover every row of the Pricing table.
 
 The default Antigravity root is checked against a scratch home built at run

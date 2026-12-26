@@ -41,7 +41,13 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pricing_model import cost_for, normalize_antigravity, pool_for_model
+from pricing_model import (
+    antigravity_selected_model,
+    apply_selected_model,
+    cost_for,
+    normalize_antigravity,
+    pool_for_model,
+)
 
 ROOT = Path(__file__).resolve().parent
 CORPUS = ROOT / "corpus"
@@ -246,11 +252,15 @@ def reference_walk(
         group = key[:2]
         seen = seen_by_group.setdefault(group, set())
         carried_model = ""
+        selected_model = ""
         for entry in read_entries(path):
+            selected_model = antigravity_selected_model(entry) or selected_model
             parsed = as_turn(entry)
             if parsed is None:
                 continue
             turn, is_antigravity = parsed
+            if is_antigravity:
+                apply_selected_model(turn, selected_model)
             message = turn["message"]
             message_id = message.get("id")
             if message_id is not None and message_id in seen:
@@ -730,6 +740,60 @@ def scenario_pool_mixed_case() -> Scenario:
     return scenario
 
 
+def settings_change(unix: float, previous: str, target: str) -> dict:
+    return {
+        "type": "USER_INPUT",
+        "created_at": iso_milliseconds(unix),
+        "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting "
+        f"`Model Selection` from {previous} to {target}. No need to comment."
+        "\n</USER_SETTINGS_CHANGE>",
+    }
+
+
+def write_settings_model_tree(scenario: Scenario) -> None:
+    start = scenario.win_start
+    # Before the window, with the angle brackets written as JSON escapes.
+    first = compact(
+        settings_change(start - 100, "None", "Gemini 4 Hydrogen (Medium)")
+    ).replace("<", "\\u003c").replace(">", "\\u003e")
+    no_notice = settings_change(start + 300, "None", "Gemini 4 Carbon (High)")
+    no_notice["content"] = no_notice["content"].replace("<USER_", "<OTHER_")
+    scenario.write(
+        "brain-selected/.system_generated/logs/transcript.jsonl",
+        [
+            first,
+            no_notice,
+            planner_line(start + 100, None, 1, 1),
+            planner_line(start + 3700, "gemini-4-neon-medium", 2, 2),
+            # The selection, not the carried neon, prices this one.
+            planner_line(start + 7300, None, 3, 3),
+            settings_change(start + 7400, "Gemini 4 Hydrogen (Medium)", "None"),
+            planner_line(start + 10900, "", 4, 4),
+            settings_change(start + 11000, "x", "Claude Opus 5.5 (High)"),
+            planner_line(start + 14500, None, 5, 5),
+        ],
+    )
+    # No settings change: nothing attributes this turn to a pool.
+    scenario.write(
+        "brain-unselected/.system_generated/logs/transcript.jsonl",
+        [
+            {"type": "USER_INPUT", "content": "hello"},
+            planner_line(start + 18100, None, 1, 6),
+        ],
+    )
+
+
+def scenario_settings_model(name: str, pool: str | None) -> Scenario:
+    scenario = Scenario(name, now=WIN_START + 6 * 3600)
+    if pool is None:
+        write_settings_model_tree(scenario)
+    else:
+        scenario.source_tree = "pace_hourly/antigravity_settings_model/root"
+        scenario.add_flags("--pool", pool)
+        scenario.pool = pool
+    return scenario
+
+
 def scenario_usage_error(
     name: str, extra: list[str], drop_win_start: bool, stderr_token: str
 ):
@@ -826,6 +890,9 @@ def build_scenarios() -> list[Scenario]:
         scenario_antigravity_step_edges(),
         scenario_antigravity_no_model(),
         scenario_antigravity_no_model_pool(),
+        scenario_settings_model("antigravity_settings_model", None),
+        scenario_settings_model("antigravity_settings_model_gemini", "gemini"),
+        scenario_settings_model("antigravity_settings_model_3p", "3p"),
         scenario_walk_order_parent_first(),
         scenario_walk_order_subagent_names(),
         scenario_walk_order_across_roots(),

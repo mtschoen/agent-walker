@@ -17,7 +17,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pricing_model import cost_for, normalize_antigravity
+from pricing_model import (
+    antigravity_selected_model,
+    apply_selected_model,
+    cost_for,
+    normalize_antigravity,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -1038,10 +1043,51 @@ def fixture_21_antigravity():
     }
 
 
+def settings_change(ts_unix: float, previous: str, target: str) -> dict:
+    """The line Antigravity writes when the user picks a model."""
+    return {
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "created_at": iso(ts_unix),
+        "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting "
+        f"`Model Selection` from {previous} to {target}. No need to comment."
+        "\n</USER_SETTINGS_CHANGE>",
+    }
+
+
+def fixture_32_antigravity_settings_model():
+    """Planner lines that name no model take the latest selection earlier in
+    their own transcript; a line's own model wins."""
+
+    def planner(step_index: int, model: str | None = None) -> dict:
+        line = planner_response(step_index, FRESH, input_tokens=1_000_000)
+        if model is None:
+            del line["model"]
+        else:
+            line["model"] = model
+        return line
+
+    selected = [
+        planner(1),
+        settings_change(FRESH, "None", "Gemini 4 Hydrogen (Medium)"),
+        planner(2),
+        planner(3, "carbon"),
+        planner(4),
+        settings_change(FRESH, "Gemini 4 Hydrogen (Medium)", "Claude Opus 5.5 (High)"),
+        planner(5),
+        settings_change(FRESH, "Claude Opus 5.5 (High)", "None"),
+        planner(6),
+    ]
+    return "32-antigravity-settings-model", {
+        "brain-selected/.system_generated/logs/transcript.jsonl": selected,
+        "brain-unselected/.system_generated/logs/transcript.jsonl": [planner(7)],
+    }
+
+
 # Fixtures whose directory is itself a layout root (Antigravity brain
 # directories sit beside the slug directories, not inside one). The aggregate
 # run walks corpus/ as a root, so these are checked per fixture only.
-ROOT_LAYOUT_FIXTURES = {"21-antigravity"}
+ROOT_LAYOUT_FIXTURES = {"21-antigravity", "32-antigravity-settings-model"}
 
 
 CORPUS_COST_ARCHIVE = ROOT / "corpus" / "cost_archive"
@@ -1506,6 +1552,7 @@ FIXTURES = [
     fixture_29_invalid_utf8_string,
     fixture_30_case_sensitive_keys,
     fixture_31_opus_sonnet_56,
+    fixture_32_antigravity_settings_model,
 ]
 
 
@@ -1536,6 +1583,7 @@ def walk_group(files: dict[str, list]) -> tuple[float, float]:
     trailing = window = 0.0
     seen_ids: set[str] = set()
     for relative in sorted(files, key=walk_order_key):
+        selected_model = ""
         for entry in files[relative]:
             if isinstance(entry, bytes):
                 continue  # invalid-UTF-8 rung: skipped by every impl
@@ -1546,8 +1594,11 @@ def walk_group(files: dict[str, list]) -> tuple[float, float]:
                     continue  # not exactly one JSON value (SPEC rule 1)
             if not isinstance(entry, dict):
                 continue  # non-object root (e.g., JSON array)
+            selected_model = antigravity_selected_model(entry) or selected_model
             if entry.get("type") == "PLANNER_RESPONSE":
-                entry = normalize_antigravity(entry)
+                entry = apply_selected_model(
+                    normalize_antigravity(entry), selected_model
+                )
             msg = entry.get("message") or {}
             if not isinstance(msg, dict):
                 continue  # message is a bare string / wrong type

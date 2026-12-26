@@ -790,6 +790,50 @@ void test_read_turn_planner_response() {
          "an undecodable top-level key is skipped");
 }
 
+std::string selected_by(const std::string &json) {
+  simdjson::ondemand::parser parser;
+  simdjson::padded_string text{std::string_view(json)};
+  walker::ModelSelection selection;
+  const bool noted = selection.note(parser, text);
+  walker::TurnFields turn;
+  turn.is_antigravity = true;
+  selection.apply(turn);
+  expect(noted != turn.model.empty(), "note reports a selection");
+  return std::string(turn.model);
+}
+
+std::string settings_line(const std::string &type, const std::string &content) {
+  return R"({"type":")" + type + R"(","content":")" + content + R"("})";
+}
+
+void test_model_selection() {
+  const std::string notice =
+      "<USER_SETTINGS_CHANGE>\\nThe user changed setting `Model Selection` ";
+  const auto selected = [&](const std::string &target) {
+    return selected_by(
+        settings_line("USER_INPUT", notice + "from None to " + target));
+  };
+  expect(selected("Gemini 4 Hydrogen (Medium). More.") ==
+             "gemini-4-hydrogen-medium",
+         "a display name becomes a model id");
+  expect(selected("Gemini 3.5 Flash (High).") == "gemini-3.5-flash-high",
+         "a version dot survives");
+  expect(selected("Orchestrator (Neon)\\nMore.") == "orchestrator-neon",
+         "the name ends at the line");
+  for (const char *target : {"None.", "()", "", "  "})
+    expect(selected(target).empty(), "no model named");
+  for (const std::string &line :
+       {settings_line("PLANNER_RESPONSE", notice + "from a to Neon"),
+        settings_line("USER_INPUT", "USER_SETTINGS_CHANGE"),
+        settings_line("USER_INPUT", "<USER_SETTINGS_CHANGE> nothing"),
+        settings_line("USER_INPUT", notice + "from a"),
+        std::string(R"(["USER_SETTINGS_CHANGE"])"),
+        std::string(R"({"content":7,"type":"USER_SETTINGS_CHANGE"})"),
+        std::string(R"({"note":"USER_SETTINGS_CHANGE",)"),
+        std::string(R"({"note":"USER_SETTINGS_CHANGE"} x)")})
+    expect(selected_by(line).empty(), "another line selects nothing");
+}
+
 void test_read_turn_claude_message() {
   TurnRead assistant = turn_from_json(
       R"({"timestamp":"2026-05-10T11:30:00Z","message":{"role":"assistant",)"
@@ -1889,6 +1933,7 @@ int main() {
   test_gemini_pro_matcher();
   test_prompt_tokens_and_saturation();
   test_parse_usage();
+  test_model_selection();
   test_read_turn_planner_response();
   test_read_turn_claude_message();
   test_discover_antigravity_brain();

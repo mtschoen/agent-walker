@@ -9,14 +9,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::model_selection::TurnReader;
 use crate::pricing::cost_for;
 use crate::transcript::discover_groups;
-use crate::turn::read_turn;
 
 mod archive;
 mod beacons;
 mod content;
 mod events;
+mod model_selection;
 mod pace_hourly;
 mod pricing;
 mod search;
@@ -206,6 +207,7 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             Some(reader) => reader,
             None => continue,
         };
+        let mut turns = TurnReader::default();
         loop {
             line.clear();
             match reader.read_line(&mut line) {
@@ -219,7 +221,7 @@ fn walk_group(paths: &[PathBuf], period_cutoff: f64, win_start_unix: f64) -> Gro
             if trimmed.is_empty() {
                 continue;
             }
-            let Some(turn) = read_turn(trimmed) else {
+            let Some(turn) = turns.read(trimmed) else {
                 continue;
             };
             if let Some(identifier) = turn.message_id {

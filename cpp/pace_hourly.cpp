@@ -7,6 +7,7 @@
 #include "pace_hourly.hpp"
 #include "archive.hpp"
 #include "common.hpp"
+#include "model_selection.hpp"
 #include "discovery.hpp"
 #include "pricing.hpp"
 #include "turn.hpp"
@@ -196,10 +197,12 @@ static std::optional<std::pair<size_t, double>>
 accept_line(simdjson::ondemand::document &document,
             const WalkSettings &settings,
             std::unordered_set<std::string> &seen_ids,
-            std::string &carried_model, std::string &id_storage) {
+            std::string &carried_model, std::string &id_storage,
+            const ModelSelection &selection) {
   TurnFields turn;
   if (!read_turn(document, turn, id_storage) || !turn.is_assistant)
     return std::nullopt;
+  selection.apply(turn);
   if (!turn.message_id.empty() &&
       seen_ids.find(std::string(turn.message_id)) != seen_ids.end())
     return std::nullopt;
@@ -238,6 +241,7 @@ static SparseBuckets walk_group(const std::vector<fs::path> &paths,
       continue;
     simdjson::padded_string &data = *loaded;
     std::string carried_model;
+    ModelSelection selection;
 
     std::string_view buffer(data);
     size_t position = 0;
@@ -255,11 +259,14 @@ static SparseBuckets walk_group(const std::vector<fs::path> &paths,
       simdjson::padded_string_view view(
           line.data(), line.size(),
           buffer.size() - line_offset + simdjson::SIMDJSON_PADDING);
+      if (selection.note(parser, view))
+        continue;
       simdjson::ondemand::document document;
       if (parser.iterate(view).get(document) != simdjson::SUCCESS)
         continue;
       auto accepted =
-          accept_line(document, settings, seen_ids, carried_model, id_storage);
+          accept_line(document, settings, seen_ids, carried_model, id_storage,
+                      selection);
       if (accepted)
         by_bucket[accepted->first] += accepted->second;
     }
