@@ -604,17 +604,129 @@ class FailureModeTests(unittest.TestCase):
 
 class WorkflowWiringTests(unittest.TestCase):
     @staticmethod
-    def _job_block(job_name: str, next_job: str | None) -> str:
-        text = WORKFLOW.read_text(encoding="utf-8")
-        after = text.split(f"  {job_name}:\n", 1)[1]
-        if next_job is None:
-            return after
-        return after.split(f"\n  {next_job}:\n", 1)[0]
+    def _job_blocks() -> dict[str, list[str]]:
+        jobs: dict[str, list[str]] = {}
+        body = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        for line in body.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                break
+            # ci.yml uses two spaces for job IDs and four for their properties.
+            if line.startswith("  ") and not line.startswith("   "):
+                job_name, colon, value = line.strip().partition(":")
+                if not job_name or not colon or value or job_name in jobs:
+                    raise AssertionError(f"Invalid workflow job header: {line}")
+                jobs[job_name] = []
+            else:
+                jobs[job_name].append(line)
+        return jobs
 
-    def test_test_core_job_is_platform_agnostic_and_instrument_free(self) -> None:
-        block = self._job_block("test-core", "test-linux")
-        self.assertIn("runs-on: platform-agnostic", block)
-        self.assertIn("if: needs.detect-changes.outputs.any == 'true'", block)
+    @staticmethod
+    def _job_properties(block: list[str]) -> dict[str, str]:
+        properties = {}
+        for line in block:
+            if line == "    steps:":
+                break
+            if line.startswith("    ") and not line.startswith("     "):
+                name, _, value = line.strip().partition(":")
+                properties[name] = value.strip()
+        return properties
+
+    @staticmethod
+    def _evaluate_condition(
+        condition: str, variables: dict[str, str], selection: str
+    ) -> bool:
+        # Evaluate only the comparisons used by the core and satellite guards.
+        values = {
+            f"vars.{name}": variables.get(name, "")
+            for name in ("LINUX_CI", "WINDOWS_CI", "MACOS_CI")
+        }
+        values["needs.detect-changes.outputs.any"] = selection
+        comparisons = []
+        for term in condition.split("&&"):
+            tokens = term.split()
+            if len(tokens) != 3:
+                raise AssertionError(f"Unsupported job condition: {term!r}")
+            left, operator, right = tokens
+            if (
+                left not in values
+                or operator not in ("==", "!=")
+                or right not in ("'off'", "'true'")
+            ):
+                raise AssertionError(f"Unsupported job condition: {term!r}")
+            equal = values[left].casefold() == right[1:-1]
+            comparisons.append(equal if operator == "==" else not equal)
+        return all(comparisons)
+
+    def test_os_switches_are_scoped_to_satellites(self) -> None:
+        jobs = self._job_blocks()
+        expected_runners = {
+            "quality": "ubuntu-latest",
+            "detect-changes": "platform-agnostic-light",
+            "python-3-9": "ubuntu-latest",
+            "test-core": "platform-agnostic",
+            "test-linux": "ubuntu-latest",
+            "test-windows": "windows-latest",
+        }
+        selection = "needs.detect-changes.outputs.any == 'true'"
+        switches = {"test-linux": "LINUX_CI", "test-windows": "WINDOWS_CI"}
+        self.assertEqual(jobs.keys(), expected_runners.keys())
+        for job, runner in expected_runners.items():
+            with self.subTest(job=job):
+                block = jobs[job]
+                properties = self._job_properties(block)
+                self.assertEqual(properties["runs-on"], runner)
+                for switch in {"LINUX_CI", "WINDOWS_CI", "MACOS_CI"} - {switches.get(job)}:
+                    self.assertNotIn(switch, "\n".join(block))
+                if job in switches:
+                    self.assertEqual(
+                        properties["if"],
+                        f"vars.{switches[job]} != 'off' && {selection}",
+                    )
+                if job == "test-core":
+                    self.assertEqual(properties["if"], selection)
+                if job == "detect-changes":
+                    self.assertNotIn("if", properties)
+
+    def test_satellite_switches_and_implementation_selection(self) -> None:
+        jobs = self._job_blocks()
+        conditions = [
+            self._job_properties(jobs[job])["if"]
+            for job in ("test-core", "test-linux", "test-windows")
+        ]
+        linux_off = {"LINUX_CI": "off"}
+        windows_off = {"WINDOWS_CI": "off"}
+        both_off = {**linux_off, **windows_off}
+        for variables, selection, expected in (
+            ({}, "true", (True, True, True)),
+            ({}, "false", (False, False, False)),
+            (linux_off, "true", (True, False, True)),
+            (linux_off, "false", (False, False, False)),
+            (windows_off, "true", (True, True, False)),
+            (windows_off, "false", (False, False, False)),
+            (both_off, "true", (True, False, False)),
+            (both_off, "false", (False, False, False)),
+            (
+                {"LINUX_CI": "on", "WINDOWS_CI": "on", "MACOS_CI": "off"},
+                "true",
+                (True, True, True),
+            ),
+        ):
+            with self.subTest(variables=variables, selection=selection):
+                self.assertEqual(
+                    tuple(
+                        self._evaluate_condition(condition, variables, selection)
+                        for condition in conditions
+                    ),
+                    expected,
+                )
+
+    def _job_block(self, job_name: str) -> str:
+        return "\n".join(self._job_blocks()[job_name])
+
+    def test_test_core_job_is_instrument_free(self) -> None:
+        block = self._job_block("test-core")
         self.assertIn("ci/run_core_tests.py --suite core", block)
         self.assertNotIn("shared/coverage.py", block)
         self.assertNotIn("post-coverage-status.py", block)
@@ -624,7 +736,7 @@ class WorkflowWiringTests(unittest.TestCase):
     def test_test_linux_uses_core_runner_for_non_manual_and_gates_coverage(
         self,
     ) -> None:
-        block = self._job_block("test-linux", "test-windows")
+        block = self._job_block("test-linux")
         self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
         self.assertIn("if: github.event_name != 'workflow_dispatch'", block)
         self.assertIn(
@@ -643,7 +755,7 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("ci/post-coverage-status.py", post_step)
 
     def test_test_windows_runs_satellite_instead_of_provider_replay(self) -> None:
-        block = self._job_block("test-windows", None)
+        block = self._job_block("test-windows")
         self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
         self.assertIn("name: Probe provisioned Go", block)
         self.assertIn("ci/run_core_tests.py --suite os-specific", block)
@@ -651,7 +763,7 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertNotIn("search/test_session_search.py", block)
 
     def test_python_compatibility_replay_is_reserved_for_full_runs(self) -> None:
-        block = self._job_block("python-3-9", "test-core")
+        block = self._job_block("python-3-9")
         self.assertIn(
             "if: github.server_url != 'https://github.com' && github.event_name != 'pull_request'",
             block,

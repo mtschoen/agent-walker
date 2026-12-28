@@ -369,7 +369,7 @@ jobs:
   test-linux:
     name: Build + Conformance (Linux)
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.any == 'true'
+    if: vars.LINUX_CI != 'off' && needs.detect-changes.outputs.any == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

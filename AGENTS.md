@@ -280,13 +280,19 @@ documentation narrow the existing checks.
 - The Linux and Windows satellites normally run uninstrumented `os_specific`
   pytest and native tests plus platform conformance via
   `ci/run_core_tests.py --suite os-specific`. This includes both Windows-only
-  Zig tests on Windows. Set `WINDOWS_CI=off` to skip the Windows satellite
-  when no runner is available; Linux and macOS switches are part of slice 5.
+  Zig tests on Windows.
+- Set the Actions variable `LINUX_CI=off` to skip `test-linux`, including the
+  temporary manual coverage leg, or `WINDOWS_CI=off` to skip `test-windows`.
+  Each switch applies only to its matching OS satellite or full leg. An unset
+  switch or a value other than `off` leaves the job eligible when an
+  implementation is selected. Neither `detect-changes` nor `test-core` reads
+  these switches.
 - On manual dispatch, `test-linux` runs instrumented `shared/coverage.py` with
   the implementation coverage floors and posts `pr-crew/coverage`. This is
   the manual coverage path until slice 6.
 - `python-3-9` runs broad Python compatibility tests on pushes and manual
   dispatches on Gitea. It and `quality` still use `ubuntu-latest` until slice 7.
+  Neither uses `LINUX_CI`, so both can wait for a Linux runner when offline.
 
 The workflow runs on pushes to `main` and `pr-crew/merge-train/**`, pull
 requests to `main`, and manual dispatch. Pushes and manual dispatch select
@@ -324,7 +330,9 @@ validates it natively with no custom CA handling.
 
 `detect-changes` and `test-core` can run on provisioned macOS (`studiobox`).
 The dedicated satellites cover Linux and Windows; full macOS CI is not yet
-available. After every `origin/main` merge, run `python shared/conformance.py rust cpp go zig`
+available. Slice 6 will gate the macOS job with `vars.MACOS_CI != 'off'`, so
+`MACOS_CI=off` will skip that job. After every `origin/main` merge, run
+`python shared/conformance.py rust cpp go zig`
 on macOS and grep new zig files for `linux\.openat|linux\.statx|linux\.getdents|main\.platform\.linux`
 sitting in the `else` branch of `is_windows` checks. Raw `std.os.linux.*`
 calls on Darwin compile but invoke whatever Darwin syscall shares that
