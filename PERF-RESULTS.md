@@ -199,6 +199,16 @@ comparisons are noisy - go/zig cost rose ~25% on UNTOUCHED code vs the
   it pays; `--count-only` a nonsense literal on the live fleet to see it.
   C++ search also got a thread_local DOM parser (was constructed per
   file) and a memchr candidate scan replacing `std::search`+tolower.
+- **search literal pre-filter (go)**: whole-file raw-byte skip for
+  already-inflated `.jsonl.zst` archives (plain transcripts continue to
+  stream line by line, with the decoded-text scanner gating the regexp for
+  both), plus checks for `\/` and `\uXXXX` spellings of pattern characters,
+  an exact Kelvin/long-s test instead of the lead-byte one, a byte-pair scan
+  for the case-insensitive case, pooled archive inflate buffers and decoder
+  concurrency set to initial `GOMAXPROCS` (up from `min(4, GOMAXPROCS)`). On
+  a Steam Deck (8 logical cores) a rare literal over about 25,400
+  `.jsonl.zst` files went from 51-68 s to about 18 s; zstd inflate, which
+  cannot be skipped, is now the largest cost.
 - **bias_factor now agrees across all four impls (14.2562)** - the Zig
   contentless-assistant event bug is fixed (fix(zig) 2c8feb3, fixture
   `usage_only_idle`). The 06-03 board's 3-vs-1 split (11.89 vs 12.24)

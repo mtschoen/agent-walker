@@ -96,7 +96,7 @@ func TestSearchIsOnlyToolBlocks(t *testing.T) {
 }
 
 func TestSearchScanFileOpenError(t *testing.T) {
-	if got := searchScanFile("/no/such/file.jsonl", transcriptFormatClaudeCode, false, false); got != nil {
+	if got := searchScanFile("/no/such/file.jsonl", transcriptFormatClaudeCode, false, false, nil); got != nil {
 		t.Errorf("missing file should return nil, got %v", got)
 	}
 }
@@ -116,7 +116,7 @@ func TestSearchScanFileSkipLadder(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	msgs := searchScanFile(path, transcriptFormatClaudeCode, false, false)
+	msgs := searchScanFile(path, transcriptFormatClaudeCode, false, false, nil)
 	if len(msgs) != 2 {
 		t.Fatalf("expected 2 surviving messages, got %d (%+v)", len(msgs), msgs)
 	}
@@ -148,7 +148,7 @@ func TestSearchScanCodexFileIndexesOnlyStringMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msgs := searchScanFile(path, transcriptFormatCodex, false, false)
+	msgs := searchScanFile(path, transcriptFormatCodex, false, false, nil)
 	if len(msgs) != 6 {
 		t.Fatalf("Codex messages = %+v; want legacy and canonical conversation messages", msgs)
 	}

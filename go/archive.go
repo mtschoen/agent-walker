@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -28,9 +29,11 @@ const (
 
 // One shared stateless decoder. zstd.Decoder created with a nil reader is
 // safe for concurrent DecodeAll calls, which matters because discovery fans
-// files out across workers.
+// files out across workers. Concurrency 0 sets decoder concurrency to initial
+// GOMAXPROCS; the library default caps at min(4, GOMAXPROCS) and leaves
+// workers waiting.
 var sharedZstdDecoder = func() *zstd.Decoder {
-	decoder, _ := zstd.NewReader(nil)
+	decoder, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
 	return decoder
 }()
 
@@ -92,12 +95,54 @@ func readTranscript(path string) ([]byte, error) {
 	if !isCompressedTranscript(path) {
 		return raw, nil
 	}
-	plain, err := sharedZstdDecoder.DecodeAll(raw, nil)
+	return inflateTranscript(path, raw, nil)
+}
+
+func inflateTranscript(path string, compressed, destination []byte) ([]byte, error) {
+	plain, err := sharedZstdDecoder.DecodeAll(compressed, destination)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "walker: unreadable archive file, skipping: %s\n", path)
 		return nil, err
 	}
 	return plain, nil
+}
+
+// Buffers larger than this are dropped rather than pooled, so one huge
+// transcript does not stay resident for the rest of the walk.
+const pooledTranscriptLimitBytes = 64 << 20
+
+type transcriptBuffers struct {
+	file  bytes.Buffer
+	plain []byte
+}
+
+var transcriptBufferPool = sync.Pool{New: func() any { return new(transcriptBuffers) }}
+
+// withInflatedArchive calls use with the inflated bytes of a .jsonl.zst
+// archive held in recycled buffers; the slice is only valid for that call.
+// Unreadable or corrupt archives are skipped as in openTranscript.
+func withInflatedArchive(path string, use func(data []byte)) {
+	file, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	buffers := transcriptBufferPool.Get().(*transcriptBuffers)
+	defer func() {
+		if buffers.file.Cap() <= pooledTranscriptLimitBytes && cap(buffers.plain) <= pooledTranscriptLimitBytes {
+			transcriptBufferPool.Put(buffers)
+		}
+	}()
+	buffers.file.Reset()
+	if _, err = buffers.file.ReadFrom(file); err != nil {
+		return
+	}
+	plain, err := inflateTranscript(path, buffers.file.Bytes(), buffers.plain[:0])
+	if err != nil {
+		return
+	}
+	buffers.plain = plain
+	use(plain)
 }
 
 // Reader for the line-oriented call sites (see transcript_lines.go). A live .jsonl keeps

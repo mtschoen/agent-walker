@@ -46,6 +46,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/bytedance/sonic"
 )
@@ -421,10 +422,15 @@ func searchCodexMessage(root searchRootRecord, lineNumber uint32, role, text str
 	}
 }
 
-func searchScanFile(path string, format transcriptFormat, includeQueueOps, includeToolBlocks bool) []searchMsg {
+// searchScanFile parses every message of one transcript. Plain transcripts
+// stream line by line so a huge file cannot exhaust memory. For already-inflated
+// .jsonl.zst archives with a non-nil prefilter, a transcript whose bytes rule
+// out a match skips JSON parsing: context turns are only emitted around hits,
+// so skipping a whole file changes no output.
+func searchScanFile(path string, format transcriptFormat, includeQueueOps, includeToolBlocks bool, prefilter *searchPrefilter) []searchMsg {
 	var out []searchMsg
 	idx := 0
-	forEachTranscriptRawLine(path, func(raw []byte) {
+	visit := func(raw []byte) {
 		idx++
 		// raw is only valid for this call; every RawMessage sliced from it is
 		// consumed before it returns, so the aliasing is safe. Avoids the
@@ -531,6 +537,15 @@ func searchScanFile(path string, format transcriptFormat, includeQueueOps, inclu
 			TextWithTools:    textWithTools,
 			IsOnlyToolBlocks: isOnly,
 		})
+	}
+	if prefilter == nil || !isCompressedTranscript(path) {
+		forEachTranscriptRawLine(path, visit)
+		return out
+	}
+	withInflatedArchive(path, func(data []byte) {
+		if prefilter.mightContain(data) {
+			forEachRawLine(bytes.NewReader(data), visit)
+		}
 	})
 	return out
 }
@@ -1563,39 +1578,30 @@ func isSearchNumeric(s string) bool {
 	return true
 }
 
-// searchMatcher wraps the compiled regex with an optional fast pre-filter for
-// plain ASCII literal patterns. Go's regexp runs its backtracking engine (with
-// per-rune unicode.SimpleFold for the default case-insensitive search) at every
-// position of every message's text - the dominant cost when scanning a fleet
-// for a rare token. For a literal pattern the pre-filter answers "could this
-// text contain a match?" with a cheap byte scan and skips the regex on the
-// common no-match case.
+// searchMatcher wraps the compiled regex with an optional byte-level check for
+// plain ASCII literal patterns. Go's regexp runs its NFA (with per-rune
+// unicode.SimpleFold for the default case-insensitive search) at every position
+// of every message's text - the dominant cost when scanning a fleet for a rare
+// token. For a literal pattern the check answers "could this text contain a
+// match?" and skips the regex on the common no-match case.
 type searchMatcher struct {
-	re           *regexp.Regexp
-	literalLower []byte // non-nil => ASCII-literal fast path enabled
+	re        *regexp.Regexp
+	literal   *literalScanner  // nil => always run the regex
+	prefilter *searchPrefilter // nil => parse every transcript
 }
 
 func newSearchMatcher(re *regexp.Regexp, args searchArgs) searchMatcher {
-	m := searchMatcher{re: re}
-	// Fast path only for a literal (non --regex), non-empty, pure-ASCII pattern.
-	if !args.Regex && args.Pattern != "" && isASCIIString(args.Pattern) {
-		m.literalLower = asciiLowerBytes(args.Pattern)
+	return searchMatcher{
+		re:        re,
+		literal:   newLiteralScanner(args.Pattern, args.Regex, args.CaseSensitive),
+		prefilter: newSearchPrefilter(args),
 	}
-	return m
 }
 
-// findAll returns every match [start,end) pair in text. When the ASCII-literal
-// fast path is active it pre-screens text: pure-ASCII text with no
-// case-folded occurrence cannot match (over ASCII text the default (?i)
-// behavior reduces to ASCII case-folding), so the regex is skipped. Any text
-// containing a non-ASCII byte falls back to the regex, so full Unicode
-// case-folding semantics are preserved exactly.
+// findAll returns every match [start,end) pair in text.
 func (m searchMatcher) findAll(text string) [][]int {
-	if m.literalLower != nil {
-		asciiOnly, found := asciiScanFold(text, m.literalLower)
-		if asciiOnly && !found {
-			return nil
-		}
+	if m.literal != nil && !m.literal.mightMatch(unsafe.Slice(unsafe.StringData(text), len(text))) {
+		return nil
 	}
 	return m.re.FindAllStringIndex(text, -1)
 }
@@ -1621,50 +1627,8 @@ func asciiLowerBytes(s string) []byte {
 	return b
 }
 
-// asciiScanFold scans text once. It returns asciiOnly=false (and found=false)
-// the moment it sees a non-ASCII byte, signaling the caller to run the regex.
-// For pure-ASCII text it reports whether lowerPat (already ASCII-lowercased)
-// occurs under ASCII case-folding.
-func asciiScanFold(text string, lowerPat []byte) (asciiOnly, found bool) {
-	n, m := len(text), len(lowerPat)
-	for i := 0; i < n; i++ {
-		if text[i] >= 0x80 {
-			return false, false
-		}
-	}
-	// m >= 1 always: parseSearchArgs rejects empty patterns, and the fold
-	// scan is only built for a non-empty literal.
-	if m > n {
-		return true, false
-	}
-	p0 := lowerPat[0]
-	for i := 0; i+m <= n; i++ {
-		c := text[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != p0 {
-			continue
-		}
-		k := 1
-		for ; k < m; k++ {
-			d := text[i+k]
-			if d >= 'A' && d <= 'Z' {
-				d += 'a' - 'A'
-			}
-			if d != lowerPat[k] {
-				break
-			}
-		}
-		if k == m {
-			return true, true
-		}
-	}
-	return true, false
-}
-
 func searchProcessFile(f searchFileInfo, args searchArgs, matcher searchMatcher) []searchHit {
-	msgs := searchScanFile(f.Path, f.Format, args.IncludeQueueOps, args.IncludeToolBlocks)
+	msgs := searchScanFile(f.Path, f.Format, args.IncludeQueueOps, args.IncludeToolBlocks, matcher.prefilter)
 	var hits []searchHit
 
 	for idx, m := range msgs {
