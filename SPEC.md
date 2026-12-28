@@ -1067,6 +1067,11 @@ inputs and unwrapped string inputs):
 - `tool_result.content` — a string contributes its raw text; an array
   contributes each `{"type":"text"}` block's `text`.
 
+**Raw-byte pre-filter.** A walker may skip parsing a file whose bytes rule out
+a match, but matching is defined on the decoded searchable text: an occurrence
+spelled with JSON escapes (`\/`, `\uXXXX`), or one that spans whitespace removed
+by compacting a `tool_use.input`, is still a hit.
+
 **Snippet boundaries.** `match_offsets` and the snippet window are byte
 offsets. The snippet is the byte range `[match_start − ⌊snippet_chars/2⌋,
 match_end + ⌊snippet_chars/2⌋)` clamped to the text, with each end then (1)

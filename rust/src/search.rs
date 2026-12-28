@@ -542,9 +542,8 @@ fn scan_file(
     };
     // File-level literal pre-filter: runs on the inflated plaintext bytes, so
     // a compressed .jsonl.zst is searched after decompression just like .jsonl.
-    // When the pattern is a plain literal whose bytes survive JSON string-escaping
-    // unchanged, a transcript whose raw bytes never contain it cannot produce a hit;
-    // skip all JSON parsing.
+    // A transcript whose raw bytes can neither contain nor decode to the literal
+    // cannot produce a hit; skip all JSON parsing (see PreFilter).
     // Context turns are only emitted for files WITH hits, so whole-file
     // skipping cannot change any output.
     if let Some(pf) = prefilter {
@@ -1246,11 +1245,16 @@ fn codex_directory_entries(path: &Path) -> Vec<DirEntry> {
 }
 
 /// Raw-byte necessary-condition check for literal (non --regex) patterns,
-/// applied to a whole file's bytes before any JSON parsing. Sound because:
-/// - the pattern is restricted to ASCII without `"`, `\`, or control bytes,
-///   so JSON string-escaping never alters an occurrence of it: if the
-///   extracted text contains the literal, the raw line bytes do too;
-/// - false positives only cost a normal parse, never an output change.
+/// applied to a whole file's bytes before any JSON parsing. A file is skipped
+/// only when the raw bytes neither contain the pattern nor could decode to it:
+/// - JSON may spell any character as `\uXXXX` (and `/` as `\/`), so a file
+///   that escapes a character of the pattern is always parsed;
+/// - no filter is built for a non-ASCII pattern, one holding `"`, `\` or
+///   control bytes, or, under --include-tool-blocks, JSON punctuation, which
+///   can span whitespace that compacting a tool_use input removes. (A number
+///   that compacting respells, such as `1e2`, is still only matched raw.)
+///
+/// False positives only cost a normal parse, never an output change.
 enum PreFilter {
     // Boxed: Finder embeds its searcher tables and would otherwise dwarf the
     // other variant (clippy::large_enum_variant).
@@ -1280,6 +1284,9 @@ impl PreFilter {
         {
             return None;
         }
+        if args.include_tool_blocks && bytes.iter().any(|b| b"{}[],:".contains(b)) {
+            return None;
+        }
         if args.case_sensitive {
             return Some(PreFilter::CaseSensitive(Box::new(
                 memchr::memmem::Finder::new(bytes).into_owned(),
@@ -1295,6 +1302,10 @@ impl PreFilter {
     }
 
     fn contains(&self, hay: &[u8]) -> bool {
+        self.contains_raw(hay) || self.escapes_pattern_character(hay)
+    }
+
+    fn contains_raw(&self, hay: &[u8]) -> bool {
         match self {
             PreFilter::CaseSensitive(finder) => finder.find(hay).is_some(),
             PreFilter::AsciiInsensitive { lower, fold_hazard } => {
@@ -1302,6 +1313,40 @@ impl PreFilter {
                     || (*fold_hazard && memchr::memchr2(0xE2, 0xC5, hay).is_some())
             }
         }
+    }
+
+    /// True when `hay` spells a character the pattern could match as a JSON
+    /// escape, so the decoded text can match although the raw bytes do not.
+    fn escapes_pattern_character(&self, hay: &[u8]) -> bool {
+        let (needle, case_sensitive) = match self {
+            PreFilter::CaseSensitive(finder) => (finder.needle(), true),
+            PreFilter::AsciiInsensitive { lower, .. } => (lower.as_slice(), false),
+        };
+        if needle.contains(&b'/') && memchr::memmem::find(hay, br"\/").is_some() {
+            return true;
+        }
+        memchr::memmem::find_iter(hay, br"\u").any(|at| {
+            let Some(code_point) = hay
+                .get(at + 2..at + 6)
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            else {
+                return false;
+            };
+            match u8::try_from(code_point) {
+                Ok(byte) if byte.is_ascii() => needle.contains(&if case_sensitive {
+                    byte
+                } else {
+                    byte.to_ascii_lowercase()
+                }),
+                // KELVIN SIGN and LONG S case-fold to `k` and `s`.
+                _ => {
+                    !case_sensitive
+                        && (code_point == 0x212A && needle.contains(&b'k')
+                            || code_point == 0x17F && needle.contains(&b's'))
+                }
+            }
+        })
     }
 }
 
@@ -2661,5 +2706,47 @@ mod tests {
         assert_eq!(files[0].slug, "/work/a");
         assert!(files[0].session_title.is_none());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn literal_prefilter_passes_files_that_escape_a_pattern_character() {
+        // (pattern, case sensitive, raw file bytes, passes the filter)
+        let cases = [
+            ("src/main", false, r"src\/main", true),
+            ("srcmain", false, r"src\/main", false),
+            ("a<b", false, r"a\u003cb", true),
+            ("a<b", true, r"a\u003Cb", true),
+            ("zebra", false, r"\u005Aebra", true),
+            ("zebra", true, r"\u005Aebra", false),
+            ("quokka", false, r"\u003c \u00e9 \uzzzz \u12", false),
+            ("kelvin", false, r"\u212Aelvin", true),
+            ("sun", false, r"\u017Fun", true),
+            ("kelvin", true, r"\u212aelvin", false),
+            ("quad", false, r"\u212a \u017f", false),
+        ];
+        for (pattern, case_sensitive, raw, passes) in cases {
+            let mut words = vec![pattern.to_string()];
+            if case_sensitive {
+                words.push("--case-sensitive".to_string());
+            }
+            let args = parse_args(&words).expect("valid arguments");
+            let prefilter = PreFilter::build(&args).expect("plain literal");
+            assert_eq!(
+                prefilter.contains(raw.as_bytes()),
+                passes,
+                "{pattern} in {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_prefilter_is_off_for_punctuation_under_tool_blocks() {
+        let build = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            PreFilter::build(&parse_args(&words).expect("valid arguments"))
+        };
+        assert!(build(&["[7,8]", "--include-tool-blocks"]).is_none());
+        assert!(build(&["[7,8]"]).is_some());
+        assert!(build(&["seven", "--include-tool-blocks"]).is_some());
     }
 }

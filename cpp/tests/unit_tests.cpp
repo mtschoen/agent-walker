@@ -1926,7 +1926,42 @@ void test_search_line_anchor_adapter() {
          "position compares equal however it was reached");
 }
 
+void test_literal_prefilter_escaped_spellings() {
+  struct Case {
+    const char *pattern;
+    bool case_sensitive;
+    const char *raw;
+    bool passes;
+  };
+  const Case cases[] = {
+      {"src/main", false, R"(src\/main)", true},
+      {"srcmain", false, R"(src\/main)", false},
+      {"a<b", false, R"(a\u003cb)", true},
+      {"a<b", true, R"(a\u003Cb)", true},
+      {"zebra", false, R"(\u005Aebra)", true},
+      {"zebra", true, R"(\u005Aebra)", false},
+      {"quokka", false, R"(\u003c \u00e9 \uzzzz \u003z \u12)", false},
+      {"kelvin", false, R"(\u212Aelvin)", true},
+      {"sun", false, R"(\u017Fun)", true},
+      {"kelvin", true, R"(\u212aelvin)", false},
+      {"quad", false, R"(\u212a \u017f)", false},
+  };
+  for (const Case &entry : cases) {
+    auto prefilter = walker::search::LiteralPrefilter::build(
+        entry.pattern, false, entry.case_sensitive);
+    expect(prefilter.mightContain(entry.raw) == entry.passes, entry.raw);
+  }
+  using walker::search::LiteralPrefilter;
+  expect(!LiteralPrefilter::build("[7,8]", false, false, true).eligible,
+         "punctuation under tool blocks: no prefilter");
+  expect(LiteralPrefilter::build("[7,8]", false, false).eligible,
+         "punctuation without tool blocks: prefiltered");
+  expect(LiteralPrefilter::build("seven", false, false, true).eligible,
+         "plain word under tool blocks: prefiltered");
+}
+
 void run_core_tests() {
+  RUN_TEST(test_literal_prefilter_escaped_spellings);
   RUN_TEST(test_effective_workers);
   RUN_TEST(test_lenient_count);
   RUN_TEST(test_price_rows);

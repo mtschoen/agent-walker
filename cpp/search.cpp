@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -193,11 +195,16 @@ static bool containsAsciiCI(std::string_view hay, const std::string &lower) {
 }
 
 // Raw-byte necessary-condition check for literal (non --regex) patterns,
-// applied to a whole file's bytes before any JSON parsing. Sound because the
-// pattern is restricted to ASCII without `"`, `\`, or control bytes, so JSON
-// string-escaping never alters an occurrence: if the extracted text contains
-// the literal, the raw line bytes do too. False positives only cost a normal
-// parse, never an output change. Mirrors rust search.rs PreFilter.
+// applied to a whole file's bytes before any JSON parsing. A file is skipped
+// only when the raw bytes neither contain the pattern nor could decode to it:
+// - JSON may spell any character as `\uXXXX` (and `/` as `\/`), so a file
+//   that escapes a character of the pattern is always parsed;
+// - no filter is built for a non-ASCII pattern, one holding `"`, `\` or
+//   control bytes, or, under --include-tool-blocks, JSON punctuation, which can
+//   span whitespace that compacting a tool_use input removes. (A number that
+//   compacting respells, such as `1e2`, is still only matched raw.)
+// False positives only cost a normal parse, never an output change. Mirrors
+// rust search.rs PreFilter.
 struct LiteralPrefilter {
   bool eligible = false;
   bool sensitive = false;
@@ -210,7 +217,8 @@ struct LiteralPrefilter {
   bool fold_hazard = false;
 
   static LiteralPrefilter build(const std::string &pattern, bool is_regex,
-                                bool case_sensitive) {
+                                bool case_sensitive,
+                                bool include_tool_blocks = false) {
     LiteralPrefilter pf;
     if (is_regex || pattern.empty())
       return pf;
@@ -218,6 +226,9 @@ struct LiteralPrefilter {
       if (b >= 0x80 || b == '"' || b == '\\' || b < 0x20 || b == 0x7F)
         return pf;
     }
+    if (include_tool_blocks &&
+        pattern.find_first_of("{}[],:") != std::string::npos)
+      return pf;
     pf.eligible = true;
     pf.sensitive = case_sensitive;
     pf.original = pattern;
@@ -231,14 +242,47 @@ struct LiteralPrefilter {
   }
 
   bool mightContain(std::string_view hay) const {
-    if (!eligible)
-      return true;
+    return !eligible || containsRaw(hay) || escapesPatternCharacter(hay);
+  }
+
+  bool containsRaw(std::string_view hay) const {
     if (sensitive)
       return hay.find(original) != std::string_view::npos;
     if (containsAsciiCI(hay, lower))
       return true;
     return fold_hazard && (memchr(hay.data(), 0xE2, hay.size()) != nullptr ||
                            memchr(hay.data(), 0xC5, hay.size()) != nullptr);
+  }
+
+  // True when `hay` spells a character the pattern could match as a JSON
+  // escape, so the decoded text can match although the raw bytes do not.
+  bool escapesPatternCharacter(std::string_view hay) const {
+    const std::string &needle = sensitive ? original : lower;
+    const auto uses = [&needle](char character) {
+      return needle.find(character) != std::string::npos;
+    };
+    if (uses('/') && hay.find(R"(\/)") != std::string_view::npos)
+      return true;
+    for (size_t at = hay.find(R"(\u)");
+         at != std::string_view::npos && at + 6 <= hay.size();
+         at = hay.find(R"(\u)", at + 2)) {
+      const char *first = hay.data() + at + 2;
+      unsigned code_point = 0;
+      const auto parsed = std::from_chars(first, first + 4, code_point, 16);
+      if (parsed.ec != std::errc() || parsed.ptr != first + 4)
+        continue;
+      if (code_point < 0x80) {
+        const int character = static_cast<int>(code_point);
+        if (uses(static_cast<char>(sensitive ? character
+                                             : std::tolower(character))))
+          return true;
+        // KELVIN SIGN and LONG S case-fold to `k` and `s`.
+      } else if (!sensitive && ((code_point == 0x212A && uses('k')) ||
+                                (code_point == 0x17F && uses('s')))) {
+        return true;
+      }
+    }
+    return false;
   }
 };
 
@@ -1884,8 +1928,8 @@ int run(const std::vector<std::string> &argv) {
   Matcher matcher;
   matcher.is_regex = args.regex;
   matcher.case_sensitive = args.case_sensitive;
-  matcher.prefilter =
-      LiteralPrefilter::build(args.pattern, args.regex, args.case_sensitive);
+  matcher.prefilter = LiteralPrefilter::build(
+      args.pattern, args.regex, args.case_sensitive, args.include_tool_blocks);
   if (!args.regex) {
     matcher.pattern = args.pattern;
     matcher.ascii_literal =

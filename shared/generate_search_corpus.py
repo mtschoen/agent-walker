@@ -2785,6 +2785,77 @@ SEARCH_ARCHIVE_SCENARIOS = [
 ]
 
 
+def scenario_31_prefilter_escapes():
+    """Occurrences spelled with JSON escapes (`\\/`, `\\uXXXX`) or across
+    whitespace that compacting a tool_use input removes: the raw file bytes
+    lack the pattern, so a literal prefilter must not skip the file."""
+    scenario = "31-prefilter-escapes"
+    # (file stem, decoded text, decoded substring, how the file spells it)
+    cases = [
+        ("slash", "open src/Main now", "src/Main", "src\\/Main"),
+        ("angle", "when a<B holds", "a<B", "a\\u003cB"),
+        ("letter", "the Zebra ran", "Zebra", "\\u005Aebra"),
+        ("archived", "see docs/Plan here", "docs/Plan", "docs\\/Plan"),
+    ]
+    files: dict[str, list] = {}
+    stamps: dict[str, str] = {}
+    for index, (stem, text, decoded, spelled) in enumerate(cases):
+        stamps[stem] = iso(NOW_UNIX - 1000 * (index + 1))
+        record = assistant_text(NOW_UNIX - 1000 * (index + 1), f"msg_31_{stem}", text)
+        suffix = ".jsonl.zst" if stem == "archived" else ".jsonl"
+        files[stem + suffix] = [json.dumps(record).replace(decoded, spelled)]
+
+    tool_time = NOW_UNIX - 5000
+    tool_record = assistant_text(tool_time, "msg_31_tool", "ran it")
+    tool_record["message"]["content"].append(
+        {"type": "tool_use", "name": "Range", "input": {"values": [7, 8]}}
+    )
+    # json.dumps writes "[7, 8]"; the searchable text is the compact "[7,8]".
+    files["tool.jsonl"] = [tool_record]
+    tool_text = 'ran it\n{"values":[7,8]}'
+
+    def one_hit(stem: str, text: str, timestamp: str, needle: str) -> dict:
+        start, end = find_offset(text, needle)
+        return hit(
+            session_id=stem,
+            cwd_slug=scenario,
+            line_number=1,
+            timestamp=timestamp,
+            role="assistant",
+            snippet=text,
+            match_offsets=[[start, end]],
+        )
+
+    combos = {}
+    for stem, text, decoded, _ in cases:
+        for name, pattern, flags in (
+            (f"{stem}-insensitive", decoded.lower(), []),
+            (f"{stem}-sensitive", decoded, ["--case-sensitive"]),
+        ):
+            combos[name] = {
+                "description": f"'{decoded}' is only present JSON-escaped.",
+                "pattern": pattern,
+                "flags": flags,
+                "hits": [one_hit(stem, text, stamps[stem], decoded)],
+                "summary": summary(hits=1, sessions_matched=1),
+            }
+    combos["tool-input-compacted"] = {
+        "description": "Punctuation spanning whitespace in a tool_use input.",
+        "pattern": "[7,8]",
+        "flags": ["--include-tool-blocks"],
+        "hits": [one_hit("tool", tool_text, iso(tool_time), "[7,8]")],
+        "summary": summary(hits=1, sessions_matched=1),
+    }
+    combos["unrelated-escapes-zero"] = {
+        "description": "Escapes that spell no pattern character still miss.",
+        "pattern": "quokka",
+        "flags": [],
+        "hits": [],
+        "summary": summary(hits=0, sessions_matched=0),
+    }
+    return scenario, files, combos
+
+
 SCENARIOS = [
     scenario_01_basic,
     scenario_02_multi_match_per_session,
@@ -2816,6 +2887,7 @@ SCENARIOS = [
     scenario_28_regex_backtrack,
     scenario_29_discovery_oddities,
     scenario_30_regex_anchors,
+    scenario_31_prefilter_escapes,
 ]
 
 MULTI_ROOT_SCENARIOS = [
@@ -2843,7 +2915,8 @@ def main() -> None:
     for build in SCENARIOS:
         scenario, files, combos = build()
         for rel, lines in files.items():
-            write_jsonl(CORPUS_SEARCH / scenario / rel, lines)
+            write = write_jsonl_zst if rel.endswith(".zst") else write_jsonl
+            write(CORPUS_SEARCH / scenario / rel, lines)
             total_files += 1
         expected_path = CORPUS_SEARCH / scenario / "expected.json"
         expected_path.write_bytes(
