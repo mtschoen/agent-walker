@@ -22,6 +22,7 @@ function Resolve-Executable([string] $name) {
 }
 
 $definitions = @()
+$buildEnvLines = @()
 $cargoTarget = $null
 if ($env:RUN_RUST -eq 'true') {
     $rustcVersion = $null
@@ -33,6 +34,7 @@ if ($env:RUN_RUST -eq 'true') {
     if ($cargoTarget.Directory) {
         # Child builds inherit the environment, so cargo picks this up.
         $env:CARGO_TARGET_DIR = $cargoTarget.Directory
+        $buildEnvLines += "CARGO_TARGET_DIR=$($cargoTarget.Directory)"
         $removed = Remove-StaleCargoTargets $cargoTarget.Parent $cargoTarget.Directory ([datetime]::UtcNow)
         if ($removed.Count -gt 0) { Write-Host "Rust target cache: removed stale $($removed -join ', ')" }
     }
@@ -49,7 +51,7 @@ if ($env:RUN_CPP -eq 'true') {
     $cppSources = Get-CppSourceArguments $env:SCHOEN_LAB_TOOL_STORE_ROOT (Join-Path $repositoryRoot 'cpp/CMakeLists.txt')
     Write-Host $cppSources.Message
     $cppSourceText = ($cppSources.Arguments | ForEach-Object { " '" + ($_ -replace "'", "''") + "'" }) -join ''
-    $cppCommand = "cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release$cppSourceText; " +
+    $cppCommand = "cmake -S cpp -B cpp\build -DCMAKE_BUILD_TYPE=Release -DWALKER_BUILD_TESTS=ON$cppSourceText; " +
         'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ' +
         'cmake --build cpp\build --config Release -j; exit $LASTEXITCODE'
     $definitions += @{
@@ -74,6 +76,7 @@ if ($env:RUN_ZIG -eq 'true') {
     if ($zigCache.Directory) {
         # zig build reads ZIG_LOCAL_CACHE_DIR as its default --cache-dir.
         $env:ZIG_LOCAL_CACHE_DIR = $zigCache.Directory
+        $buildEnvLines += "ZIG_LOCAL_CACHE_DIR=$($zigCache.Directory)"
         $removed = Remove-StaleCacheDirectories 'Zig cache' $zigCache.Parent $zigCache.Directory ([datetime]::UtcNow)
         if ($removed.Count -gt 0) { Write-Host "Zig cache: removed stale $($removed -join ', ')" }
     }
@@ -83,6 +86,14 @@ if ($env:RUN_ZIG -eq 'true') {
         Name = 'Zig'; File = $zigExecutable; Arguments = @('build')
         Directory = (Join-Path $repositoryRoot 'zig')
     }
+}
+
+if ($env:WALKER_BUILD_ENV_FILE) {
+    $envParent = Split-Path -Parent $env:WALKER_BUILD_ENV_FILE
+    if ($envParent -and -not (Test-Path -LiteralPath $envParent)) {
+        New-Item -ItemType Directory -Force -Path $envParent | Out-Null
+    }
+    Set-Content -LiteralPath $env:WALKER_BUILD_ENV_FILE -Value $buildEnvLines -Encoding utf8
 }
 
 if ($definitions.Count -eq 0) {

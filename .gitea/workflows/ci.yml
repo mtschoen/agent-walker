@@ -201,6 +201,167 @@ jobs:
       - name: Test the shipped code on 3.9
         run: python -m pytest search ci -q
 
+  test-core:
+    name: Test (core)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.any == 'true'
+    runs-on: platform-agnostic
+    timeout-minutes: 45
+    env:
+      RUN_RUST: ${{ needs.detect-changes.outputs.rust }}
+      RUN_CPP: ${{ needs.detect-changes.outputs.cpp }}
+      RUN_GO: ${{ needs.detect-changes.outputs.go }}
+      RUN_ZIG: ${{ needs.detect-changes.outputs.zig }}
+      RUN_ANY: ${{ needs.detect-changes.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put the baked toolchains on PATH (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=(python)
+          [ "$RUN_GO" = "true" ] && tools+=(go)
+          [ "$RUN_RUST" = "true" ] && tools+=(rust)
+          [ "$RUN_ZIG" = "true" ] && tools+=(zig)
+          bash ci/baked-toolchain.sh "${tools[@]}"
+          for tool in "${tools[@]}"; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
+          done
+
+      - name: Put the baked C++ source trees in the environment (Linux)
+        if: runner.os == 'Linux' && env.RUN_CPP == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/baked-toolchain.sh zstd_source simdjson_source
+          for tool in zstd_source simdjson_source; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool at the version cpp/CMakeLists.txt pins; rebuild the runner image (packages/local_ci/runner/linux/image in schoen-lab), do not fetch from github.com" >&2; exit 1; }
+          done
+
+      - name: Resolve provisioned Go (Windows)
+        if: runner.os == 'Windows' && env.RUN_GO == 'true'
+        shell: pwsh
+        run: |
+          . ./ci/provisioned-toolchains.ps1
+          $selection = Select-ProvisionedGo $env:SCHOEN_LAB_TOOL_STORE_ROOT 'go/go.mod' (Resolve-Path 'go').Path
+          if (-not $selection.Directory) {
+            Write-Host "::error::$($selection.Message). This runner needs Go provisioning; see packages/local_ci/runner/README.md in schoen-lab and run 'schoen-lab-onboard install runner-tools'."
+            exit 1
+          }
+          Write-Host $selection.Message
+          Add-Content -Path $env:GITHUB_PATH -Value $selection.Directory
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
+
+      - name: Resolve runner Python and OS metadata
+        id: runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_executable=
+          supported_python=false
+          while IFS= read -r candidate; do
+            # Windows Store aliases can launch the Store instead of Python.
+            if [[ "$OSTYPE" == msys* && "$candidate" == */[Ww]indows[Aa]pps/* ]]; then
+              continue
+            fi
+            if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1; then
+              supported_python=true
+              if "$candidate" -c 'import pytest' </dev/null >/dev/null 2>&1; then
+                python_executable="$candidate"
+                break
+              fi
+            fi
+          done < <(
+            if [[ "$OSTYPE" == msys* && -n "${SCHOEN_LAB_TOOL_STORE_ROOT:-}" ]]; then
+              cygpath -u "$SCHOEN_LAB_TOOL_STORE_ROOT/python-current/python.exe" || true
+            fi
+            type -aP python python3 || true
+          )
+          if [[ -z "$python_executable" ]]; then
+            if [[ "$supported_python" == true ]]; then
+              echo "::error::Runner Python 3.9+ found, but none can import pytest; provision pytest for runner Python." >&2
+            else
+              echo "::error::No working Python 3.9+ found; provision runner Python or put it on PATH." >&2
+            fi
+            exit 1
+          fi
+          case "${RUNNER_OS:-$(uname -s)}" in
+            Linux|linux) os_slug=linux ;;
+            Windows|MINGW*|MSYS*|CYGWIN*) os_slug=windows ;;
+            macOS|Darwin) os_slug=macos ;;
+            *) os_slug=unknown ;;
+          esac
+          results_dir="$PWD/TestResults"
+          if [[ "$OSTYPE" == msys* ]]; then
+            results_dir="$(cygpath -m "$results_dir")"
+          fi
+          echo "CORE_PYTHON=$python_executable" >> "$GITHUB_ENV"
+          echo "os_slug=$os_slug" >> "$GITHUB_OUTPUT"
+          echo "results_dir=$results_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pinned timing reporter
+        id: timing_fetch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        env:
+          REPORTER_SHA: ${{ vars.TIMING_REPORT_SHA }}
+          READ_TOKEN: ${{ secrets.SCHOEN_LAB_READ_TOKEN }}
+        run: |
+          set -eu
+          [[ "$REPORTER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          directory=$(mktemp -d "${RUNNER_TEMP:-$PWD}/timings.XXXXXXXX")
+          headers=()
+          if [[ -n "$READ_TOKEN" ]]; then headers=(-H "Authorization: token $READ_TOKEN"); fi
+          curl --fail --silent --show-error "${headers[@]}" \
+            "https://gitea.fleet.sticktoitive.net/schoen/schoen-lab/raw/commit/$REPORTER_SHA/ci/timing_report.py" \
+            --output "$directory/timing_report.py"
+          if [[ "$OSTYPE" == msys* ]]; then
+            directory="$(cygpath -m "$directory")"
+          fi
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp test start
+        id: timing_start
+        if: steps.timing_fetch.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
+        run: '"$CORE_PYTHON" "$DIRECTORY/timing_report.py" --write-start-stamp "$DIRECTORY/start.json"'
+
+      - name: Run core tests
+        shell: bash
+        env:
+          RESULTS_DIR: ${{ steps.runtime.outputs.results_dir }}
+        run: '"$CORE_PYTHON" ci/run_core_tests.py --suite core --junit-dir "$RESULTS_DIR"'
+
+      - name: Write test timings even if tests failed
+        id: timing_report
+        if: always() && steps.timing_start.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
+          RESULTS_DIR: ${{ steps.runtime.outputs.results_dir }}
+          JOB_CONTEXT: ${{ github.workflow }} / Test (core) (${{ github.event_name }})
+        run: |
+          "$CORE_PYTHON" "$DIRECTORY/timing_report.py" --artifact-dir "$RESULTS_DIR" \
+            --junit-glob '**/*.junit.xml' --job-name "$JOB_CONTEXT" \
+            --start-stamp "$DIRECTORY/start.json" --output "$DIRECTORY/ci-timings.json"
+
+      - name: Upload test timings
+        if: always() && steps.timing_report.outcome == 'success'
+        continue-on-error: true
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+        with:
+          name: ci-timings-core-${{ steps.runtime.outputs.os_slug }}
+          path: ${{ steps.timing_fetch.outputs.directory }}/ci-timings.json
+          retention-days: 7
+
   test-linux:
     name: Build + Conformance (Linux)
     needs: [detect-changes]
@@ -212,6 +373,7 @@ jobs:
       RUN_CPP: ${{ needs.detect-changes.outputs.cpp }}
       RUN_GO: ${{ needs.detect-changes.outputs.go }}
       RUN_ZIG: ${{ needs.detect-changes.outputs.zig }}
+      RUN_ANY: ${{ needs.detect-changes.outputs.any }}
     steps:
       - uses: actions/checkout@v4
 
@@ -226,9 +388,15 @@ jobs:
 
       - name: Put the baked toolchains on PATH
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          bash ci/baked-toolchain.sh python go rust zig kcov
-          for tool in python go rust zig kcov; do
+          tools=(python go rust zig)
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tools+=(kcov)
+          fi
+          bash ci/baked-toolchain.sh "${tools[@]}"
+          for tool in "${tools[@]}"; do
             grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
           done
 
@@ -275,7 +443,12 @@ jobs:
           DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
         run: python3 "$DIRECTORY/timing_report.py" --write-start-stamp "$DIRECTORY/start.json"
 
+      - name: Run uninstrumented Linux tests
+        if: github.event_name != 'workflow_dispatch'
+        run: python ci/run_core_tests.py --suite full --junit-dir TestResults
+
       - name: Run conformance and coverage gate
+        if: github.event_name == 'workflow_dispatch'
         # Target is the strict 100% gate (no flags). TEMPORARY baseline
         # mode (2026-06-10): rust/go report 100% on llamabox but 99.64/99.62
         # in this CI container. A handful of unit tests cover home-dir /
@@ -327,11 +500,13 @@ jobs:
           retention-days: 7
 
       - name: Run Python provider tests
+        if: github.event_name == 'workflow_dispatch'
         # The wrapper and OpenCode provider tests replay the shared --cwd path
         # table (shared/corpus/search_cwd/cases.json) against SQLite fixtures.
         run: python -m pytest search/test_opencode_search.py search/test_session_search.py -q
 
       - name: Verify selected binaries built
+        if: github.event_name == 'workflow_dispatch'
         # Conformance skips missing binaries. Check the instrumented outputs
         # so coverage from native unit tests alone cannot pass the job.
         run: |
@@ -353,7 +528,7 @@ jobs:
         # Post the pooled percentage as pr-crew/coverage even when the gate
         # fails. The status reflects the summary, not the job verdict.
         # Fork and AGit PRs get a read-only token; the script handles HTTP 403.
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/post-coverage-status.py

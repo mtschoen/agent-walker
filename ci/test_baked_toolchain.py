@@ -22,6 +22,8 @@ from ci.test_install_scripts import HANG_GUARD_SECONDS
 SCRIPT_PATH = Path(__file__).resolve().parent / "baked-toolchain.sh"
 
 
+@pytest.mark.os_specific
+@unittest.skipUnless(os.name == "posix", "exercises Linux baked-toolchain.sh")
 class BakedToolchainTests(unittest.TestCase):
     def run_script(
         self,
@@ -575,7 +577,9 @@ class QualityGoLintWorkflowTests(unittest.TestCase):
                 env=env,
                 timeout=HANG_GUARD_SECONDS,
             )
-            self.assertNotEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertNotEqual(
+                completed.returncode, 0, completed.stdout + completed.stderr
+            )
             self.assertIn("go", completed.stderr)
 
     @pytest.mark.os_specific
@@ -623,7 +627,12 @@ class QualityGoLintWorkflowTests(unittest.TestCase):
                 ("pass_with_path_handoff", f"{go_bin}:{lint_bin}", "ok", 0),
                 ("missing_go_on_path", str(lint_bin), "ok", None),
                 ("golangci_lint_absent", str(go_bin), "ok", None),
-                ("golangci_lint_startup_failure", f"{go_bin}:{lint_bin}", "startup_error", 3),
+                (
+                    "golangci_lint_startup_failure",
+                    f"{go_bin}:{lint_bin}",
+                    "startup_error",
+                    3,
+                ),
                 ("golangci_lint_findings", f"{go_bin}:{lint_bin}", "findings", 1),
             ]
             bash_bin = shutil.which("bash") or "/bin/bash"
@@ -647,12 +656,20 @@ class QualityGoLintWorkflowTests(unittest.TestCase):
                     if expected_code == 0:
                         self.assertEqual(completed.returncode, 0, completed.stderr)
                         self.assertIn("go version go1.27.2", completed.stdout)
-                        self.assertIn("golangci-lint has version 2.15.0", completed.stdout)
+                        self.assertIn(
+                            "golangci-lint has version 2.15.0", completed.stdout
+                        )
                         self.assertIn("0 issues.", completed.stdout)
                     elif expected_code is not None:
-                        self.assertEqual(completed.returncode, expected_code, completed.stdout + completed.stderr)
+                        self.assertEqual(
+                            completed.returncode,
+                            expected_code,
+                            completed.stdout + completed.stderr,
+                        )
                     else:
-                        self.assertNotEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                        self.assertNotEqual(
+                            completed.returncode, 0, completed.stdout + completed.stderr
+                        )
 
 
 if __name__ == "__main__":

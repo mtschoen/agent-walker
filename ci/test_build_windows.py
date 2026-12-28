@@ -260,10 +260,76 @@ class BuildWindowsTests(unittest.TestCase):
             invocations = cmake_log.read_text(encoding="utf-8").splitlines()
             self.assertGreaterEqual(len(invocations), 2, invocations)
             configure_line = invocations[0]
+            self.assertIn("-DWALKER_BUILD_TESTS=ON", configure_line)
             self.assertIn(f"-DFETCHCONTENT_SOURCE_DIR_ZSTD={zstd_root}", configure_line)
             self.assertIn(
                 f"-DFETCHCONTENT_SOURCE_DIR_SIMDJSON={simdjson_root}", configure_line
             )
+
+    def test_build_env_file_exports_provisioned_rust_and_zig_cache_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            fixtures = base / "fixtures"
+            fixtures.mkdir()
+            cache_root = base / "cache"
+            cache_root.mkdir()
+            env_file = base / "out" / "build.env"
+            (fixtures / "rustc.cmd").write_text(
+                "@echo off\r\necho rustc 1.0.0 (fixture)\r\n", encoding="utf-8"
+            )
+            (fixtures / "cargo.cmd").write_text(
+                "@echo off\r\n"
+                'mkdir "%CARGO_TARGET_DIR%\\release"\r\n'
+                'echo built> "%CARGO_TARGET_DIR%\\release\\walker.exe"\r\n',
+                encoding="utf-8",
+            )
+            (fixtures / "zig.cmd").write_text(
+                "@echo off\r\n"
+                'if "%1"=="version" (echo 0.17.0& exit /b 0)\r\n'
+                "exit /b 0\r\n",
+                encoding="utf-8",
+            )
+            environment = {
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in PROVISIONED_VARIABLES
+                },
+                "PATH": str(fixtures) + os.pathsep + os.environ["PATH"],
+                "SCHOEN_LAB_BUILD_CACHE_ROOT": str(cache_root),
+                "WALKER_BUILD_ENV_FILE": str(env_file),
+                "RUN_RUST": "true",
+                "RUN_CPP": "false",
+                "RUN_GO": "false",
+                "RUN_ZIG": "true",
+            }
+            copied = ROOT / "rust" / "target" / "release" / "walker.exe"
+            existed = copied.exists()
+            previous = copied.read_bytes() if existed else None
+            try:
+                completed = run_captured(
+                    ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT)],
+                    check=False,
+                    encoding="utf-8",
+                    env=environment,
+                    timeout=HANG_GUARD_SECONDS,
+                )
+                output = completed.stdout + completed.stderr
+                self.assertEqual(completed.returncode, 0, output)
+                exported = dict(
+                    line.split("=", 1)
+                    for line in env_file.read_text(encoding="utf-8-sig").splitlines()
+                    if "=" in line
+                )
+                self.assertIn("CARGO_TARGET_DIR", exported)
+                self.assertIn("ZIG_LOCAL_CACHE_DIR", exported)
+                self.assertTrue(Path(exported["CARGO_TARGET_DIR"]).is_dir())
+                self.assertTrue(Path(exported["ZIG_LOCAL_CACHE_DIR"]).is_dir())
+            finally:
+                if existed:
+                    copied.write_bytes(previous)
+                elif copied.exists():
+                    copied.unlink()
 
 
 SCENARIO_DRIVER = r"""
@@ -617,6 +683,11 @@ class BuildWindowsWorkflowTests(unittest.TestCase):
     def test_successful_builds_exit_zero_after_a_resolver_failure(self) -> None:
         script = SCRIPT.read_text(encoding="utf-8")
         self.assertTrue(script.rstrip().endswith("exit 0"), script[-200:])
+
+    def test_cpp_configure_enables_unit_tests_and_exports_build_env_file(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("-DWALKER_BUILD_TESTS=ON", script)
+        self.assertIn("WALKER_BUILD_ENV_FILE", script)
 
 
 class ProvisionedGoWorkflowTests(unittest.TestCase):

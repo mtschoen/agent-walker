@@ -1,0 +1,558 @@
+"""Focused unit tests for ci/run_core_tests.py and workflow wiring."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "shared") not in sys.path:
+    sys.path.insert(0, str(ROOT / "shared"))
+
+from ci import run_core_tests  # noqa: E402
+from process_safe import ProcessResult  # noqa: E402
+
+WORKFLOW = ROOT / ".gitea" / "workflows" / "ci.yml"
+
+SAMPLE_RUST_STDERR = (
+    "     Running unittests src/main.rs (target/release/deps/walker-1)\n"
+)
+SAMPLE_RUST_STDOUT = (
+    "running 1 test\n"
+    "test core_ok ... ok\n\n"
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n"
+)
+SAMPLE_GO_JSON = (
+    "\n".join(
+        [
+            json.dumps({"Action": "run", "Package": "walker", "Test": "TestCore"}),
+            json.dumps(
+                {
+                    "Action": "pass",
+                    "Package": "walker",
+                    "Test": "TestCore",
+                    "Elapsed": 0.01,
+                }
+            ),
+        ]
+    )
+    + "\n"
+)
+SAMPLE_CPP_STDERR = "test-start: core_case\ntest-time: core_case 0.005\n"
+
+
+def _touch_executable(path: Path, *, executable: bool = True) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    if os.name != "nt":
+        mode = 0o755 if executable else 0o644
+        path.chmod(mode)
+    return path
+
+
+def _populate_binaries(
+    repo: Path,
+    languages: tuple[str, ...],
+    *,
+    is_windows: bool,
+    cpp_multiconfig: bool = True,
+) -> None:
+    suffix = ".exe" if is_windows else ""
+    if "rust" in languages:
+        _touch_executable(repo / "rust" / "target" / "release" / f"walker{suffix}")
+    if "go" in languages:
+        _touch_executable(repo / "go" / f"walker{suffix}")
+    if "zig" in languages:
+        _touch_executable(repo / "zig" / "zig-out" / "bin" / f"walker{suffix}")
+    if "cpp" in languages:
+        cpp_dir = (
+            repo / "cpp" / "build" / "Release"
+            if (is_windows and cpp_multiconfig)
+            else repo / "cpp" / "build"
+        )
+        _touch_executable(cpp_dir / f"walker{suffix}")
+        _touch_executable(cpp_dir / f"walker_unit_tests{suffix}")
+
+
+class FakeRunner:
+    def __init__(self, handler=None) -> None:
+        self.calls: list[tuple[list[str], str | None, dict[str, str]]] = []
+        self._handler = handler
+
+    def __call__(
+        self,
+        command: list[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        **_kwargs: object,
+    ) -> ProcessResult:
+        env_copy = dict(env or {})
+        self.calls.append((list(command), cwd, env_copy))
+        if self._handler is not None:
+            result = self._handler(command, cwd, env_copy)
+            if result is not None:
+                return result
+        if command[:2] == ["cargo", "test"]:
+            return ProcessResult(0, SAMPLE_RUST_STDOUT, SAMPLE_RUST_STDERR)
+        if command[:2] == ["go", "test"]:
+            return ProcessResult(0, SAMPLE_GO_JSON, "")
+        if command and "walker_unit_tests" in Path(command[0]).name:
+            return ProcessResult(0, "", SAMPLE_CPP_STDERR)
+        return ProcessResult(0, "ok\n", "")
+
+
+class SelectionTests(unittest.TestCase):
+    def test_none_selected_exits_zero_with_zero_subprocesses(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            code = run_core_tests.main(
+                [],
+                repo_root=Path(tmp),
+                environ={
+                    "RUN_RUST": "false",
+                    "RUN_CPP": "false",
+                    "RUN_GO": "false",
+                    "RUN_ZIG": "false",
+                    "RUN_ANY": "false",
+                },
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.calls, [])
+
+    def test_inconsistent_selection_exits_two_with_zero_subprocesses(self) -> None:
+        for env in (
+            {
+                "RUN_RUST": "false",
+                "RUN_CPP": "false",
+                "RUN_GO": "false",
+                "RUN_ZIG": "false",
+                "RUN_ANY": "true",
+            },
+            {
+                "RUN_RUST": "true",
+                "RUN_CPP": "false",
+                "RUN_GO": "false",
+                "RUN_ZIG": "false",
+                "RUN_ANY": "false",
+            },
+            {"RUN_RUST": "maybe", "RUN_ANY": "true"},
+        ):
+            with self.subTest(env=env):
+                runner = FakeRunner()
+                with tempfile.TemporaryDirectory() as tmp:
+                    code = run_core_tests.main(
+                        [],
+                        repo_root=Path(tmp),
+                        environ=env,
+                        is_windows=False,
+                        runner=runner,
+                    )
+                self.assertEqual(code, 2)
+                self.assertEqual(runner.calls, [])
+
+    def test_single_language_selection_runs_only_selected_language(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("go",), is_windows=False)
+            code = run_core_tests.main(
+                ["--go", "true", "--any", "true", "--suite", "core"],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 0)
+        commands = [cmd for cmd, _cwd, _env in runner.calls]
+        self.assertEqual(commands[0], ["go", "build", "-o", "walker", "."])
+        self.assertIn("-m", commands[1])
+        self.assertIn("not os_specific", commands[1])
+        self.assertEqual(
+            commands[2], ["go", "test", "-count=1", "-skip", "^TestOSSpecific", "./..."]
+        )
+        self.assertEqual(
+            commands[3][-2:], [str(repo / "shared" / "conformance.py"), "go"]
+        )
+        self.assertEqual(len(commands), 4)
+
+
+class SuiteAndJunitTests(unittest.TestCase):
+    def test_all_languages_core_and_junit_generation(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            junit_dir = Path(tmp) / "junit"
+            _populate_binaries(repo, run_core_tests.LANGUAGES, is_windows=False)
+            env = {
+                "RUN_RUST": "true",
+                "RUN_CPP": "true",
+                "RUN_GO": "true",
+                "RUN_ZIG": "true",
+                "RUN_ANY": "true",
+                "WALKER_ZSTD_SOURCE_DIR": "/opt/fleet/zstd",
+                "WALKER_SIMDJSON_SOURCE_DIR": "/opt/fleet/simdjson",
+            }
+            code = run_core_tests.main(
+                ["--suite", "core", "--junit-dir", str(junit_dir)],
+                repo_root=repo,
+                environ=env,
+                is_windows=False,
+                runner=runner,
+            )
+            self.assertEqual(code, 0)
+            commands = [cmd for cmd, _cwd, _env in runner.calls]
+            self.assertIn(
+                ["cargo", "build", "--release", "--locked", "--all-targets"], commands
+            )
+            cmake_cfg = next(cmd for cmd in commands if cmd[:2] == ["cmake", "-S"])
+            self.assertIn("-DWALKER_BUILD_TESTS=ON", cmake_cfg)
+            self.assertIn("-DFETCHCONTENT_SOURCE_DIR_ZSTD=/opt/fleet/zstd", cmake_cfg)
+            self.assertIn(
+                "-DFETCHCONTENT_SOURCE_DIR_SIMDJSON=/opt/fleet/simdjson", cmake_cfg
+            )
+            self.assertIn(
+                [
+                    "cargo",
+                    "test",
+                    "--release",
+                    "--locked",
+                    "--no-fail-fast",
+                    "--",
+                    "--skip",
+                    "os_specific_",
+                ],
+                commands,
+            )
+            self.assertIn(
+                [
+                    "go",
+                    "test",
+                    "-count=1",
+                    "-json",
+                    "-skip",
+                    "^TestOSSpecific",
+                    "./...",
+                ],
+                commands,
+            )
+            self.assertIn(
+                [str(repo / "cpp" / "build" / "walker_unit_tests"), "--core"], commands
+            )
+            self.assertIn(
+                ["zig", "test", "src/main.zig", "--test-filter", "core:"], commands
+            )
+            for lang in ("rust", "cpp", "go"):
+                xml_path = junit_dir / f"unit-{lang}.junit.xml"
+                self.assertTrue(xml_path.is_file(), xml_path)
+                tree = ElementTree.parse(xml_path)
+                self.assertGreaterEqual(len(tree.findall(".//testcase")), 1)
+            for lang in run_core_tests.LANGUAGES:
+                conf_cmd = next(
+                    cmd
+                    for cmd in commands
+                    if len(cmd) >= 3
+                    and cmd[1].endswith("conformance.py")
+                    and cmd[2] == lang
+                )
+                self.assertIn("--junit-xml", conf_cmd)
+                self.assertIn(
+                    str(junit_dir / f"conformance-{lang}.junit.xml"), conf_cmd
+                )
+
+    def test_full_suite_omits_core_filters(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, run_core_tests.LANGUAGES, is_windows=False)
+            code = run_core_tests.main(
+                [
+                    "--rust",
+                    "true",
+                    "--cpp",
+                    "true",
+                    "--go",
+                    "true",
+                    "--zig",
+                    "true",
+                    "--any",
+                    "true",
+                    "--suite",
+                    "full",
+                ],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 0)
+        commands = [cmd for cmd, _cwd, _env in runner.calls]
+        pytest_cmd = next(cmd for cmd in commands if "pytest" in cmd)
+        self.assertNotIn("not os_specific", pytest_cmd)
+        self.assertIn(
+            ["cargo", "test", "--release", "--locked", "--no-fail-fast"], commands
+        )
+        self.assertIn(["go", "test", "-count=1", "./..."], commands)
+        self.assertIn([str(repo / "cpp" / "build" / "walker_unit_tests")], commands)
+        self.assertIn(["zig", "test", "src/main.zig"], commands)
+
+
+class PlatformResolutionTests(unittest.TestCase):
+    def test_windows_multiconfig_and_build_env_file_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(
+                repo, ("rust", "cpp", "zig"), is_windows=True, cpp_multiconfig=True
+            )
+            expected_cargo_target = str(repo / "cache" / "cargo-target")
+            expected_zig_cache = str(repo / "cache" / "zig-cache")
+
+            def handler(command, _cwd, env):
+                if command and command[0] == "pwsh":
+                    env_file = Path(env["WALKER_BUILD_ENV_FILE"])
+                    env_file.write_text(
+                        f"CARGO_TARGET_DIR={expected_cargo_target}\n"
+                        f"ZIG_LOCAL_CACHE_DIR={expected_zig_cache}\n",
+                        encoding="utf-8-sig",
+                    )
+                    return ProcessResult(0, "built\n", "")
+                return None
+
+            runner = FakeRunner(handler=handler)
+            code = run_core_tests.main(
+                ["--rust", "true", "--cpp", "true", "--zig", "true", "--any", "true"],
+                repo_root=repo,
+                environ={},
+                is_windows=True,
+                runner=runner,
+            )
+            self.assertEqual(code, 0)
+            cargo_call = next(
+                (cmd, env)
+                for cmd, _cwd, env in runner.calls
+                if cmd[:2] == ["cargo", "test"]
+            )
+            zig_call = next(
+                (cmd, env)
+                for cmd, _cwd, env in runner.calls
+                if cmd[:2] == ["zig", "test"]
+            )
+            cpp_conf = next(
+                env
+                for cmd, _cwd, env in runner.calls
+                if len(cmd) >= 3
+                and cmd[1].endswith("conformance.py")
+                and cmd[2] == "cpp"
+            )
+            self.assertEqual(cargo_call[1]["CARGO_TARGET_DIR"], expected_cargo_target)
+            self.assertEqual(zig_call[1]["ZIG_LOCAL_CACHE_DIR"], expected_zig_cache)
+            self.assertEqual(
+                cpp_conf["WALKER_BIN_CPP"],
+                str(repo / "cpp" / "build" / "Release" / "walker.exe"),
+            )
+
+    def test_windows_single_config_fallback_and_walker_bin_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("cpp",), is_windows=True, cpp_multiconfig=False)
+            custom_go = _touch_executable(repo / "custom" / "my-walker.exe")
+            runner = FakeRunner()
+            code = run_core_tests.main(
+                ["--cpp", "true", "--go", "true", "--any", "true"],
+                repo_root=repo,
+                environ={"WALKER_BIN_GO": str(custom_go)},
+                is_windows=True,
+                runner=runner,
+            )
+            self.assertEqual(code, 0)
+            cpp_conf = next(
+                env
+                for cmd, _cwd, env in runner.calls
+                if len(cmd) >= 3
+                and cmd[1].endswith("conformance.py")
+                and cmd[2] == "cpp"
+            )
+            go_conf = next(
+                env
+                for cmd, _cwd, env in runner.calls
+                if len(cmd) >= 3
+                and cmd[1].endswith("conformance.py")
+                and cmd[2] == "go"
+            )
+            self.assertEqual(
+                cpp_conf["WALKER_BIN_CPP"], str(repo / "cpp" / "build" / "walker.exe")
+            )
+            self.assertEqual(go_conf["WALKER_BIN_GO"], str(custom_go))
+
+    def test_normalize_runtime_env_canonicalizes_temp_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real_dir = Path(tmp).resolve()
+            env = run_core_tests.normalize_runtime_env(
+                {"TMPDIR": str(real_dir), "TEMP": str(real_dir), "TMP": str(real_dir)},
+                junit_dir=None,
+                is_windows=True,
+            )
+            for key in ("TMPDIR", "TEMP", "TMP"):
+                self.assertEqual(env[key], os.path.realpath(str(real_dir)))
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable bit check")
+    def test_posix_rejects_non_executable_binary_before_conformance(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            binary = _touch_executable(repo / "go" / "walker", executable=False)
+            self.assertFalse(binary.stat().st_mode & stat.S_IXUSR)
+            code = run_core_tests.main(
+                ["--go", "true", "--any", "true"],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(runner.calls), 1)  # only go build ran; no conformance
+
+
+class FailureModeTests(unittest.TestCase):
+    def test_missing_binary_fails_hard_before_conformance(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            code = run_core_tests.main(
+                ["--rust", "true", "--any", "true"],
+                repo_root=Path(tmp),
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_build_failure_stops_before_tests(self) -> None:
+        def fail_build(command, _cwd, _env):
+            if command[:2] == ["go", "build"]:
+                return ProcessResult(1, "", "compile error\n")
+            return None
+
+        runner = FakeRunner(handler=fail_build)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("go",), is_windows=False)
+            code = run_core_tests.main(
+                ["--go", "true", "--any", "true"],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_unit_test_failure_still_writes_junit_and_exits_nonzero(self) -> None:
+        def fail_go_test(command, _cwd, _env):
+            if command[:2] == ["go", "test"]:
+                failing_json = "\n".join(
+                    [
+                        json.dumps(
+                            {"Action": "run", "Package": "walker", "Test": "TestBroken"}
+                        ),
+                        json.dumps(
+                            {
+                                "Action": "fail",
+                                "Package": "walker",
+                                "Test": "TestBroken",
+                                "Elapsed": 0.02,
+                            }
+                        ),
+                    ]
+                )
+                return ProcessResult(1, failing_json + "\n", "")
+            return None
+
+        runner = FakeRunner(handler=fail_go_test)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            junit_dir = Path(tmp) / "junit"
+            _populate_binaries(repo, ("go",), is_windows=False)
+            code = run_core_tests.main(
+                ["--go", "true", "--any", "true", "--junit-dir", str(junit_dir)],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+            self.assertEqual(code, 1)
+            xml_path = junit_dir / "unit-go.junit.xml"
+            self.assertTrue(xml_path.is_file())
+            tree = ElementTree.parse(xml_path)
+            self.assertEqual(len(tree.findall(".//failure")), 1)
+
+    def test_conformance_skip_output_fails_even_with_zero_exit(self) -> None:
+        def skip_conformance(command, _cwd, _env):
+            if len(command) >= 3 and command[1].endswith("conformance.py"):
+                return ProcessResult(0, "  [  go] SKIP  no built binary\n", "")
+            return None
+
+        runner = FakeRunner(handler=skip_conformance)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("go",), is_windows=False)
+            code = run_core_tests.main(
+                ["--go", "true", "--any", "true"],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 1)
+
+
+class WorkflowWiringTests(unittest.TestCase):
+    @staticmethod
+    def _job_block(job_name: str, next_job: str | None) -> str:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        after = text.split(f"  {job_name}:\n", 1)[1]
+        if next_job is None:
+            return after
+        return after.split(f"\n  {next_job}:\n", 1)[0]
+
+    def test_test_core_job_is_platform_agnostic_and_instrument_free(self) -> None:
+        block = self._job_block("test-core", "test-linux")
+        self.assertIn("runs-on: platform-agnostic", block)
+        self.assertIn("if: needs.detect-changes.outputs.any == 'true'", block)
+        self.assertIn("ci/run_core_tests.py --suite core", block)
+        self.assertNotIn("shared/coverage.py", block)
+        self.assertNotIn("post-coverage-status.py", block)
+        self.assertNotIn("kcov", block)
+        self.assertNotIn("--baseline", block)
+
+    def test_test_linux_uses_core_runner_for_non_manual_and_gates_coverage(
+        self,
+    ) -> None:
+        block = self._job_block("test-linux", "test-windows")
+        self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
+        self.assertIn("if: github.event_name != 'workflow_dispatch'", block)
+        self.assertIn(
+            "python ci/run_core_tests.py --suite full --junit-dir TestResults", block
+        )
+        cov_step = block.split("- name: Run conformance and coverage gate\n", 1)[
+            1
+        ].split("\n      - ", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", cov_step)
+        post_step = block.split("- name: Post coverage status\n", 1)[1]
+        self.assertIn(
+            "if: always() && github.event_name == 'workflow_dispatch'", post_step
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
