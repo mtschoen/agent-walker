@@ -106,7 +106,7 @@ jobs:
 
   detect-changes:
     name: Select implementations
-    runs-on: ubuntu-latest
+    runs-on: platform-agnostic-light
     outputs:
       rust: ${{ steps.selection.outputs.rust }}
       cpp: ${{ steps.selection.outputs.cpp }}
@@ -120,6 +120,7 @@ jobs:
 
       - name: Select changed implementations
         id: selection
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -128,24 +129,54 @@ jobs:
           CURRENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python -m pytest --strict-markers -q ci
-          tmp_dir="$(mktemp -d)"
+          python_executable=
+          supported_python=false
+          while IFS= read -r candidate; do
+            # Windows Store aliases can launch the Store instead of Python.
+            if [[ "$OSTYPE" == msys* && "$candidate" == */[Ww]indows[Aa]pps/* ]]; then
+              continue
+            fi
+            if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1; then
+              supported_python=true
+              if "$candidate" -c 'import pytest' </dev/null >/dev/null 2>&1; then
+                python_executable="$candidate"
+                break
+              fi
+            fi
+          done < <(
+            if [[ "$OSTYPE" == msys* && -n "${SCHOEN_LAB_TOOL_STORE_ROOT:-}" ]]; then
+              cygpath -u "$SCHOEN_LAB_TOOL_STORE_ROOT/python-current/python.exe" || true
+            fi
+            type -aP python python3 || true
+          )
+          if [[ -z "$python_executable" ]]; then
+            if [[ "$supported_python" == true ]]; then
+              echo "::error::Runner Python 3.9+ found, but none can import pytest; provision pytest for runner Python." >&2
+            else
+              echo "::error::No working Python 3.9+ found; provision runner Python or put it on PATH." >&2
+            fi
+            exit 1
+          fi
+          tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-walker-selection.XXXXXXXX")"
           trap 'rm -rf "$tmp_dir"' EXIT
+          # On macOS the runner's TMPDIR can use the /var symlink.
+          test_tmp_dir="$(cd -- "$tmp_dir" && pwd -P)"
+          TMPDIR="$test_tmp_dir" "$python_executable" -m pytest --strict-markers -q ci
           selection_file="$tmp_dir/selection"
           diff_file="$tmp_dir/diff"
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            python ci/select_languages.py --all < /dev/null > "$selection_file"
+            "$python_executable" ci/select_languages.py --all < /dev/null > "$selection_file"
           else
             if ! merge_base=$(git merge-base "$PULL_REQUEST_BASE_SHA" "$PULL_REQUEST_HEAD_SHA"); then
               echo "::warning::change range unavailable; selecting all implementations"
-              python ci/select_languages.py --all < /dev/null > "$selection_file"
+              "$python_executable" ci/select_languages.py --all < /dev/null > "$selection_file"
             else
               diff_status=0
               git diff --name-only --no-renames -z "$merge_base" "$PULL_REQUEST_HEAD_SHA" > "$diff_file" || diff_status=$?
               if [ "$diff_status" -ne 0 ] || [ ! -s "$diff_file" ]; then
                 echo "::warning::diff failed or empty; selecting all implementations"
               fi
-              python ci/select_languages.py --diff-status "$diff_status" < "$diff_file" > "$selection_file"
+              "$python_executable" ci/select_languages.py --diff-status "$diff_status" < "$diff_file" > "$selection_file"
             fi
           fi
           cat "$selection_file"
