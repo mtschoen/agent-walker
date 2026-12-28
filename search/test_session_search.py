@@ -132,16 +132,18 @@ def test_timeout_raises_runtimeerror_not_process_timeout(monkeypatch):
     # subprocess.TimeoutExpired) when the walker binary wedges past
     # SUBPROCESS_TIMEOUT_SECONDS; _run_search must translate it into the CLI's
     # RuntimeError contract rather than leaking a process_safe-specific type.
-    def _raise_timeout(*args, **kwargs):
-        raise ProcessTimeout(
-            ["walker", "search"], session_search.SUBPROCESS_TIMEOUT_SECONDS
-        )
+    def _raise_timeout(command, *, timeout, **kwargs):
+        assert timeout == 120
+        raise ProcessTimeout(command, timeout)
 
     monkeypatch.setattr(session_search, "run_captured", _raise_timeout)
     with pytest.raises(RuntimeError) as excinfo:
         session_search._run_search(["anything"])
-    assert "timed out" in str(excinfo.value).lower()
-    assert str(session_search.SUBPROCESS_TIMEOUT_SECONDS) in str(excinfo.value)
+    message = str(excinfo.value)
+    assert f"timed out after {session_search.SUBPROCESS_TIMEOUT_SECONDS}s" in message
+    assert "archive" in message
+    assert "--since" in message
+    assert "unreachable" in message
 
 
 def test_agent_search_merges_and_sorts_providers(monkeypatch):

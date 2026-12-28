@@ -1168,8 +1168,11 @@ tracking, and every native bare-flag invocation remain Claude-specific.
   before any provider runs, even if another provider would be unavailable or
   empty. If every selected provider
   fails, the CLI prints the combined error to stderr and exits 1. A non-zero
-  walker exit or 30 s subprocess timeout contributes the walker's stderr to
-  that provider error. If another provider succeeds, the failed provider is
+  walker exit includes walker stderr in the provider error when available.
+  If the 120 s subprocess hang guard expires, the provider error reports the
+  timeout and its possible causes (an archive walk that is too large or an
+  unreachable root) and suggests narrowing the walk with `--since`.
+  If another provider succeeds, the failed provider is
   marked unavailable in `summary.providers` and its error is included in `note`.
   A successful walker's truncation hint is also passed through as `note`.
 - **Installation:** `install.sh` and `install.bat` copy the CLI, its OpenCode

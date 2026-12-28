@@ -36,9 +36,11 @@ from opencode_search import (
 )
 from process_safe import ProcessTimeout, run_captured
 
-# The walker should never take this long unless a network root is hung; the
-# CLI is supposed to degrade gracefully, so the timeout is just the safety net.
-SUBPROCESS_TIMEOUT_SECONDS = 30
+# A hang guard, not an expected duration. A healthy walk of zstd archive roots
+# is bounded by decompression: 5.8 GB (25,414 files) measured 49 to 77 seconds
+# on an 8-core host on 2026-12-28, and the archive only grows. The bound exists
+# so a hung network root still lets the CLI degrade gracefully.
+SUBPROCESS_TIMEOUT_SECONDS = 120
 
 
 def _binary_candidates() -> list[Path]:
@@ -104,8 +106,9 @@ def _run_search(arguments: list[str]) -> dict[str, Any]:
         )
     except ProcessTimeout as error:
         raise RuntimeError(
-            f"walker search timed out after {SUBPROCESS_TIMEOUT_SECONDS}s; a configured "
-            f"root may be unreachable. Command: {' '.join(command)}"
+            f"walker search timed out after {SUBPROCESS_TIMEOUT_SECONDS}s; the archive "
+            f"roots may be too large to walk in that time (narrow with --since), or a "
+            f"configured root may be unreachable. Command: {' '.join(command)}"
         ) from error
 
     stderr = (completed.stderr or "").strip()
