@@ -315,7 +315,7 @@ fn parseFailure(arena: *std.heap.ArenaAllocator, raw: []const []const u8) ![]con
     };
 }
 
-test "parseArgs reads every flag" {
+test "core: parseArgs reads every flag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const args = try parseOk(&arena, &.{
@@ -335,7 +335,7 @@ test "parseArgs reads every flag" {
     try std.testing.expect((try parseOk(&arena, &.{"--version"})).show_version);
 }
 
-test "parseArgs reports usage errors" {
+test "core: parseArgs reports usage errors" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqualStrings("--win-start is required", try parseFailure(&arena, &.{"--no-config"}));
@@ -352,7 +352,7 @@ test "parseArgs reports usage errors" {
     try std.testing.expectEqualStrings("unknown flag: --period", try parseFailure(&arena, &.{ "--win-start", "0", "--period", "5" }));
 }
 
-test "bucketCount is max(1, floor(hours) + 1) up to the bound" {
+test "core: bucketCount is max(1, floor(hours) + 1) up to the bound" {
     try std.testing.expectEqual(@as(?usize, 1), bucketCount(100.0, 100.0));
     try std.testing.expectEqual(@as(?usize, 1), bucketCount(100.0, 50.0));
     try std.testing.expectEqual(@as(?usize, 1), bucketCount(0.0, 3599.0));
@@ -361,7 +361,7 @@ test "bucketCount is max(1, floor(hours) + 1) up to the bound" {
     try std.testing.expectEqual(@as(?usize, null), bucketCount(0.0, 1_000_000.0 * 3600.0));
 }
 
-test "formatOutput keeps the SPEC key order and six decimals" {
+test "core: formatOutput keeps the SPEC key order and six decimals" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const text = try formatOutput(arena.allocator(), &.{ 0.0, 1.25 }, 1780000000.0, 3, 2, 7);
@@ -393,7 +393,7 @@ fn testSettings(pool: ?pricing.Pool) WalkSettings {
     return .{ .win_start = test_window_start, .buckets = 3, .pool = pool };
 }
 
-test "acceptLine applies the pace-hourly accept rules" {
+test "core: acceptLine applies the pace-hourly accept rules" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -423,7 +423,7 @@ test "acceptLine applies the pace-hourly accept rules" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), carried_turn.cost, 1e-9);
 }
 
-test "an invalid copy does not suppress a later valid copy of the same id" {
+test "core: an invalid copy does not suppress a later valid copy of the same id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -437,7 +437,7 @@ test "an invalid copy does not suppress a later valid copy of the same id" {
     try std.testing.expectApproxEqAbs(@as(f64, 4.0), valid.cost, 1e-9);
 }
 
-test "--pool counts only Antigravity turns of that pool, using the carried model" {
+test "core: --pool counts only Antigravity turns of that pool, using the carried model" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -464,7 +464,7 @@ test "--pool counts only Antigravity turns of that pool, using the carried model
     try std.testing.expect(acceptLine(alloc, claude, testSettings(null), &plain_seen, &plain_carried, &turns) != null);
 }
 
-test "a line with trailing content is dropped and does not claim its id" {
+test "core: a line with trailing content is dropped and does not claim its id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

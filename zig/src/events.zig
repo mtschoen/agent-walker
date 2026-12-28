@@ -354,7 +354,7 @@ pub fn run(gpa: Allocator, argv: [][]const u8) !void {
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
-test "an events line with trailing content is skipped and does not claim its id" {
+test "core: an events line with trailing content is skipped and does not claim its id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -372,7 +372,7 @@ test "an events line with trailing content is skipped and does not claim its id"
     try std.testing.expectEqualStrings("m", records.items[0].id);
 }
 
-test "an events line with no message id carries an empty id and is not deduplicated" {
+test "core: an events line with no message id carries an empty id and is not deduplicated" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

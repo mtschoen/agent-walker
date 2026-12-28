@@ -128,7 +128,7 @@ jobs:
           CURRENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python -m unittest discover -s ci
+          python -m pytest --strict-markers -q ci
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "$tmp_dir"' EXIT
           selection_file="$tmp_dir/selection"
@@ -379,7 +379,13 @@ jobs:
 
       - name: Test build and search launchers
         shell: pwsh
-        run: python -m unittest ci.test_build_windows ci.test_install_scripts -v
+        run: |
+          python -c "import pytest" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            python -m pip install --quiet "pytest<9"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -m pytest --strict-markers -q ci/test_build_windows.py ci/test_install_scripts.py
 
       - name: Build selected implementations (concurrently)
         # The builds are independent, so ci/build-windows.ps1 runs them at
@@ -417,10 +423,6 @@ jobs:
           python shared/conformance.py @languages
 
       - name: Run Python provider tests
-        # Same suite as the Linux job. pytest is installed on demand when the
-        # provisioned interpreter lacks it.
+        # Same suite as the Linux job.
         shell: pwsh
-        run: |
-          python -c "import pytest" 2>$null
-          if ($LASTEXITCODE -ne 0) { python -m pip install --quiet pytest }
-          python -m pytest search/test_opencode_search.py search/test_session_search.py -q
+        run: python -m pytest search/test_opencode_search.py search/test_session_search.py -q

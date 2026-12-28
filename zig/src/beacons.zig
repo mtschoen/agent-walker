@@ -1432,7 +1432,7 @@ const SliceTailSource = struct {
     }
 };
 
-test "findLatestFromTailWith handles LF, CRLF, no trailing LF, malformed tail, and block crossings" {
+test "core: findLatestFromTailWith handles LF, CRLF, no trailing LF, malformed tail, and block crossings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1475,7 +1475,7 @@ test "findLatestFromTailWith handles LF, CRLF, no trailing LF, malformed tail, a
     try std.testing.expectEqualStrings("end-no-eta", long_hit.beacon.summary);
 }
 
-test "fast path stops before reading target prefix" {
+test "core: fast path stops before reading target prefix" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1492,7 +1492,7 @@ test "fast path stops before reading target prefix" {
     try std.testing.expect(src.min_offset > 0);
 }
 
-test "probe error falls back to accessible transcripts" {
+test "core: probe error falls back to accessible transcripts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1519,7 +1519,7 @@ test "probe error falls back to accessible transcripts" {
     try std.testing.expectEqualStrings("nested", hit.beacon.summary);
 }
 
-test "resolveLatestWith fast path, decoys, and fallbacks" {
+test "core: resolveLatestWith fast path, decoys, and fallbacks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

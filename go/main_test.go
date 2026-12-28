@@ -23,8 +23,8 @@ func TestHomeDirectoryNoEnv(t *testing.T) {
 	}
 }
 
-// TestHomeDirectoryHomeUnixWins on non-Windows confirms HOME is preferred.
-func TestHomeDirectoryHomeUnixWins(t *testing.T) {
+// TestOSSpecificHomeDirectoryHomeUnixWins on non-Windows confirms HOME is preferred.
+func TestOSSpecificHomeDirectoryHomeUnixWins(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix-only behavior")
 	}
@@ -35,8 +35,8 @@ func TestHomeDirectoryHomeUnixWins(t *testing.T) {
 	}
 }
 
-// TestHomeDirectoryFallback covers the secondary-env branch (line 193).
-func TestHomeDirectoryFallback(t *testing.T) {
+// TestOSSpecificHomeDirectoryFallback covers the secondary-env branch (line 193).
+func TestOSSpecificHomeDirectoryFallback(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix-only path")
 	}
@@ -58,8 +58,8 @@ func TestDefaultProjectsRootNoHome(t *testing.T) {
 	}
 }
 
-// TestDefaultProjectsRootWithHome confirms happy path.
-func TestDefaultProjectsRootWithHome(t *testing.T) {
+// TestOSSpecificDefaultProjectsRootWithHome confirms happy path.
+func TestOSSpecificDefaultProjectsRootWithHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix-only path")
 	}
@@ -243,10 +243,10 @@ func TestHomeEnvVarsOrdering(t *testing.T) {
 	}
 }
 
-// TestDiscoverGroupsUnreadableSlugDir verifies that a slug directory that
+// TestOSSpecificDiscoverGroupsUnreadableSlugDir verifies that a slug directory that
 // cannot be listed (chmod 000) is silently skipped for the subagent walk.
 // The parent glob also silently fails on unlistable dirs.
-func TestDiscoverGroupsUnreadableSlugDir(t *testing.T) {
+func TestOSSpecificDiscoverGroupsUnreadableSlugDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 000 not supported on Windows")
 	}
@@ -269,10 +269,10 @@ func TestDiscoverGroupsUnreadableSlugDir(t *testing.T) {
 	}
 }
 
-// TestDiscoverGroupsDanglingSymlinks verifies that dangling symlinks for both
+// TestOSSpecificDiscoverGroupsDanglingSymlinks verifies that dangling symlinks for both
 // the parent-glob path (os.Stat fails on the .jsonl symlink) and the subagent
 // path are silently skipped via the err != nil continue.
-func TestDiscoverGroupsDanglingSymlinks(t *testing.T) {
+func TestOSSpecificDiscoverGroupsDanglingSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require elevated privileges on Windows")
 	}

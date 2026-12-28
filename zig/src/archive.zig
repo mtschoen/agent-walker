@@ -71,19 +71,19 @@ pub fn expandArchiveRoot(allocator: Allocator, path: []const u8) ![][]const u8 {
     return hosts;
 }
 
-test "parentSessionId accepts both suffixes" {
+test "core: parentSessionId accepts both suffixes" {
     try std.testing.expectEqualStrings("abc", parentSessionId("abc.jsonl").?);
     try std.testing.expectEqualStrings("abc", parentSessionId("abc.jsonl.zst").?);
     try std.testing.expect(parentSessionId("abc.jsonl.gz") == null);
     try std.testing.expect(parentSessionId("abc.txt") == null);
 }
 
-test "subagentAgentId requires the prefix" {
+test "core: subagentAgentId requires the prefix" {
     try std.testing.expectEqualStrings("aaa", subagentAgentId("agent-aaa.jsonl.zst").?);
     try std.testing.expect(subagentAgentId("aaa.jsonl") == null);
 }
 
-test "inflate round trips and rejects a corrupt frame" {
+test "core: inflate round trips and rejects a corrupt frame" {
     const allocator = std.testing.allocator;
     // A minimal valid frame: magic number, single-segment header, one empty
     // raw block. Decodes to the empty string.

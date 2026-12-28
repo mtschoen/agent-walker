@@ -1150,7 +1150,7 @@ mod tests {
     /// discover_latest_paths returns empty when the root directory is unreadable.
     #[cfg(unix)]
     #[test]
-    fn discover_latest_paths_unreadable_root_returns_empty() {
+    fn os_specific_discover_latest_paths_unreadable_root_returns_empty() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempdir_path("latest-unreadable-root");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();

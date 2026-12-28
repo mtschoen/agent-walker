@@ -10,6 +10,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -240,6 +242,7 @@ class BakedToolchainTests(unittest.TestCase):
                     self.assertEqual(output_content, expected_output)
                     self.assertEqual(path_content, expected_path)
 
+    @pytest.mark.os_specific
     def test_detects_baked_python(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_path = Path(temporary_directory)
@@ -538,6 +541,7 @@ class QualityGoLintWorkflowTests(unittest.TestCase):
         self.assertIn('node "$RUNNER_TEMP/aislop/dist/cli.js" ci .', aislop_step)
         self.assertNotIn("actions/setup-go", quality)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises bash workflow step")
     def test_baked_toolchain_step_fails_when_go_is_missing(self) -> None:
         step_script = self._extract_run_script(
@@ -574,6 +578,7 @@ class QualityGoLintWorkflowTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             self.assertIn("go", completed.stderr)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises bash workflow step")
     def test_go_lint_step_handoff_and_failure_modes(self) -> None:
         step_script = self._extract_run_script(self._extract_step("Run Go lint"))

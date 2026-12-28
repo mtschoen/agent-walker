@@ -585,9 +585,9 @@ func TestParseSearchTimeArgNumericShapeFailsParse(t *testing.T) {
 	}
 }
 
-// TestSearchDiscoverFilesUnreadableSlugDir verifies that a slug directory that
+// TestOSSpecificSearchDiscoverFilesUnreadableSlugDir verifies that a slug directory that
 // cannot be listed (chmod 000) is silently skipped.
-func TestSearchDiscoverFilesUnreadableSlugDir(t *testing.T) {
+func TestOSSpecificSearchDiscoverFilesUnreadableSlugDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 000 not supported on Windows")
 	}

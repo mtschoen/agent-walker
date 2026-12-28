@@ -2991,7 +2991,7 @@ fn testKey(alloc: Allocator, value: []const u8) ![]const u8 {
     return filter.keys[0];
 }
 
-test "windows paths ignore separator style, case and trailing separators" {
+test "core: windows paths ignore separator style, case and trailing separators" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3011,7 +3011,7 @@ test "windows paths ignore separator style, case and trailing separators" {
     try std.testing.expect(!(try testFilter(alloc, "D:\\Dev\\Example\\Project")).matches(alloc, recorded));
 }
 
-test "posix paths stay case-sensitive and exact" {
+test "core: posix paths stay case-sensitive and exact" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3025,7 +3025,7 @@ test "posix paths stay case-sensitive and exact" {
     try std.testing.expectEqualStrings("p|/", try testKey(alloc, "/.."));
 }
 
-test "git bash spelling reads both ways and only on the query side" {
+test "core: git bash spelling reads both ways and only on the query side" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3038,7 +3038,7 @@ test "git bash spelling reads both ways and only on the query side" {
     try std.testing.expect(!(try testFilter(alloc, "C:\\Dev\\Example\\Project")).matches(alloc, "/c/Dev/Example/Project"));
 }
 
-test "unc paths match with either separator and any case" {
+test "core: unc paths match with either separator and any case" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3053,7 +3053,7 @@ test "unc paths match with either separator and any case" {
     try std.testing.expectEqual(@as(usize, 3), (try testFilter(alloc, "//a/b")).keys.len);
 }
 
-test "windows case folding covers the documented alphabets" {
+test "core: windows case folding covers the documented alphabets" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3080,7 +3080,7 @@ test "windows case folding covers the documented alphabets" {
     try std.testing.expectEqualStrings("a\xff\xc3", invalid);
 }
 
-test "relative values resolve in the invoking directory's syntax" {
+test "core: relative values resolve in the invoking directory's syntax" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3102,7 +3102,7 @@ test "relative values resolve in the invoking directory's syntax" {
     }
 }
 
-test "unreadable values are loud errors" {
+test "core: unreadable values are loud errors" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3121,7 +3121,7 @@ test "unreadable values are loud errors" {
     try std.testing.expectError(error.OutOfMemory, parseArgs(std.testing.failing_allocator, &args));
 }
 
-test "recorded directories that are not absolute never match" {
+test "core: recorded directories that are not absolute never match" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3131,7 +3131,7 @@ test "recorded directories that are not absolute never match" {
     }
 }
 
-test "the process working directory is an absolute path" {
+test "core: the process working directory is an absolute path" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3143,7 +3143,7 @@ test "the process working directory is an absolute path" {
     try std.testing.expect(!rootReadable(alloc, "/no/such/walker/root"));
 }
 
-test "directory selection keeps codex files and checks the rest" {
+test "core: directory selection keeps codex files and checks the rest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3176,7 +3176,7 @@ test "directory selection keeps codex files and checks the rest" {
     try std.testing.expect(!transcriptRecordsDirectory(std.testing.allocator, never_read, alpha));
 }
 
-test "regex anchors, alternation, and leading (?m) match RE2 semantics" {
+test "core: regex anchors, alternation, and leading (?m) match RE2 semantics" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3254,7 +3254,7 @@ test "regex anchors, alternation, and leading (?m) match RE2 semantics" {
     try std.testing.expectError(error.UnsupportedMetachar, compileRegex(std.testing.allocator, "a|(", false));
 }
 
-test "kimi float timestamps and non-text content shapes" {
+test "core: kimi float timestamps and non-text content shapes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

@@ -10,6 +10,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -50,6 +52,7 @@ def _create_cpp_source_trees(base: Path, pins: dict[str, str]) -> tuple[Path, Pa
     return zstd_root, simdjson_root
 
 
+@pytest.mark.os_specific
 @unittest.skipUnless(os.name == "nt", "exercises the Windows build launcher")
 class BuildWindowsTests(unittest.TestCase):
     def test_failed_build_is_named_alongside_successful_build(self) -> None:
@@ -350,6 +353,7 @@ def _set_time(path: Path, moment: datetime) -> None:
     os.utime(path, (stamp, stamp))
 
 
+@pytest.mark.os_specific
 @unittest.skipUnless(os.name == "nt", "exercises PowerShell helper functions")
 class ProvisionedToolchainTests(unittest.TestCase):
     """One pwsh launch runs every scenario; each test reads its own result."""
@@ -640,6 +644,7 @@ class ProvisionedGoWorkflowTests(unittest.TestCase):
         self.assertIn("if: needs.detect-changes.outputs.go == 'true'", probe_step)
         self.assertNotIn("exit 0", probe_step)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(
         os.name == "nt", "exercises the Windows Go probe workflow step"
     )

@@ -78,7 +78,7 @@ fn changeLine(alloc: Allocator, kind: []const u8, target: []const u8) ![]const u
     return std.fmt.allocPrint(alloc, "{{\"type\":\"{s}\",\"content\":\"{s}\\n{s}None to {s}\"}}", .{ kind, TAG, NOTICE, target });
 }
 
-test "display names become model ids" {
+test "core: display names become model ids" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -96,7 +96,7 @@ test "display names become model ids" {
     }
 }
 
-test "the selection fills only a missing planner model" {
+test "core: the selection fills only a missing planner model" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();

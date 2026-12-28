@@ -310,7 +310,7 @@ const cost_cases = [_]CostCase{
     .{ .model = "claude-sonnet-4-6", .usage = .{ .web_search_requests = 3 }, .expected = 0.03 },
 };
 
-test "price table matches the Python reference rows" {
+test "core: price table matches the Python reference rows" {
     for (cost_cases) |case| {
         try std.testing.expectApproxEqAbs(case.expected, costFor(case.usage, case.model), 1e-9);
     }
@@ -320,7 +320,7 @@ fn inputRate(model: []const u8) f64 {
     return priceRow(model, 0).input_rate;
 }
 
-test "priceRow covers every family row and the sonnet default" {
+test "core: priceRow covers every family row and the sonnet default" {
     try std.testing.expectEqual(@as(f64, 8.0), inputRate("claude-fable-5.2"));
     try std.testing.expectEqual(@as(f64, 10.0), inputRate("mythos-5-1"));
     try std.testing.expectEqual(@as(f64, 4.0), inputRate("claude-opus-5.5"));
@@ -354,7 +354,7 @@ test "priceRow covers every family row and the sonnet default" {
     try std.testing.expectEqual(@as(f64, 0.10), priceRow("haiku-5-5", 100_000).input_rate);
 }
 
-test "model ids longer than the stack buffer still price" {
+test "core: model ids longer than the stack buffer still price" {
     const heap = std.testing.allocator;
     const padding = try heap.alloc(u8, stack_id_capacity + 10);
     defer heap.free(padding);
@@ -364,7 +364,7 @@ test "model ids longer than the stack buffer still price" {
     try std.testing.expectEqual(@as(f64, 4.0), inputRate(long_id));
 }
 
-test "opus 4 matcher mirrors the regex" {
+test "core: opus 4 matcher mirrors the regex" {
     const accepted = [_][]const u8{
         "claude-opus-4",            "claude-opus-4-1",
         "claude-opus-4-20250514",   "claude-opus-4-1-20250805",
@@ -387,7 +387,7 @@ test "opus 4 matcher mirrors the regex" {
     for (rejected) |model| try std.testing.expect(!isOpus4Exact(model));
 }
 
-test "gemini pro matcher mirrors the regex" {
+test "core: gemini pro matcher mirrors the regex" {
     // Row 10 and the sonnet default share a rate, so test the scanner itself.
     const accepted = [_][]const u8{
         "gemini-pro",       "gemini pro",          "gemini-3-pro",
@@ -403,7 +403,7 @@ test "gemini pro matcher mirrors the regex" {
     for (rejected) |model| try std.testing.expect(!isGeminiPro(model));
 }
 
-test "prompt tokens split, prefer the total write, and saturate" {
+test "core: prompt tokens split, prefer the total write, and saturate" {
     var usage: Usage = .{
         .input_tokens = 1,
         .cache_read_tokens = 2,
@@ -421,7 +421,7 @@ test "prompt tokens split, prefer the total write, and saturate" {
     try std.testing.expectEqual(@as(f64, 0.50), priceRow("haiku-5-5", promptTokens(huge_split)).input_rate);
 }
 
-test "poolForModel folds ASCII case and tries 3p before gemini" {
+test "core: poolForModel folds ASCII case and tries 3p before gemini" {
     try std.testing.expectEqual(Pool.third_party, poolForModel("Claude-Opus-5-5"));
     try std.testing.expectEqual(Pool.gemini, poolForModel("Gemini-3-Pro"));
     try std.testing.expectEqual(Pool.none, poolForModel("gpt-9"));

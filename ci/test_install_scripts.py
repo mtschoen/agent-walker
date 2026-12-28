@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -113,6 +115,7 @@ class InstallScriptTests(unittest.TestCase):
             timeout=HANG_GUARD_SECONDS,
         )
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_search_wrapper_accepts_the_python_running_this_suite(self) -> None:
         launcher = f'[ "$1" = -3 ] && shift\nexec "{sys.executable}" "$@"'
@@ -121,6 +124,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "searched")
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_search_wrapper_reports_when_no_python_is_supported(self) -> None:
         # Both stubs fail the version probe the way an old interpreter does.
@@ -138,6 +142,7 @@ class InstallScriptTests(unittest.TestCase):
             ],
         )
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "nt", "exercises cmd.exe batch transfer")
     def test_batch_launcher_falls_back_from_a_batch_py_shim(self) -> None:
         # A batch file run without `call` never returns, so a `py` shim that
@@ -162,6 +167,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "searched")
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "nt", "exercises Git Bash argument conversion")
     def test_search_wrapper_passes_the_query_unconverted_from_git_bash(self) -> None:
         # Git Bash rewrites slash-bearing arguments to Windows paths when it
@@ -197,6 +203,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(json.loads(completed.stdout), arguments)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "nt", "exercises cmd.exe batch transfer")
     def test_windows_installer_continues_past_batch_shim_build_tools(self) -> None:
         # A batch file run without `call` never returns, so a `cmake`, `go` or
@@ -258,6 +265,7 @@ class InstallScriptTests(unittest.TestCase):
         ):
             self.assertIn(expected, script)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_discovers_an_absolute_supported_python(self) -> None:
         cases = (
@@ -290,6 +298,7 @@ class InstallScriptTests(unittest.TestCase):
                     ).strip()
                     self.assertEqual(discovered, str(interpreters / expected_name))
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_accepts_the_python_running_this_suite(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -305,6 +314,7 @@ class InstallScriptTests(unittest.TestCase):
             ).strip()
         self.assertEqual(discovered, str(root / "bin" / "python3"))
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX file semantics")
     def test_posix_installer_replaces_the_binary_without_writing_through_it(
         self,
@@ -334,6 +344,7 @@ class InstallScriptTests(unittest.TestCase):
                 sorted(path.name for path in install_dir.iterdir()), ["agent-walker"]
             )
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX file semantics")
     def test_posix_installer_removes_a_leftover_alias_and_tolerates_absence(
         self,
@@ -357,6 +368,7 @@ class InstallScriptTests(unittest.TestCase):
                 [path.name for path in install_dir.iterdir()], ["agent-walker"]
             )
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
     def test_posix_installer_launcher_passes_paths_literally(self) -> None:
         hostile = 'dir $(touch subst_marker) `touch tick_marker` it\'s "quoted" $USER'
@@ -431,6 +443,7 @@ class InstallScriptTests(unittest.TestCase):
         ):
             self.assertNotIn(removed, script)
 
+    @pytest.mark.os_specific
     @unittest.skipUnless(os.name == "nt", "exercises cmd file deletion semantics")
     def test_windows_installer_removes_only_a_leftover_alias_file(self) -> None:
         script = (ROOT / "install.bat").read_text(encoding="utf-8")

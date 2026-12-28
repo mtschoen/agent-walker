@@ -369,7 +369,7 @@ const CountingFirstLineReader = struct {
     }
 };
 
-test "first-line reader stops near metadata newline" {
+test "core: first-line reader stops near metadata newline" {
     var source: CountingFirstLineReader = .{};
     const line = try readFirstLineFromReader(std.testing.allocator, .{
         .context = &source,
@@ -381,7 +381,7 @@ test "first-line reader stops near metadata newline" {
 }
 
 // Tests in imported files only run when something references the file.
-test {
+test "core: discover imported tests" {
     _ = beacons;
     _ = pricing;
     _ = turn_reader;
@@ -391,7 +391,7 @@ test {
     _ = search;
 }
 
-test "a group walks its parent first, then the rest in byte order of logical file name" {
+test "core: a group walks its parent first, then the rest in byte order of logical file name" {
     var paths = [_][]const u8{
         "root/slug/sid/subagents/agent-b.jsonl",
         "root/slug/sid/subagents/agent-a.jsonl",
@@ -410,7 +410,7 @@ test "a group walks its parent first, then the rest in byte order of logical fil
     for (expected, paths) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
-test "the first subagent file by name claims a shared message id" {
+test "core: the first subagent file by name claims a shared message id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -430,7 +430,7 @@ test "the first subagent file by name claims a shared message id" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
-test "a cost line with trailing content is skipped and does not claim its id" {
+test "core: a cost line with trailing content is skipped and does not claim its id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -447,7 +447,7 @@ test "a cost line with trailing content is skipped and does not claim its id" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.0), trailing, 1e-9);
 }
 
-test "releasing a file buffer keeps small capacity and drops a large one" {
+test "core: releasing a file buffer keeps small capacity and drops a large one" {
     var file_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer file_arena.deinit();
     _ = try file_arena.allocator().alloc(u8, 1024);
@@ -459,7 +459,7 @@ test "releasing a file buffer keeps small capacity and drops a large one" {
     try std.testing.expect(file_arena.queryCapacity() <= retained_file_buffer_bytes);
 }
 
-test "widePath makes Win32 paths absolute and verbatim" {
+test "os_specific:windows: widePath makes Win32 paths absolute and verbatim" {
     if (!is_windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -482,7 +482,7 @@ test "widePath makes Win32 paths absolute and verbatim" {
     try std.testing.expectEqualStrings("\\\\?\\C:\\" ++ long_name, long_wide);
 }
 
-test "the Windows mtime prune keeps a listed file written at or after earliest" {
+test "os_specific:windows: the Windows mtime prune keeps a listed file written at or after earliest" {
     if (!is_windows) return error.SkipZigTest;
     var entry = std.mem.zeroes(platform.WIN32_FIND_DATAW);
     // 2026-01-01T00:00:00Z as a FILETIME: 100 ns ticks since 1601-01-01.

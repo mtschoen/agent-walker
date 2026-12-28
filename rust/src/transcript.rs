@@ -407,7 +407,7 @@ mod tests {
     /// through to `false` (err on inclusion).
     #[cfg(unix)]
     #[test]
-    fn entry_mtime_before_deleted_entry_returns_false() {
+    fn os_specific_entry_mtime_before_deleted_entry_returns_false() {
         // Deleting the file after listing makes DirEntry::metadata() fail
         // (it stats lazily) -> the folded Err arm errs on inclusion.
         let root = tempdir_path("mtime-deleted");
@@ -466,7 +466,7 @@ mod tests {
     /// discover_groups returns empty when the root directory is unreadable.
     #[cfg(unix)]
     #[test]
-    fn discover_groups_unreadable_root_returns_empty() {
+    fn os_specific_discover_groups_unreadable_root_returns_empty() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempdir_path("unreadable-root");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
@@ -484,7 +484,7 @@ mod tests {
     /// discover_groups skips a slug directory that is unreadable.
     #[cfg(unix)]
     #[test]
-    fn discover_groups_unreadable_slug_dir_skipped() {
+    fn os_specific_discover_groups_unreadable_slug_dir_skipped() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempdir_path("unreadable-slug");
         let slug = root.join("bad-slug");
@@ -521,7 +521,7 @@ mod tests {
     /// type, which is neither is_file() nor is_dir(), so it is skipped.
     #[cfg(unix)]
     #[test]
-    fn discover_groups_dangling_symlink_skipped() {
+    fn os_specific_discover_groups_dangling_symlink_skipped() {
         use std::os::unix::fs::symlink;
         let root = tempdir_path("dangling-symlink");
         let slug = root.join("slug-a");

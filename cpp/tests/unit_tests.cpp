@@ -1926,9 +1926,7 @@ void test_search_line_anchor_adapter() {
          "position compares equal however it was reached");
 }
 
-} // namespace
-
-int main() {
+void run_core_tests() {
   RUN_TEST(test_effective_workers);
   RUN_TEST(test_lenient_count);
   RUN_TEST(test_price_rows);
@@ -1970,12 +1968,32 @@ int main() {
   RUN_TEST(test_beacons_tail_edges);
   RUN_TEST(test_beacons_fast_path_and_fallbacks);
   RUN_TEST(test_beacons_fast_path_decoy_counts);
+}
+
+void run_os_specific_tests() {
 #ifndef _WIN32
   RUN_TEST(test_beacons_probe_error_falls_back);
   RUN_TEST(test_entry_mtime_before_dangling_symlink);
   RUN_TEST(test_discover_groups_unreadable_dirs);
   RUN_TEST(test_unreadable_transcripts);
 #endif
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  const std::string_view selection = argc > 1 ? argv[1] : "";
+  if (argc > 2 ||
+      (argc == 2 && selection != "--core" && selection != "--os-specific")) {
+    std::fprintf(stderr, "usage: walker_unit_tests [--core | --os-specific]\n");
+    return 1;
+  }
+  if (selection != "--os-specific") {
+    run_core_tests();
+  }
+  if (selection != "--core") {
+    run_os_specific_tests();
+  }
   if (failures != 0) {
     std::fprintf(stderr, "%d test(s) FAILED\n", failures);
     return 1;

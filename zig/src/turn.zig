@@ -202,7 +202,7 @@ fn turnFromJson(arena: *std.heap.ArenaAllocator, line: []const u8) ?Turn {
     return readTurn(arena.allocator(), line);
 }
 
-test "a Claude assistant line maps its message fields" {
+test "core: a Claude assistant line maps its message fields" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const turn = turnFromJson(&arena,
@@ -216,7 +216,7 @@ test "a Claude assistant line maps its message fields" {
     try std.testing.expectEqual(@as(u64, 6), turn.usage.cache_write_1h_tokens);
 }
 
-test "non-assistant and non-object lines are not turns" {
+test "core: non-assistant and non-object lines are not turns" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expect(!turnFromJson(&arena, "{\"message\":{\"role\":\"user\"}}").?.is_assistant);
@@ -226,7 +226,7 @@ test "non-assistant and non-object lines are not turns" {
     try std.testing.expect(turnFromJson(&arena, "{\"message\":") == null);
 }
 
-test "mistyped message members are skipped" {
+test "core: mistyped message members are skipped" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const turn = turnFromJson(&arena,
@@ -238,7 +238,7 @@ test "mistyped message members are skipped" {
     try std.testing.expectEqualStrings("", turn.timestamp);
 }
 
-test "usage fields are read leniently" {
+test "core: usage fields are read leniently" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const turn = turnFromJson(&arena,
@@ -279,7 +279,7 @@ fn plannerLine(arena: *std.heap.ArenaAllocator, step_index_member: []const u8) !
     return turnFromJson(arena, line).?;
 }
 
-test "a PLANNER_RESPONSE line is an Antigravity assistant turn" {
+test "core: a PLANNER_RESPONSE line is an Antigravity assistant turn" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const turn = try plannerLine(&arena, "\"step_index\":0,");
@@ -296,7 +296,7 @@ test "a PLANNER_RESPONSE line is an Antigravity assistant turn" {
     try std.testing.expectEqual(@as(u64, 0), turn.usage.web_search_requests);
 }
 
-test "step_index renders as the message id only for integers and strings" {
+test "core: step_index renders as the message id only for integers and strings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const cases = [_]struct { member: []const u8, expected: []const u8 }{
@@ -319,7 +319,7 @@ test "step_index renders as the message id only for integers and strings" {
     }
 }
 
-test "planner fields are coerced leniently and the type may come last" {
+test "core: planner fields are coerced leniently and the type may come last" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const late_type = turnFromJson(&arena,
@@ -340,7 +340,7 @@ test "planner fields are coerced leniently and the type may come last" {
     try std.testing.expectEqual(@as(u64, 0), lenient.usage.output_tokens);
 }
 
-test "a PLANNER_RESPONSE line ignores any message object and other types are not turns" {
+test "core: a PLANNER_RESPONSE line ignores any message object and other types are not turns" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const overrides = turnFromJson(&arena,
@@ -354,7 +354,7 @@ test "a PLANNER_RESPONSE line ignores any message object and other types are not
     try std.testing.expect(!turnFromJson(&arena, "{\"type\":5,\"created_at\":\"x\"}").?.is_antigravity);
 }
 
-test "a line is one JSON value followed only by whitespace" {
+test "core: a line is one JSON value followed only by whitespace" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const valid = "{\"timestamp\":\"2026-05-10T11:30:00Z\",\"message\":{\"role\":\"assistant\",\"id\":\"m\"}}";

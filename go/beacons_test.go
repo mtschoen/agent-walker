@@ -310,9 +310,9 @@ func TestDiscoverHistoryGroupsMissingRoot(t *testing.T) {
 	}
 }
 
-// TestDiscoverLatestPathsUnreadableRoot verifies that an unreadable root dir
+// TestOSSpecificDiscoverLatestPathsUnreadableRoot verifies that an unreadable root dir
 // is silently skipped and returns no paths.
-func TestDiscoverLatestPathsUnreadableRoot(t *testing.T) {
+func TestOSSpecificDiscoverLatestPathsUnreadableRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 000 not supported on Windows")
 	}
@@ -330,9 +330,9 @@ func TestDiscoverLatestPathsUnreadableRoot(t *testing.T) {
 	}
 }
 
-// TestDiscoverLatestPathsUnreadableSlugDir verifies that an unreadable slug
+// TestOSSpecificDiscoverLatestPathsUnreadableSlugDir verifies that an unreadable slug
 // dir inside a readable root is silently skipped.
-func TestDiscoverLatestPathsUnreadableSlugDir(t *testing.T) {
+func TestOSSpecificDiscoverLatestPathsUnreadableSlugDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 000 not supported on Windows")
 	}
@@ -354,9 +354,9 @@ func TestDiscoverLatestPathsUnreadableSlugDir(t *testing.T) {
 	}
 }
 
-// TestDiscoverHistoryGroupsUnreadableSlugDir verifies that an unreadable slug
+// TestOSSpecificDiscoverHistoryGroupsUnreadableSlugDir verifies that an unreadable slug
 // directory is silently skipped during history group discovery.
-func TestDiscoverHistoryGroupsUnreadableSlugDir(t *testing.T) {
+func TestOSSpecificDiscoverHistoryGroupsUnreadableSlugDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 000 not supported on Windows")
 	}
@@ -596,7 +596,7 @@ func TestResolveBeaconsLatestFastPathAndFallbacks(t *testing.T) {
 	}
 }
 
-func TestProbeErrorFallsBackToAccessibleTranscripts(t *testing.T) {
+func TestOSSpecificProbeErrorFallsBackToAccessibleTranscripts(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permission-denied fixture requires a non-root POSIX user")
 	}
