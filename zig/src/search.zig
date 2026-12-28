@@ -2763,11 +2763,47 @@ fn searchDoWork(
 
 // ─── Sort + dedup ────────────────────────────────────────────────────────────
 
+/// Newest first, then session id, line number and file path (SPEC "Ordering").
+/// The path is compared bytewise and makes the order total: one session can sit
+/// under several project folders, and workers finish in any order.
 fn hitLessThan(_: void, a: Hit, b: Hit) bool {
     if (a.timestamp != b.timestamp) return a.timestamp > b.timestamp;
     const ord = std.mem.order(u8, a.session_id, b.session_id);
     if (ord != .eq) return ord == .lt;
-    return a.line_number < b.line_number;
+    if (a.line_number != b.line_number) return a.line_number < b.line_number;
+    return std.mem.order(u8, a.file_path, b.file_path) == .lt;
+}
+
+test "core: hits order by time, session, line then bytewise path" {
+    const make = struct {
+        fn hit(timestamp: f64, session: []const u8, line: u32, path: []const u8) Hit {
+            return .{
+                .timestamp = timestamp,
+                .timestamp_str = "",
+                .session_id = session,
+                .cwd_slug = "",
+                .host_root = "",
+                .file_path = path,
+                .line_number = line,
+                .role = "",
+                .snippet = "",
+                .match_offsets = &.{},
+                .context_before = &.{},
+                .context_after = &.{},
+            };
+        }
+    };
+    const ordered = [_]Hit{
+        make.hit(2.0, "b", 2, "root/proj-old/s.jsonl"),
+        make.hit(2.0, "b", 2, "root/proj/s.jsonl"),
+        make.hit(2.0, "b", 3, "root/a/s.jsonl"),
+        make.hit(2.0, "c", 1, "root/a/s.jsonl"),
+        make.hit(1.0, "a", 1, "root/a/s.jsonl"),
+    };
+    for (ordered[0 .. ordered.len - 1], ordered[1..]) |first, second| {
+        try std.testing.expect(hitLessThan({}, first, second));
+        try std.testing.expect(!hitLessThan({}, second, first));
+    }
 }
 
 // ─── Output ──────────────────────────────────────────────────────────────────

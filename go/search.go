@@ -1337,6 +1337,22 @@ type searchHit struct {
 	SessionUpdatedAt string      `json:"session_updated_at,omitempty"`
 }
 
+// searchHitPrecedes orders hits newest first, then by session id, line number
+// and file path (SPEC "Ordering"). The path makes the order total: one session
+// can sit under several project folders, and workers finish in any order.
+func searchHitPrecedes(left, right searchHit) bool {
+	if left.Timestamp != right.Timestamp {
+		return left.Timestamp > right.Timestamp
+	}
+	if left.SessionID != right.SessionID {
+		return left.SessionID < right.SessionID
+	}
+	if left.LineNumber != right.LineNumber {
+		return left.LineNumber < right.LineNumber
+	}
+	return left.FilePath < right.FilePath
+}
+
 type searchArgs struct {
 	Pattern              string
 	Regex                bool
@@ -1853,15 +1869,8 @@ func runSearch(argv []string) {
 		hits = append(hits, v...)
 	}
 
-	// Sort newest-first
 	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Timestamp != hits[j].Timestamp {
-			return hits[i].Timestamp > hits[j].Timestamp
-		}
-		if hits[i].SessionID != hits[j].SessionID {
-			return hits[i].SessionID < hits[j].SessionID
-		}
-		return hits[i].LineNumber < hits[j].LineNumber
+		return searchHitPrecedes(hits[i], hits[j])
 	})
 
 	// Count distinct sessions BEFORE truncation

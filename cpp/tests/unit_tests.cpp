@@ -952,6 +952,31 @@ void test_antigravity_probe_skips_marker_free_slugs() {
   fs::remove_all(root);
 }
 
+void test_search_hit_order() {
+  const auto hit = [](double timestamp, const char *session, uint32_t line,
+                      const char *path) {
+    walker::search::Hit value{};
+    value.timestamp = timestamp;
+    value.session_id = session;
+    value.line_number = line;
+    value.file_path = path;
+    return value;
+  };
+  const walker::search::Hit ordered[] = {
+      hit(2.0, "b", 2, "root/proj-old/s.jsonl"),
+      hit(2.0, "b", 2, "root/proj/s.jsonl"),
+      hit(2.0, "b", 3, "root/a/s.jsonl"),
+      hit(2.0, "c", 1, "root/a/s.jsonl"),
+      hit(1.0, "a", 1, "root/a/s.jsonl"),
+  };
+  for (size_t index = 0; index + 1 < std::size(ordered); ++index) {
+    expect(walker::search::hitPrecedes(ordered[index], ordered[index + 1]),
+           "hit order: earlier precedes later");
+    expect(!walker::search::hitPrecedes(ordered[index + 1], ordered[index]),
+           "hit order: later does not precede earlier");
+  }
+}
+
 void test_pool_for_model() {
   using walker::Pool;
   expect(walker::pool_for_model("Claude-Opus-5-5") == Pool::ThirdParty,
@@ -1977,6 +2002,7 @@ void run_core_tests() {
   RUN_TEST(test_antigravity_marker_names);
   RUN_TEST(test_antigravity_probe_skips_marker_free_slugs);
   RUN_TEST(test_pool_for_model);
+  RUN_TEST(test_search_hit_order);
   RUN_TEST(test_pace_hourly_parse_args);
   RUN_TEST(test_pace_hourly_buckets_and_output);
   RUN_TEST(test_pace_hourly_walk);

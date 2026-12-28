@@ -2890,9 +2890,77 @@ SCENARIOS = [
     scenario_31_prefilter_escapes,
 ]
 
+
+def multi_root_scenario_03_tied_hit_order():
+    """One session under several project folders in two roots, every hit with
+    the same timestamp, so only line number and then file path order them
+    (SPEC "Ordering"). The names separate bytewise path order from root order,
+    case-folded order and component-wise order, without two names that differ
+    only in case (a case-insensitive checkout cannot hold those)."""
+    scenario = "03-tied-hit-order"
+    stamp = NOW_UNIX - 1000
+    texts = ["needle first line", "needle second line"]
+    lines = [
+        assistant_text(stamp, f"msg_tie_{number}", text)
+        for number, text in enumerate(texts, start=1)
+    ]
+    # (root, folder) in the bytewise order of "<root>/<folder>/shared.jsonl".
+    ordered = [
+        ("extra", "B-work"),
+        ("extra", "a-work"),
+        ("extra", "m-work"),
+        ("primary", "A-work"),
+        ("primary", "Z-work"),
+        ("primary", "b-work"),
+        ("primary", "proj-old"),
+        ("primary", "proj"),
+    ]
+    files = {f"{root}/{folder}/shared.jsonl": lines for root, folder in ordered}
+    hits = []
+    for number, text in enumerate(texts, start=1):
+        start, end = find_offset(text, "needle")
+        hits.extend(
+            hit(
+                session_id="shared",
+                cwd_slug=folder,
+                line_number=number,
+                timestamp=iso(stamp),
+                role="assistant",
+                snippet=text,
+                match_offsets=[[start, end]],
+            )
+            for _, folder in ordered
+        )
+
+    def combo(description: str, limit: int | None) -> dict:
+        kept = hits if limit is None else hits[:limit]
+        flags = ["--context", "0"]
+        if limit is not None:
+            flags += ["--limit", str(limit)]
+        return {
+            "description": description,
+            "pattern": "needle",
+            "flags": flags,
+            "hits": kept,
+            "summary": summary(
+                hits=len(kept),
+                sessions_matched=len(ordered),
+                roots_walked=2,
+                truncated=limit is not None,
+            ),
+        }
+
+    combos = {
+        "all": combo("Line number, then file path bytewise.", None),
+        "limit": combo("--limit keeps the first hits of that same order.", 3),
+    }
+    return scenario, "primary", ["extra"], files, combos
+
+
 MULTI_ROOT_SCENARIOS = [
     multi_root_scenario_01_two_roots,
     multi_root_scenario_02_cwd_filter,
+    multi_root_scenario_03_tied_hit_order,
 ]
 
 

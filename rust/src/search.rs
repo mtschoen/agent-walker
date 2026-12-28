@@ -1476,6 +1476,19 @@ struct Hit {
     session_updated_at: Option<String>,
 }
 
+/// Newest first, then session id, line number and file path (SPEC "Ordering").
+/// The path is compared bytewise, as a string rather than by path component, and
+/// makes the order total: one session can sit under several project folders.
+fn compare_hits(left: &Hit, right: &Hit) -> std::cmp::Ordering {
+    right
+        .timestamp
+        .partial_cmp(&left.timestamp)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| left.session_id.cmp(&right.session_id))
+        .then_with(|| left.line_number.cmp(&right.line_number))
+        .then_with(|| left.file_path.cmp(&right.file_path))
+}
+
 struct ContextTurn {
     role: String,
     text: String,
@@ -1828,15 +1841,7 @@ pub fn run(raw: &[String]) {
             })
     });
 
-    // Sort newest first by timestamp; tiebreak by (session_id, line_number) for
-    // deterministic ordering when timestamps collide.
-    hits.sort_by(|a, b| {
-        b.timestamp
-            .partial_cmp(&a.timestamp)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.session_id.cmp(&b.session_id))
-            .then_with(|| a.line_number.cmp(&b.line_number))
-    });
+    hits.sort_by(compare_hits);
 
     // sessions_matched is counted BEFORE truncation: how many distinct sessions
     // had any matching message at all.
@@ -1884,6 +1889,41 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::SystemTime;
+
+    #[test]
+    fn hits_order_by_time_session_line_then_bytewise_path() {
+        let hit = |timestamp, session: &str, line_number, path: &str| Hit {
+            timestamp,
+            timestamp_str: String::new(),
+            session_id: session.to_string(),
+            cwd_slug: String::new(),
+            host_root: String::new(),
+            file_path: path.to_string(),
+            line_number,
+            role: String::new(),
+            snippet: String::new(),
+            match_offsets: Vec::new(),
+            context_before: Vec::new(),
+            context_after: Vec::new(),
+            session_title: None,
+            session_created_at: None,
+            session_updated_at: None,
+        };
+        let ordered = [
+            hit(2.0, "b", 2, "root/proj-old/s.jsonl"),
+            hit(2.0, "b", 2, "root/proj/s.jsonl"),
+            hit(2.0, "b", 3, "root/a/s.jsonl"),
+            hit(2.0, "c", 1, "root/a/s.jsonl"),
+            hit(1.0, "a", 1, "root/a/s.jsonl"),
+        ];
+        for pair in ordered.windows(2) {
+            assert_eq!(compare_hits(&pair[0], &pair[1]), std::cmp::Ordering::Less);
+            assert_eq!(
+                compare_hits(&pair[1], &pair[0]),
+                std::cmp::Ordering::Greater
+            );
+        }
+    }
 
     fn tempdir_path(suffix: &str) -> PathBuf {
         let mut p = std::env::temp_dir();

@@ -28,6 +28,27 @@ func (reader *searchCountingReader) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+func TestSearchHitPrecedes(t *testing.T) {
+	base := searchHit{Timestamp: 2, SessionID: "b", LineNumber: 2, FilePath: "root/proj/s.jsonl"}
+	// Each later hit differs from base in the key that must rank it after.
+	older, laterSession, laterLine, laterPath := base, base, base, base
+	older.Timestamp, older.SessionID = 1, "a"
+	laterSession.SessionID, laterSession.LineNumber = "c", 1
+	laterLine.LineNumber, laterLine.FilePath = 3, "root/a/s.jsonl"
+	// Bytewise: "proj-old/" precedes "proj/".
+	earlierPath := base
+	earlierPath.FilePath = "root/proj-old/s.jsonl"
+	laterPath.FilePath = "root/proj0/s.jsonl"
+	ordered := []searchHit{earlierPath, base, laterPath, laterLine, laterSession, older}
+	for first := range ordered {
+		for second := range ordered {
+			if got := searchHitPrecedes(ordered[first], ordered[second]); got != (first < second) {
+				t.Errorf("searchHitPrecedes(%d, %d) = %t", first, second, got)
+			}
+		}
+	}
+}
+
 func TestSearchExtractTextBareString(t *testing.T) {
 	if got, _, _ := searchExtractAll(json.RawMessage(`"plain-text"`), false); got != "plain-text" {
 		t.Errorf("bare string = %q; want plain-text", got)

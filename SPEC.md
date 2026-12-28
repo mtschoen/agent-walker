@@ -1025,8 +1025,15 @@ Output (`--format jsonl`): one hit record per line, a summary record last.
 
 `host_root` is the killer field — it names which machine's mount the hit came
 from, closing the "agent didn't think to check the other host" gap. Ordering
-is newest-first, tiebroken by `(timestamp DESC, session_id ASC, line_number
-ASC)`. `pretty` mode renders the same data human-readably.
+is newest-first: `(timestamp DESC, session_id ASC, line_number ASC, file_path
+ASC)`, with `session_id` and `file_path` compared bytewise on the strings as
+emitted (not path component by path component, and without case folding). The
+path makes the order total when one session sits under several project folders,
+so `--limit` keeps the same hits on every run. `pretty` mode renders the same
+data human-readably. The walkers emit the same
+`file_path` for a root spelled in normal form; for one spelled otherwise (a
+leading `./`, a trailing separator) Go emits it cleaned and the others as
+given, so their relative order of two such roots can differ.
 
 **Pretty format** (`--format pretty`, the default). Decided 2026-06-10
 (previously the highlight spacing, the summary shape, and go's dropped

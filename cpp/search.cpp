@@ -1444,6 +1444,19 @@ struct Hit {
   std::optional<std::string> session_updated_at;
 };
 
+// Newest first, then session id, line number and file path (SPEC "Ordering").
+// The path is compared bytewise and makes the order total: one session can sit
+// under several project folders, and workers finish in any order.
+static bool hitPrecedes(const Hit &a, const Hit &b) {
+  if (a.timestamp != b.timestamp)
+    return a.timestamp > b.timestamp;
+  if (a.session_id != b.session_id)
+    return a.session_id < b.session_id;
+  if (a.line_number != b.line_number)
+    return a.line_number < b.line_number;
+  return a.file_path < b.file_path;
+}
+
 // === JSON escaping ===
 // The shared escaper lives in json_writer.hpp (walker::write_json_string);
 // calls below resolve to it unqualified via the enclosing walker namespace.
@@ -2035,14 +2048,7 @@ int run(const std::vector<std::string> &argv) {
                 std::make_move_iterator(v.end()));
   }
 
-  // Sort newest-first by timestamp; tiebreak (session_id, line_number)
-  std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) {
-    if (a.timestamp != b.timestamp)
-      return a.timestamp > b.timestamp;
-    if (a.session_id != b.session_id)
-      return a.session_id < b.session_id;
-    return a.line_number < b.line_number;
-  });
+  std::sort(hits.begin(), hits.end(), hitPrecedes);
 
   // Count distinct sessions BEFORE truncation
   std::unordered_set<std::string> session_set;
