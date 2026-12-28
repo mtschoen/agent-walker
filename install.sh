@@ -21,20 +21,58 @@ cd "$SCRIPT_DIR"
 # output to stderr and prints ONLY the resulting binary path to stdout, so the
 # caller can capture the path via command substitution; a non-zero return means
 # "toolchain absent or build failed, try the next one".
+# One stderr line naming why C++, the production binary, was passed over, so a
+# host never lands on a fallback without anyone noticing.
+skip_cpp() {
+    echo "install.sh: C++ walker skipped: $1" >&2
+}
+
 build_cpp() {
-    command -v cmake >/dev/null 2>&1 || return 1
-    cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release >&2 || return 1
-    cmake --build cpp/build --config Release -j >&2 || return 1
+    command -v cmake >/dev/null 2>&1 || { skip_cpp "cmake not found"; return 1; }
+    local build_dir="cpp/build"
+    local generator=()
+    # cmake defaults to Unix Makefiles here and cannot configure without make.
+    # Git Bash is left alone: its default generator is not Makefiles.
+    if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* && -z "${CMAKE_GENERATOR:-}" ]] \
+            && ! command -v make >/dev/null 2>&1 \
+            && ! command -v gmake >/dev/null 2>&1; then
+        command -v ninja >/dev/null 2>&1 \
+            || { skip_cpp "neither make nor ninja found"; return 1; }
+        generator=(-G Ninja)
+        # cmake refuses to change the generator of a configured tree. Leave
+        # that tree as it is and configure a sibling instead.
+        if [[ -f "$build_dir/CMakeCache.txt" ]] \
+                && [[ "$(<"$build_dir/CMakeCache.txt")" != *CMAKE_GENERATOR:INTERNAL=Ninja* ]]; then
+            build_dir="cpp/build-ninja"
+            echo "install.sh: cpp/build uses another generator; building in $build_dir" >&2
+        fi
+    fi
+    # The ${array[@]+...} form keeps an empty array legal under set -u in bash 3.2.
+    if ! cmake -S cpp -B "$build_dir" ${generator[@]+"${generator[@]}"} \
+            -DCMAKE_BUILD_TYPE=Release >&2; then
+        if [[ -z "${CC:-}" ]] && ! command -v cc >/dev/null 2>&1 \
+                && ! command -v gcc >/dev/null 2>&1 \
+                && ! command -v clang >/dev/null 2>&1; then
+            skip_cpp "cmake configure failed; no C compiler (cc, gcc, clang) on PATH and CC is unset"
+        else
+            skip_cpp "cmake configure failed (see the output above)"
+        fi
+        return 1
+    fi
+    cmake --build "$build_dir" --config Release -j >&2 \
+        || { skip_cpp "cmake build failed (see the output above)"; return 1; }
     # Check .exe variants first because git-bash on Windows resolves
     # `[[ -f "walker" ]]` true for an existing `walker.exe`, which would land us
     # on the wrong candidate string and skip the case-based suffix below.
     local candidate
-    for candidate in cpp/build/Release/walker.exe cpp/build/walker.exe cpp/build/Release/walker cpp/build/walker; do
+    for candidate in "$build_dir/Release/walker.exe" "$build_dir/walker.exe" \
+            "$build_dir/Release/walker" "$build_dir/walker"; do
         if [[ -f "$candidate" ]]; then
             printf '%s\n' "$candidate"
             return 0
         fi
     done
+    skip_cpp "cmake succeeded but left no walker binary under $build_dir"
     return 1
 }
 

@@ -379,6 +379,10 @@ production binary) is tried first, then Go, then Rust, which are
 conformance-equal fallbacks for hosts with no C++ toolchain. A host needs
 exactly one of cmake + a C++ compiler, `go`, or `cargo` + a linker; when
 none is present the script reports that and exits non-zero.
+On a host with `ninja` but no `make`, `install.sh` configures C++ with
+`-G Ninja`, in `cpp/build-ninja` when `cpp/build` already holds another
+generator's tree. Whenever C++ is passed over, one `install.sh: C++ walker
+skipped: <reason>` line on stderr says why.
 
 Both scripts also install the stdlib-only Python 3.9+ session-search CLI.
 POSIX copies `search/session_search.py` to

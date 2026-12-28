@@ -68,6 +68,8 @@ class InstallScriptTests(unittest.TestCase):
         script = (ROOT / "install.sh").read_text(encoding="utf-8")
         sources = []
         for name in (
+            "skip_cpp",
+            "build_cpp",
             "find_python",
             "install_walker_binary",
             "remove_legacy_alias",
@@ -85,6 +87,76 @@ class InstallScriptTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return completed.stdout
+
+    @pytest.mark.os_specific
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
+    def test_posix_installer_builds_cpp_with_the_tools_present(self) -> None:
+        makefiles = "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n"
+        ninja = "CMAKE_GENERATOR:INTERNAL=Ninja\n"
+        configure = "-S cpp -B {} {}-DCMAKE_BUILD_TYPE=Release"
+        cases = (
+            # tools on PATH, cached generator, build directory, generator flag
+            (("make", "ninja"), None, "cpp/build", ""),
+            (("ninja",), None, "cpp/build", "-G Ninja "),
+            (("ninja",), ninja, "cpp/build", "-G Ninja "),
+            (("ninja",), makefiles, "cpp/build-ninja", "-G Ninja "),
+        )
+        for tools, cache, build_directory, flag in cases:
+            with self.subTest(tools=tools, cache=cache):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory).resolve()
+                    for tool in tools:
+                        self._write_stub(root / "tools" / tool, "exit 0")
+                    self._write_stub(root / "tools" / "cmake", 'echo "$*" >> calls.log')
+                    built = root / build_directory / "walker"
+                    built.parent.mkdir(parents=True)
+                    built.write_bytes(b"")
+                    cache_file = root / "cpp" / "build" / "CMakeCache.txt"
+                    if cache is not None:
+                        cache_file.parent.mkdir(parents=True, exist_ok=True)
+                        cache_file.write_text(cache, encoding="utf-8")
+                    output = self._run_installer_functions(
+                        "build_cpp",
+                        str(root / "tools"),
+                        root,
+                        {"CMAKE_GENERATOR": ""},
+                    )
+                    self.assertEqual(output.strip(), f"{build_directory}/walker")
+                    calls = (root / "calls.log").read_text(encoding="utf-8")
+                    self.assertEqual(
+                        calls.splitlines()[0],
+                        configure.format(build_directory, flag),
+                    )
+                    if cache is not None:
+                        self.assertEqual(cache_file.read_text("utf-8"), cache)
+
+    @pytest.mark.os_specific
+    @unittest.skipUnless(os.name == "posix", "exercises POSIX PATH and exec semantics")
+    def test_posix_installer_says_why_cpp_was_skipped(self) -> None:
+        cases = (
+            ({}, "cmake not found"),
+            ({"cmake": "exit 0"}, "neither make nor ninja found"),
+            ({"cmake": "exit 1", "ninja": "exit 0"}, "no C compiler"),
+            (
+                {"cmake": "exit 1", "ninja": "exit 0", "cc": "exit 0"},
+                "cmake configure failed (see the output above)",
+            ),
+        )
+        for stubs, reason in cases:
+            with self.subTest(reason=reason):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory).resolve()
+                    (root / "tools").mkdir()
+                    for name, body in stubs.items():
+                        self._write_stub(root / "tools" / name, body)
+                    output = self._run_installer_functions(
+                        "build_cpp 2>&1 || true",
+                        str(root / "tools"),
+                        root,
+                        {"CC": "", "CMAKE_GENERATOR": ""},
+                    )
+                    self.assertIn("C++ walker skipped: ", output)
+                    self.assertIn(reason, output)
 
     @staticmethod
     def _write_stub(path: Path, body: str) -> None:
