@@ -101,10 +101,10 @@ class SuiteSelectionTests(unittest.TestCase):
         portable = conformance.select_checks(checks, "portable")
         posix = conformance.select_checks(checks, "platform", os_name="posix")
         windows = conformance.select_checks(checks, "platform", os_name="nt")
-        self.assertEqual(len(set(full)), 45)
+        self.assertEqual(len(set(full)), 46)
         self.assertEqual(len(portable), 33)
-        self.assertEqual(len(posix), 12)
-        self.assertEqual(len(windows), 11)
+        self.assertEqual(len(posix), 13)
+        self.assertEqual(len(windows), 12)
         self.assertFalse(set(portable) & set(posix))
         self.assertCountEqual(portable + posix, full)
         self.assertCountEqual(

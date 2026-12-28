@@ -1030,10 +1030,17 @@ ASC)`, with `session_id` and `file_path` compared bytewise on the strings as
 emitted (not path component by path component, and without case folding). The
 path makes the order total when one session sits under several project folders,
 so `--limit` keeps the same hits on every run. `pretty` mode renders the same
-data human-readably. The walkers emit the same
-`file_path` for a root spelled in normal form; for one spelled otherwise (a
-leading `./`, a trailing separator) Go emits it cleaned and the others as
-given, so their relative order of two such roots can differ.
+data human-readably.
+
+**`file_path` spelling.** Every walker emits `file_path` cleaned lexically,
+so one root spelling gives one path, and one tie order, in all four: empty and
+`.` components are dropped, `..` removes the component before it (and never
+climbs above the root; a relative path keeps its leading `..`), and on Windows
+every separator is `\`. A relative root stays relative, a drive letter keeps
+its case, a UNC share keeps its `\\server\share` prefix, and no filesystem call
+or symlink resolution is involved. Only the emitted string is cleaned:
+`host_root` is the root as given, and root dedup and `--cwd` matching are
+unaffected.
 
 **Pretty format** (`--format pretty`, the default). Decided 2026-06-10
 (previously the highlight spacing, the summary shape, and go's dropped

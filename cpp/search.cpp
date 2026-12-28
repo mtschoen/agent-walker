@@ -1833,7 +1833,8 @@ static std::vector<Hit> processFile(const DiscoveredFile &f, const Args &args,
     h.session_id = f.session_id;
     h.cwd_slug = f.slug;
     h.host_root = f.host_root;
-    h.file_path = f.path.string();
+    // SPEC "`file_path` spelling": cleaned lexically, as Go emits it.
+    h.file_path = f.path.lexically_normal().string();
     h.line_number = m.line_number;
     h.role = m.role;
     h.snippet = snip;

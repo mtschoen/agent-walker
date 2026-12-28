@@ -1476,6 +1476,32 @@ struct Hit {
     session_updated_at: Option<String>,
 }
 
+/// The emitted `file_path`: `path` cleaned lexically (SPEC "`file_path`
+/// spelling"), as Go's `filepath.Clean` does, without touching the filesystem.
+fn clean_file_path(path: &Path) -> String {
+    use std::path::Component;
+    let mut kept: Vec<Component> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match kept.last() {
+                Some(Component::Normal(_)) => {
+                    kept.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => kept.push(component),
+            },
+            _ => kept.push(component),
+        }
+    }
+    let cleaned = kept.iter().collect::<PathBuf>().display().to_string();
+    if cfg!(windows) {
+        cleaned.replace('/', "\\")
+    } else {
+        cleaned
+    }
+}
+
 /// Newest first, then session id, line number and file path (SPEC "Ordering").
 /// The path is compared bytewise, as a string rather than by path component, and
 /// makes the order total: one session can sit under several project folders.
@@ -1590,7 +1616,7 @@ fn process_file(
             session_id: file.session_id.clone(),
             cwd_slug: file.slug.clone(),
             host_root: file.host_root.clone(),
-            file_path: file.path.display().to_string(),
+            file_path: clean_file_path(&file.path),
             line_number: m.line_number,
             role: m.role.clone(),
             snippet,
@@ -1889,6 +1915,21 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::SystemTime;
+
+    #[test]
+    fn file_paths_are_cleaned_lexically() {
+        let cases = [
+            ("./root/proj/s.jsonl", "root/proj/s.jsonl"),
+            ("root//proj/./s.jsonl", "root/proj/s.jsonl"),
+            ("root/proj/../proj/s.jsonl", "root/proj/s.jsonl"),
+            ("../../root/s.jsonl", "../../root/s.jsonl"),
+            ("/../root/s.jsonl", "/root/s.jsonl"),
+        ];
+        for (spelled, cleaned) in cases {
+            let expected = cleaned.replace('/', std::path::MAIN_SEPARATOR_STR);
+            assert_eq!(clean_file_path(Path::new(spelled)), expected, "{spelled}");
+        }
+    }
 
     #[test]
     fn hits_order_by_time_session_line_then_bytewise_path() {

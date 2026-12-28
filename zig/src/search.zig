@@ -2689,6 +2689,33 @@ fn buildContext(alloc: Allocator, msgs: []const ScanMessage, hit_idx: usize, n: 
     };
 }
 
+/// The emitted `file_path`: `path` cleaned lexically (SPEC "`file_path`
+/// spelling"), as Go's `filepath.Clean` does, without touching the filesystem.
+fn cleanFilePath(alloc: Allocator, path: []const u8) ![]const u8 {
+    const cleaned = try std.fs.path.resolve(alloc, &.{path});
+    // Zig upper-cases a Windows drive letter; the other walkers keep it.
+    if (builtin.os.tag == .windows and path.len > 1 and path[1] == ':') cleaned[0] = path[0];
+    return cleaned;
+}
+
+test "core: file paths are cleaned lexically" {
+    const cases = [_][2][]const u8{
+        .{ "./root/proj/s.jsonl", "root/proj/s.jsonl" },
+        .{ "root//proj/./s.jsonl", "root/proj/s.jsonl" },
+        .{ "root/proj/../proj/s.jsonl", "root/proj/s.jsonl" },
+        .{ "../../root/s.jsonl", "../../root/s.jsonl" },
+        .{ "/../root/s.jsonl", "/root/s.jsonl" },
+    };
+    for (cases) |case| {
+        const cleaned = try cleanFilePath(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(cleaned);
+        const expected = try std.testing.allocator.dupe(u8, case[1]);
+        defer std.testing.allocator.free(expected);
+        std.mem.replaceScalar(u8, expected, '/', std.fs.path.sep);
+        try std.testing.expectEqualStrings(expected, cleaned);
+    }
+}
+
 fn processFile(
     alloc: Allocator,
     file: DiscoveredFile,
@@ -2697,6 +2724,7 @@ fn processFile(
     out: *std.ArrayList(Hit),
 ) !void {
     const msgs = try scanFile(alloc, file.path, file.format, args.include_queue_ops);
+    const file_path = try cleanFilePath(alloc, file.path);
     for (msgs, 0..) |m, idx| {
         if (!roleMatches(args.role, m.role)) continue;
         if (!args.include_tool_blocks and m.is_only_tool_blocks) continue;
@@ -2724,7 +2752,7 @@ fn processFile(
             .session_id = file.session_id,
             .cwd_slug = file.slug,
             .host_root = file.host_root,
-            .file_path = file.path,
+            .file_path = file_path,
             .line_number = m.line_number,
             .role = m.role,
             .snippet = snippet_owned,

@@ -967,6 +967,54 @@ def check_search_multi_root(lang: str, binary: Path) -> bool:
     return all_ok
 
 
+def check_search_root_spelling(lang: str, binary: Path) -> bool:
+    """`file_path` is lexically cleaned (SPEC "`file_path` spelling"), so roots
+    spelled with `./`, doubled or trailing separators, `.` and `..` give every
+    impl the same paths and therefore the same tied-hit order. Relative roots
+    resolve against the scenario directory."""
+    scenario = SEARCH_MULTI_ROOT_CORPUS / "03-tied-hit-order"
+    if not scenario.is_dir() or lang not in IMPLS_WITH_SEARCH:
+        return True
+    data = json.loads((scenario / "expected.json").read_text(encoding="utf-8"))
+    # The pinned hit order names each file as <root>/<folder>/shared.jsonl.
+    ordered = [
+        (hit["cwd_slug"], hit["line_number"]) for hit in data["combos"]["all"]["hits"]
+    ]
+    roots = {
+        path.name: root.name
+        for root in (scenario / "primary", scenario / "extra")
+        for path in root.iterdir()
+    }
+    absolute = str(scenario)
+    spellings = {
+        "dot-and-trailing": ("./primary", "extra/", Path()),
+        "doubled-and-parent": ("primary/../primary//", "./extra/./", Path()),
+        "absolute": (f"{absolute}/./primary//", f"{absolute}//extra/", scenario),
+    }
+    all_ok = True
+    for name, (primary, extra, prefix) in spellings.items():
+        label = f"search-root-spelling/{name}"
+        command = [str(binary), "search", "needle", "--no-config", "--format", "jsonl"]
+        command += ["--now", repr(data["_meta"]["now_unix"])]
+        command += ["--projects-root", primary, "--extra-projects-root", extra]
+        result = run_walker_process(
+            command, text=True, encoding="utf-8", cwd=str(scenario)
+        )
+        records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
+        got = [record["file_path"] for record in records if record["type"] == "hit"]
+        # Cleaned relative spellings stay relative; absolute ones stay absolute.
+        expected = [
+            str(prefix / roots[folder] / folder / "shared.jsonl")
+            for folder, _ in ordered
+        ]
+        ok = result.returncode == 0 and got == expected
+        print(f"  [{lang:>4s}] {label:48s} {' OK ' if ok else 'FAIL'}  hits={len(got)}")
+        if not ok:
+            print(f"        got:      {got[:3]}\n        expected: {expected[:3]}")
+            all_ok = False
+    return all_ok
+
+
 def check_search_duplicate_root(lang: str, binary: Path) -> bool:
     """A20: duplicate-root dedup. Passing the same path via both
     `--projects-root` AND `--extra-projects-root` must produce the SAME hits +
@@ -5377,6 +5425,7 @@ CHECKS: tuple[tuple[Callable[..., bool], bool, str], ...] = (
     (check_search_truncated, False, "portable"),
     (check_search_multi_root, False, "portable"),
     (check_search_duplicate_root, False, "portable"),
+    (check_search_root_spelling, False, "platform"),
     (check_search_qwen, False, "portable"),
     (check_search_kimi, False, "portable"),
     (check_search_codex, False, "portable"),
