@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
 
+import pytest
+
 SHARED_DIRECTORY = Path(__file__).resolve().parent.parent / "shared"
 if str(SHARED_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(SHARED_DIRECTORY))
@@ -78,7 +80,10 @@ class ConformanceRunTests(unittest.TestCase):
                 patch.object(
                     conformance,
                     "CHECKS",
-                    ((check_slow, False), (check_crashes, False)),
+                    (
+                        (check_slow, False, "portable"),
+                        (check_crashes, False, "platform"),
+                    ),
                 ),
                 patch.object(conformance, "find_binary", return_value=Path("walker")),
                 patch.object(conformance_junit, "Recorder", return_value=recorder),
@@ -94,6 +99,49 @@ class ConformanceRunTests(unittest.TestCase):
                     ("conformance.go", "check_slow", "2.500", True),
                 ],
             )
+
+
+@pytest.mark.parametrize(
+    ("suite", "selected"),
+    [
+        ([], ("portable", "platform")),
+        (["--suite", "full"], ("portable", "platform")),
+        (["--suite", "portable"], ("portable",)),
+        (["--suite", "platform"], ("platform",)),
+    ],
+    ids=["default", "full", "portable", "platform"],
+)
+@pytest.mark.parametrize("workers", [["--sequential"], ["--workers", "2"]])
+def test_selected_checks_execute_and_report_for_each_language(
+    suite, selected, workers, tmp_path, monkeypatch, capsys
+):
+    def check_portable(lang, _binary):
+        print(f"{lang} portable")
+        return True
+
+    def check_platform(lang, _binary):
+        print(f"{lang} platform")
+        return True
+
+    checks = ((check_portable, False, "portable"), (check_platform, False, "platform"))
+    path = tmp_path / "result.junit.xml"
+    languages = ("go", "rust")
+    args = [*languages, *suite, *workers, "--junit-xml", str(path)]
+    monkeypatch.setattr(sys, "argv", ["conformance.py", *args])
+    monkeypatch.setattr(conformance, "CHECKS", checks)
+    monkeypatch.setattr(conformance, "find_binary", lambda _lang: Path("walker"))
+    with pytest.raises(SystemExit) as exit_status:
+        conformance.main()
+    assert exit_status.value.code == 0
+    output = capsys.readouterr().out.splitlines()
+    actual = [line for line in output if line.startswith(("go ", "rust "))]
+    assert actual == [f"{lang} {name}" for lang in languages for name in selected]
+    cases = [(classname, name, passed) for classname, name, _, passed in rows(path)]
+    assert sorted(cases) == sorted(
+        (f"conformance.{lang}", f"check_{name}", True)
+        for lang in languages
+        for name in selected
+    )
 
 
 class CoveragePassThroughTests(unittest.TestCase):

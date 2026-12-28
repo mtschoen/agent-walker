@@ -1998,8 +1998,7 @@ def _check_cwd_invalid(run: CwdRun, cases: dict) -> bool:
     return all_ok
 
 
-def _check_cwd_relative(run: CwdRun, root: Path, pattern: str) -> bool:
-    """Relative values resolve against the invoking directory."""
+def _check_cwd_relative(lang: str, binary: Path, root: Path, cases: dict) -> bool:
     base = root / "invoking"
     child = base / "child"
     sibling = root / "sibling"
@@ -2010,10 +2009,10 @@ def _check_cwd_relative(run: CwdRun, root: Path, pattern: str) -> bool:
         relative_home,
         [("here", str(base)), ("child", str(child)), ("sibling", str(sibling))],
     )
-    relative_run = CwdRun(run.lang, run.binary, relative_home, base, run.now_unix)
+    relative_run = CwdRun(lang, binary, relative_home, base, cases["_meta"]["now_unix"])
     all_ok = True
     for case in _cwd_relative_cases(base):
-        case = dict(case, pattern=pattern, note=not case["projects"])
+        case = dict(case, pattern=cases["pattern"], note=not case["projects"])
         all_ok = _check_cwd_case(relative_run, case, CWD_NATIVE_PROVIDERS) and all_ok
     return all_ok
 
@@ -2073,9 +2072,18 @@ def check_search_cwd(lang: str, binary: Path) -> bool:
             _check_cwd_case(run, case, CWD_NATIVE_PROVIDERS) for case in selections
         ]
         results.append(_check_cwd_invalid(run, cases))
-        results.append(_check_cwd_relative(run, root, pattern))
         results.append(_check_cwd_claude_shapes(run, cases))
     return all(results)
+
+
+def check_search_cwd_relative(lang: str, binary: Path) -> bool:
+    """Resolve relative cwd values against the real invoking directory."""
+    if not SEARCH_CWD_CORPUS.is_dir() or lang not in IMPLS_WITH_SEARCH:
+        return True
+    cases = json.loads((SEARCH_CWD_CORPUS / "cases.json").read_bytes())
+    with tempfile.TemporaryDirectory(prefix="walker-search-cwd-") as temporary:
+        root = Path(os.path.realpath(temporary))
+        return _check_cwd_relative(lang, binary, root, cases)
 
 
 def check_search_cwd_wrapper(lang: str, binary: Path) -> bool:
@@ -3793,48 +3801,6 @@ def check_beacons_extra_root(lang: str, binary: Path) -> bool:
             print(f"        got: {got_multi}")
             all_ok = False
 
-    if os.name == "posix":
-        label_probe = "beacons-latest: probe-error fallback"
-        with tempfile.TemporaryDirectory(prefix="walker-bl-probe-") as tmp:
-            primary = Path(tmp) / "primary"
-            unknown = Path(tmp) / "unknown"
-            shutil.copytree(
-                BEACON_CORPUS / "parent_fast_path_latest",
-                primary / "proj-a",
-            )
-            locked = unknown / "locked"
-            locked.mkdir(parents=True)
-            (locked / "fastpath.jsonl").symlink_to("fastpath.jsonl")
-            try:
-                got_probe = run_walker_subcommand(
-                    lang,
-                    binary,
-                    "beacons-latest",
-                    [
-                        "--session-id",
-                        "fastpath",
-                        "--projects-root",
-                        str(primary),
-                        "--extra-projects-root",
-                        str(unknown),
-                        "--now",
-                        repr(now_unix),
-                    ],
-                )
-            except Exception as e:
-                print(f"  [{lang:>4s}] {label_probe:38s} FAIL  {e}")
-                got_probe = None
-                all_ok = False
-        if got_probe is not None:
-            ok_probe = (
-                isinstance(got_probe.get("beacon"), dict)
-                and got_probe["beacon"].get("summary") == "nested newest"
-            )
-            print(f"  [{lang:>4s}] {label_probe:38s} {' OK ' if ok_probe else 'FAIL'}")
-            if not ok_probe:
-                print(f"        got: {got_probe}")
-                all_ok = False
-
     scenario = "cross_session_pairs"
     target = expected_history["fixtures"][scenario]
     label = "beacons-history: extra root"
@@ -3892,6 +3858,49 @@ def check_beacons_extra_root(lang: str, binary: Path) -> bool:
         all_ok = False
 
     return all_ok
+
+
+def check_beacons_probe_error_fallback(lang: str, binary: Path) -> bool:
+    """A symlink loop during the parent probe must trigger the fallback walk."""
+    if os.name != "posix" or not EXPECTED_LATEST.is_file():
+        return True
+    expected_latest = json.loads(EXPECTED_LATEST.read_bytes())
+    now_unix = expected_latest["_meta"]["now_unix"]
+    label = "beacons-latest: probe-error fallback"
+    with tempfile.TemporaryDirectory(prefix="walker-bl-probe-") as tmp:
+        primary = Path(tmp) / "primary"
+        unknown = Path(tmp) / "unknown"
+        shutil.copytree(BEACON_CORPUS / "parent_fast_path_latest", primary / "proj-a")
+        locked = unknown / "locked"
+        locked.mkdir(parents=True)
+        (locked / "fastpath.jsonl").symlink_to("fastpath.jsonl")
+        try:
+            got = run_walker_subcommand(
+                lang,
+                binary,
+                "beacons-latest",
+                [
+                    "--session-id",
+                    "fastpath",
+                    "--projects-root",
+                    str(primary),
+                    "--extra-projects-root",
+                    str(unknown),
+                    "--now",
+                    repr(now_unix),
+                ],
+            )
+        except Exception as error:
+            print(f"  [{lang:>4s}] {label:38s} FAIL  {error}")
+            return False
+    ok = (
+        isinstance(got.get("beacon"), dict)
+        and got["beacon"].get("summary") == "nested newest"
+    )
+    print(f"  [{lang:>4s}] {label:38s} {' OK ' if ok else 'FAIL'}")
+    if not ok:
+        print(f"        got: {got}")
+    return ok
 
 
 def check_events_archive_ids(lang: str, binary: Path) -> bool:
@@ -5349,57 +5358,99 @@ def check_antigravity_default_root(lang: str, binary: Path) -> bool:
     return conformance_antigravity_root.check(lang, binary, run_walker_process)
 
 
-def check_long_inputs(lang: str, binary: Path) -> bool:
-    return conformance_long_inputs.check(lang, binary, run_walker_process)
+def check_long_line(lang: str, binary: Path) -> bool:
+    return conformance_long_inputs.check_long_line(lang, binary, run_walker_process)
 
 
-CHECKS: tuple[tuple[Callable[..., bool], bool], ...] = (
-    (check_implementation, True),
-    (check_beacons, False),
-    (check_multi_root, False),
-    (check_config_resolution, True),
-    (check_config_malformed, True),
-    (check_search, False),
-    (check_search_pretty, False),
-    (check_search_truncated, False),
-    (check_search_multi_root, False),
-    (check_search_duplicate_root, False),
-    (check_search_qwen, False),
-    (check_search_kimi, False),
-    (check_search_codex, False),
-    (check_search_cwd, False),
-    (check_search_cwd_wrapper, False),
-    (check_search_unicode_line_separators, False),
-    (check_search_transcript_format, False),
-    (check_events, False),
-    (check_pace_hourly, False),
-    (check_long_inputs, False),
-    (check_help, False),
-    (check_empty_root, True),
-    (check_cli_argument_matrix, False),
-    (check_omit_now_smoke, False),
-    (check_cost_subcommand, True),
-    (check_beacons_extra_root, False),
-    (check_events_extra_root_profile, False),
-    (check_events_archive_ids, False),
-    (check_search_cpuprofile, False),
-    (check_discovery_oddities, True),
-    (check_mtime_prune, True),
-    (check_search_mtime_prune, False),
-    (check_cost_archive, False),
-    (check_search_archive, False),
-    (check_archive_implicit_root, False),
-    (check_archive_config_root, False),
-    (check_archive_mtime_prune, False),
-    (check_archive_missing_root_diagnostic, False),
-    (check_archive_dedup_and_subcommands, False),
-    (check_search_tool_blocks_rich, False),
-    (check_home_fallbacks, True),
-    (check_antigravity_default_root, False),
+def check_long_path(lang: str, binary: Path) -> bool:
+    return conformance_long_inputs.check_long_path(lang, binary, run_walker_process)
+
+
+CHECKS: tuple[tuple[Callable[..., bool], bool, str], ...] = (
+    (check_implementation, True, "portable"),
+    (check_beacons, False, "portable"),
+    (check_multi_root, False, "portable"),
+    (check_config_resolution, True, "platform"),
+    (check_config_malformed, True, "portable"),
+    (check_search, False, "portable"),
+    (check_search_pretty, False, "portable"),
+    (check_search_truncated, False, "portable"),
+    (check_search_multi_root, False, "portable"),
+    (check_search_duplicate_root, False, "portable"),
+    (check_search_qwen, False, "portable"),
+    (check_search_kimi, False, "portable"),
+    (check_search_codex, False, "portable"),
+    (check_search_cwd, False, "portable"),
+    (check_search_cwd_relative, False, "platform"),
+    (check_search_cwd_wrapper, False, "portable"),
+    (check_search_unicode_line_separators, False, "portable"),
+    (check_search_transcript_format, False, "portable"),
+    (check_events, False, "portable"),
+    (check_pace_hourly, False, "portable"),
+    (check_long_line, False, "portable"),
+    (check_long_path, False, "platform"),
+    (check_help, False, "portable"),
+    (check_empty_root, True, "portable"),
+    (check_cli_argument_matrix, False, "portable"),
+    (check_omit_now_smoke, False, "portable"),
+    (check_cost_subcommand, True, "portable"),
+    (check_beacons_extra_root, False, "portable"),
+    (check_beacons_probe_error_fallback, False, "posix"),
+    (check_events_extra_root_profile, False, "portable"),
+    (check_events_archive_ids, False, "portable"),
+    (check_search_cpuprofile, False, "portable"),
+    (check_discovery_oddities, True, "platform"),
+    (check_mtime_prune, True, "platform"),
+    (check_search_mtime_prune, False, "platform"),
+    (check_cost_archive, False, "portable"),
+    (check_search_archive, False, "portable"),
+    (check_archive_implicit_root, False, "platform"),
+    (check_archive_config_root, False, "platform"),
+    (check_archive_mtime_prune, False, "platform"),
+    (check_archive_missing_root_diagnostic, False, "portable"),
+    (check_archive_dedup_and_subcommands, False, "portable"),
+    (check_search_tool_blocks_rich, False, "portable"),
+    (check_home_fallbacks, True, "platform"),
+    (check_antigravity_default_root, False, "platform"),
 )
 
+VALID_SUITES = ("full", "portable", "platform")
 WORKERS_ENV = "WALKER_CONFORMANCE_WORKERS"
 MAXIMUM_DEFAULT_WORKERS = 8
+
+
+def take_suite_flag(arguments: list[str]) -> tuple[str, list[str]]:
+    if "--suite" not in arguments:
+        return "full", arguments
+    if arguments.count("--suite") > 1:
+        raise ValueError("--suite may only be specified once")
+    index = arguments.index("--suite")
+    if index + 1 == len(arguments) or arguments[index + 1].startswith("--"):
+        raise ValueError("--suite needs a value")
+    suite = arguments[index + 1]
+    if suite not in VALID_SUITES:
+        raise ValueError(
+            f"--suite must be one of {', '.join(VALID_SUITES)}, got {suite!r}"
+        )
+    return suite, arguments[:index] + arguments[index + 2 :]
+
+
+def select_checks(
+    checks: tuple[
+        tuple[Callable[..., bool], bool, str] | tuple[Callable[..., bool], bool], ...
+    ],
+    suite: str = "full",
+    *,
+    os_name: str | None = None,
+) -> list[tuple[Callable[..., bool], bool]]:
+    scopes = {suite}
+    if suite == "platform" and (os.name if os_name is None else os_name) == "posix":
+        scopes.add("posix")
+    return [
+        (check, takes_expected)
+        for check, takes_expected, *rest in checks
+        if suite == "full" or (rest[0] if rest else "portable") in scopes
+    ]
 
 
 def default_worker_count() -> int:
@@ -5525,6 +5576,7 @@ def run_checks(
 def main():
     try:
         junit_path, arguments = conformance_junit.take_flag(sys.argv[1:])
+        suite, arguments = take_suite_flag(arguments)
         workers = resolve_worker_count(arguments, dict(os.environ))
     except ValueError as error:
         print(f"conformance: {error}")
@@ -5535,6 +5587,7 @@ def main():
     expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
 
     requested = split_arguments(arguments) or list(CANDIDATES.keys())
+    selected_checks = select_checks(CHECKS, suite)
     overall_ok = True
     print(f"Conformance corpus: {CORPUS}")
     print(
@@ -5564,7 +5617,7 @@ def main():
                 recorder.timed(lang, check),
                 (lang, binary, expected) if takes_expected else (lang, binary),
             )
-            for check, takes_expected in CHECKS
+            for check, takes_expected in selected_checks
         ]
 
     pooled_results = iter(())
@@ -5584,7 +5637,7 @@ def main():
         results = (
             run_checks(language_tasks(lang, binary), workers)
             if workers == 1
-            else [next(pooled_results) for _ in CHECKS]
+            else [next(pooled_results) for _ in selected_checks]
         )
         for passed, text in results:
             sys.stdout.write(text)

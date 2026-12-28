@@ -23,7 +23,7 @@ from native_junit import cpp_cases, go_cases, go_output_text, rust_cases, write_
 from process_safe import ProcessResult, ProcessTimeout, run_captured  # noqa: E402
 
 LANGUAGES = ("rust", "cpp", "go", "zig")
-SUITES = ("core", "full")
+SUITES = ("core", "os-specific", "full")
 BUILD_ENV_KEYS = frozenset({"CARGO_TARGET_DIR", "ZIG_LOCAL_CACHE_DIR"})
 
 Runner = Callable[..., ProcessResult]
@@ -119,10 +119,15 @@ def _invoke(
         return ProcessResult(127, "", f"failed to launch {command}: {error}\n")
 
 
+def _write_output(stdout: str, stderr: str) -> None:
+    for stream, output in ((sys.stdout, stdout), (sys.stderr, stderr)):
+        if output:
+            stream.write(output if output.endswith("\n") else f"{output}\n")
+
+
 def _emit_output(label: str, stdout: str, stderr: str) -> None:
     print(f"::error::{label}", file=sys.stderr)
-    for stream in (s for s in (stdout, stderr) if s):
-        sys.stderr.write(stream if stream.endswith("\n") else f"{stream}\n")
+    _write_output(stdout, stderr)
 
 
 def _load_build_env_file(env_file: Path, env: dict[str, str]) -> None:
@@ -138,45 +143,34 @@ def _load_build_env_file(env_file: Path, env: dict[str, str]) -> None:
 def _posix_build_commands(
     lang: str, root: Path, env: Mapping[str, str]
 ) -> list[tuple[list[str], Path]]:
-    cmake_cfg = [
-        "cmake",
-        "-S",
-        "cpp",
-        "-B",
-        "cpp/build",
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DWALKER_BUILD_TESTS=ON",
-        *fetchcontent_source_arguments(dict(env)),
-    ]
-    builders: dict[str, list[tuple[list[str], Path]]] = {
-        "rust": [
-            (
-                ["cargo", "build", "--release", "--locked", "--all-targets"],
-                root / "rust",
-            )
-        ],
-        "cpp": [
-            (cmake_cfg, root),
+    if lang == "cpp":
+        configure = ["cmake", "-S", "cpp", "-B", "cpp/build"]
+        configure += [
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DWALKER_BUILD_TESTS=ON",
+            *fetchcontent_source_arguments(dict(env)),
+        ]
+        return [
+            (configure, root),
             (["cmake", "--build", "cpp/build", "--config", "Release", "-j"], root),
-        ],
-        "go": [(["go", "build", "-o", "walker", "."], root / "go")],
-        "zig": [(["zig", "build"], root / "zig")],
+        ]
+    commands = {
+        "rust": ["cargo", "build", "--release", "--locked", "--all-targets"],
+        "go": ["go", "build", "-o", "walker", "."],
+        "zig": ["zig", "build"],
     }
-    return builders[lang]
+    return [(commands[lang], root / lang)]
 
 
 def build_selected(languages: Sequence[str], ctx: RunContext) -> bool:
     if ctx.is_windows:
         with tempfile.TemporaryDirectory(prefix="walker-build-env-") as temp_dir:
             env_file = Path(temp_dir) / "build.env"
-            build_env = {
-                **ctx.env,
-                **{
-                    f"RUN_{lang.upper()}": str(lang in languages).lower()
-                    for lang in LANGUAGES
-                },
-                "WALKER_BUILD_ENV_FILE": str(env_file),
+            build_env = ctx.env | {
+                f"RUN_{lang.upper()}": str(lang in languages).lower()
+                for lang in LANGUAGES
             }
+            build_env["WALKER_BUILD_ENV_FILE"] = str(env_file)
             script = ctx.repo_root / "ci" / "build-windows.ps1"
             proc = _invoke(
                 ctx.runner,
@@ -184,12 +178,7 @@ def build_selected(languages: Sequence[str], ctx: RunContext) -> bool:
                 cwd=ctx.repo_root,
                 env=build_env,
             )
-            if proc.returncode != 0:
-                _emit_output(
-                    f"Windows build failed (exit {proc.returncode})",
-                    proc.stdout,
-                    proc.stderr,
-                )
+            if not _check_proc("Windows build", proc):
                 return False
             _load_build_env_file(env_file, ctx.env)
         return True
@@ -264,20 +253,18 @@ def resolve_binaries(
 
 
 def _check_proc(label: str, proc: ProcessResult, stdout: str | None = None) -> bool:
-    if proc.returncode != 0:
-        _emit_output(
-            f"{label} failed (exit {proc.returncode})",
-            proc.stdout if stdout is None else stdout,
-            proc.stderr,
-        )
-        return False
-    return True
+    if proc.returncode:
+        print(f"::error::{label} failed (exit {proc.returncode})", file=sys.stderr)
+    _write_output(proc.stdout if stdout is None else stdout, proc.stderr)
+    return proc.returncode == 0
 
 
 def _run_pytest_suite(ctx: RunContext) -> bool:
     command = [ctx.python_executable, "-m", "pytest", "--strict-markers"]
     if ctx.suite == "core":
         command.extend(["-m", "not os_specific"])
+    elif ctx.suite == "os-specific":
+        command.extend(["-m", "os_specific"])
     if ctx.junit_dir is not None:
         command.append(f"--junitxml={ctx.junit_dir / f'pytest-{ctx.suite}.junit.xml'}")
     command.extend(["-q", "ci", "search"])
@@ -291,6 +278,8 @@ def _run_rust_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
     cmd = ["cargo", "test", "--release", "--locked", "--no-fail-fast"]
     if ctx.suite == "core":
         cmd.extend(["--", "--skip", "os_specific_"])
+    elif ctx.suite == "os-specific":
+        cmd.append("os_specific_")
     proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root / "rust", env=ctx.env)
     if ctx.junit_dir is not None:
         write_report(ctx.env, "rust", rust_cases(proc.stdout, proc.stderr))
@@ -303,6 +292,8 @@ def _run_go_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
         cmd.append("-json")
     if ctx.suite == "core":
         cmd.extend(["-skip", "^TestOSSpecific"])
+    elif ctx.suite == "os-specific":
+        cmd.extend(["-run", "^TestOSSpecific"])
     cmd.append("./...")
     proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root / "go", env=ctx.env)
     if ctx.junit_dir is not None:
@@ -313,7 +304,9 @@ def _run_go_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
 
 def _run_cpp_unit(ctx: RunContext, cpp_test: Path | None) -> bool:
     assert cpp_test is not None
-    cmd = [str(cpp_test), "--core"] if ctx.suite == "core" else [str(cpp_test)]
+    cmd = [str(cpp_test)]
+    if ctx.suite != "full":
+        cmd.append(f"--{ctx.suite}")
     proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root, env=ctx.env)
     if ctx.junit_dir is not None:
         write_report(ctx.env, "cpp", cpp_cases(proc.stderr))
@@ -324,6 +317,8 @@ def _run_zig_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
     cmd = ["zig", "test", "src/main.zig"]
     if ctx.suite == "core":
         cmd.extend(["--test-filter", "core:"])
+    elif ctx.suite == "os-specific":
+        cmd.extend(["--test-filter", "os_specific:"])
     return _check_proc(
         "zig unit tests",
         _invoke(ctx.runner, cmd, cwd=ctx.repo_root / "zig", env=ctx.env),
@@ -345,22 +340,23 @@ def _run_conformance(lang: str, binary: Path, ctx: RunContext) -> bool:
         str(ctx.repo_root / "shared" / "conformance.py"),
         lang,
     ]
+    if ctx.suite == "core":
+        cmd += ["--suite", "portable"]
+    elif ctx.suite == "os-specific":
+        cmd += ["--suite", "platform"]
     if ctx.junit_dir is not None:
         cmd += ["--junit-xml", str(ctx.junit_dir / f"conformance-{lang}.junit.xml")]
     proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root, env=lang_env)
     skip_re = rf"^\s*\[\s*{re.escape(lang)}\]\s+SKIP\b"
     skipped = re.search(skip_re, proc.stdout + proc.stderr, re.MULTILINE) is not None
-    if proc.returncode != 0 or skipped:
-        reason = (
-            "reported SKIP for selected binary"
-            if skipped
-            else f"exit {proc.returncode}"
-        )
+    if skipped:
         _emit_output(
-            f"conformance ({lang}) failed ({reason})", proc.stdout, proc.stderr
+            f"conformance ({lang}) reported SKIP for selected binary",
+            proc.stdout,
+            proc.stderr,
         )
         return False
-    return True
+    return _check_proc(f"conformance ({lang})", proc)
 
 
 def run_core(selection: Selection, ctx: RunContext) -> int:
@@ -392,7 +388,7 @@ def run_core(selection: Selection, ctx: RunContext) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build and run uninstrumented core/full tests."
+        description="Build and run uninstrumented core, OS-specific, or full tests."
     )
     for lang in LANGUAGES:
         parser.add_argument(f"--{lang}", default=None)

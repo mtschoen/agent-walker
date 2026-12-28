@@ -99,27 +99,29 @@ def _long_path_root(temporary: Path) -> Path:
     return root
 
 
-def check(lang: str, binary: Path, run: Runner) -> bool:
-    """Search and both beacon modes read past long lines and long paths."""
+def _run_single(
+    lang: str, binary: Path, run: Runner, label: str, build: Callable[[Path], Path]
+) -> bool:
     # The search hits are the plain user line and the two beacon turns.
     expected = {"search_hits": 3, "latest_kind": "end", "history_pairs": 1}
-    all_ok = True
     temporary = Path(tempfile.mkdtemp(prefix="walker-long-inputs-"))
     try:
-        for label, build in (
-            ("long_line", _long_line_root),
-            ("long_path", _long_path_root),
-        ):
-            try:
-                got: object = _observe(run, binary, build(temporary))
-            except RuntimeError as error:
-                got = str(error)
-            ok = got == expected
-            all_ok = all_ok and ok
-            verdict = "OK" if ok else "FAIL"
-            sys.stdout.write(f"  [{lang:>4s}] long-inputs:{label:26s} {verdict}\n")
-            if not ok:
-                sys.stdout.write(f"        got:    {got}\n        target: {expected}\n")
+        got: object = _observe(run, binary, build(temporary))
+    except RuntimeError as error:
+        got = str(error)
     finally:
         shutil.rmtree(_extended(temporary), ignore_errors=True)
-    return all_ok
+    ok = got == expected
+    verdict = "OK" if ok else "FAIL"
+    sys.stdout.write(f"  [{lang:>4s}] long-inputs:{label:26s} {verdict}\n")
+    if not ok:
+        sys.stdout.write(f"        got:    {got}\n        target: {expected}\n")
+    return ok
+
+
+def check_long_line(lang: str, binary: Path, run: Runner) -> bool:
+    return _run_single(lang, binary, run, "long_line", _long_line_root)
+
+
+def check_long_path(lang: str, binary: Path, run: Runner) -> bool:
+    return _run_single(lang, binary, run, "long_path", _long_path_root)

@@ -73,6 +73,45 @@ class SplitArgumentsTests(unittest.TestCase):
         )
 
 
+class SuiteSelectionTests(unittest.TestCase):
+    def test_suite_flag_preserves_other_arguments(self) -> None:
+        self.assertEqual(conformance.take_suite_flag(["go"]), ("full", ["go"]))
+        for suite in ("full", "portable", "platform"):
+            with self.subTest(suite=suite):
+                self.assertEqual(
+                    conformance.take_suite_flag(["go", "--suite", suite, "rust"]),
+                    (suite, ["go", "rust"]),
+                )
+
+    def test_invalid_suite_flags_are_rejected(self) -> None:
+        for flags in (
+            ["--suite"],
+            ["--suite", "unknown"],
+            ["--suite", "portable", "--suite", "platform"],
+        ):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                conformance.take_suite_flag(flags)
+
+    def test_portable_and_platform_partition_full_registry(self) -> None:
+        checks = conformance.CHECKS
+        self.assertEqual(
+            {scope for _, _, scope in checks}, {"portable", "platform", "posix"}
+        )
+        full = conformance.select_checks(checks)
+        portable = conformance.select_checks(checks, "portable")
+        posix = conformance.select_checks(checks, "platform", os_name="posix")
+        windows = conformance.select_checks(checks, "platform", os_name="nt")
+        self.assertEqual(len(set(full)), 45)
+        self.assertEqual(len(portable), 33)
+        self.assertEqual(len(posix), 12)
+        self.assertEqual(len(windows), 11)
+        self.assertFalse(set(portable) & set(posix))
+        self.assertCountEqual(portable + posix, full)
+        self.assertCountEqual(
+            windows + [(conformance.check_beacons_probe_error_fallback, False)], posix
+        )
+
+
 class RunChecksTests(unittest.TestCase):
     def test_all_tasks_are_submitted_before_results_are_read(self) -> None:
         submitted = []
@@ -156,7 +195,11 @@ class RunChecksTests(unittest.TestCase):
                 WALKER_BIN_RUST=str(Path(__file__).with_name("missing-walker")),
                 WALKER_BIN_GO=__file__,
             ),
-            patch.object(conformance, "CHECKS", ((printing_check("go", True), False),)),
+            patch.object(
+                conformance,
+                "CHECKS",
+                ((printing_check("go", True), False, "portable"),),
+            ),
             redirect_stdout(output),
             self.assertRaises(SystemExit) as exit_status,
         ):

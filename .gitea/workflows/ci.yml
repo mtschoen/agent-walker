@@ -161,7 +161,8 @@ jobs:
           trap 'rm -rf "$tmp_dir"' EXIT
           # On macOS the runner's TMPDIR can use the /var symlink.
           test_tmp_dir="$(cd -- "$tmp_dir" && pwd -P)"
-          TMPDIR="$test_tmp_dir" "$python_executable" -m pytest --strict-markers -q ci
+          export TMPDIR="$test_tmp_dir"
+          "$python_executable" -m pytest --strict-markers -q ci/test_select_languages.py
           selection_file="$tmp_dir/selection"
           diff_file="$tmp_dir/diff"
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -179,16 +180,19 @@ jobs:
               "$python_executable" ci/select_languages.py --diff-status "$diff_status" < "$diff_file" > "$selection_file"
             fi
           fi
+          if grep -qx "any=false" "$selection_file"; then
+            "$python_executable" -m pytest --strict-markers -m "not os_specific" -q ci --ignore=ci/test_select_languages.py
+          fi
           cat "$selection_file"
           cat "$selection_file" >> "$GITHUB_OUTPUT"
 
   python-3-9:
     # The session-search CLI and the install scripts ship to the stock macOS
     # Python, so their tests also run on a real 3.9 interpreter. The fleet
-    # runner supplies it from its tool cache; the GitHub mirror skips this job.
+    # runner supplies it from its tool cache. Skip the mirror and PR runs.
     # pytest is pinned below 9 because pytest 9 dropped Python 3.9.
     name: Python 3.9
-    if: github.server_url != 'https://github.com'
+    if: github.server_url != 'https://github.com' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -199,7 +203,7 @@ jobs:
       - name: Install pytest
         run: python -m pip install "pytest<9"
       - name: Test the shipped code on 3.9
-        run: python -m pytest search ci -q
+        run: python -m pytest --strict-markers search ci -q
 
   test-core:
     name: Test (core)
@@ -443,9 +447,9 @@ jobs:
           DIRECTORY: ${{ steps.timing_fetch.outputs.directory }}
         run: python3 "$DIRECTORY/timing_report.py" --write-start-stamp "$DIRECTORY/start.json"
 
-      - name: Run uninstrumented Linux tests
+      - name: Run Linux satellite tests
         if: github.event_name != 'workflow_dispatch'
-        run: python ci/run_core_tests.py --suite full --junit-dir TestResults
+        run: python ci/run_core_tests.py --suite os-specific --junit-dir TestResults
 
       - name: Run conformance and coverage gate
         if: github.event_name == 'workflow_dispatch'
@@ -544,6 +548,7 @@ jobs:
       RUN_CPP: ${{ needs.detect-changes.outputs.cpp }}
       RUN_GO: ${{ needs.detect-changes.outputs.go }}
       RUN_ZIG: ${{ needs.detect-changes.outputs.zig }}
+      RUN_ANY: ${{ needs.detect-changes.outputs.any }}
     steps:
       - uses: actions/checkout@v4
 
@@ -583,52 +588,40 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
           Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
 
-      - name: Test build and search launchers
-        shell: pwsh
+      - name: Resolve runner Python
+        shell: bash
         run: |
-          python -c "import pytest" 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            python -m pip install --quiet "pytest<9"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          python -m pytest --strict-markers -q ci/test_build_windows.py ci/test_install_scripts.py
+          set -euo pipefail
+          python_executable=
+          supported_python=false
+          while IFS= read -r candidate; do
+            # Windows Store aliases can launch the Store instead of Python.
+            if [[ "$candidate" == */[Ww]indows[Aa]pps/* ]]; then
+              continue
+            fi
+            if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1; then
+              supported_python=true
+              if "$candidate" -c 'import pytest' </dev/null >/dev/null 2>&1; then
+                python_executable="$candidate"
+                break
+              fi
+            fi
+          done < <(
+            if [[ -n "${SCHOEN_LAB_TOOL_STORE_ROOT:-}" ]]; then
+              cygpath -u "$SCHOEN_LAB_TOOL_STORE_ROOT/python-current/python.exe" || true
+            fi
+            type -aP python python3 || true
+          )
+          if [[ -z "$python_executable" ]]; then
+            if [[ "$supported_python" == true ]]; then
+              echo "::error::Runner Python 3.9+ found, but none can import pytest; provision pytest for runner Python." >&2
+            else
+              echo "::error::No working Python 3.9+ found; provision runner Python or put it on PATH." >&2
+            fi
+            exit 1
+          fi
+          echo "SATELLITE_PYTHON=$python_executable" >> "$GITHUB_ENV"
 
-      - name: Build selected implementations (concurrently)
-        # The builds are independent, so ci/build-windows.ps1 runs them at
-        # the same time and prints each one's output in its own group.
-        shell: pwsh
-        run: ./ci/build-windows.ps1
-
-      - name: Verify selected binaries built
-        shell: pwsh
-        run: |
-          $bins = @()
-          if ($env:RUN_RUST -eq "true") { $bins += "rust\target\release\walker.exe" }
-          if ($env:RUN_CPP -eq "true") { $bins += "cpp\build\Release\walker.exe" }
-          if ($env:RUN_GO -eq "true") { $bins += "go\walker.exe" }
-          if ($env:RUN_ZIG -eq "true") { $bins += "zig\zig-out\bin\walker.exe" }
-          $missing = $false
-          foreach ($b in $bins) {
-            if (Test-Path $b) {
-              Write-Host "  ok: $b"
-            } else {
-              Write-Host "  MISSING: $b"
-              $missing = $true
-            }
-          }
-          if ($missing) { exit 1 }
-
-      - name: Run conformance
-        shell: pwsh
-        run: |
-          $languages = @()
-          if ($env:RUN_RUST -eq "true") { $languages += "rust" }
-          if ($env:RUN_CPP -eq "true") { $languages += "cpp" }
-          if ($env:RUN_GO -eq "true") { $languages += "go" }
-          if ($env:RUN_ZIG -eq "true") { $languages += "zig" }
-          python shared/conformance.py @languages
-
-      - name: Run Python provider tests
-        # Same suite as the Linux job.
-        shell: pwsh
-        run: python -m pytest search/test_opencode_search.py search/test_session_search.py -q
+      - name: Run Windows satellite tests
+        shell: bash
+        run: '"$SATELLITE_PYTHON" ci/run_core_tests.py --suite os-specific'

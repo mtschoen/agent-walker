@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -182,7 +184,8 @@ class SelectionTests(unittest.TestCase):
             commands[2], ["go", "test", "-count=1", "-skip", "^TestOSSpecific", "./..."]
         )
         self.assertEqual(
-            commands[3][-2:], [str(repo / "shared" / "conformance.py"), "go"]
+            commands[3][1:],
+            [str(repo / "shared" / "conformance.py"), "go", "--suite", "portable"],
         )
         self.assertEqual(len(commands), 4)
 
@@ -266,6 +269,7 @@ class SuiteAndJunitTests(unittest.TestCase):
                     and cmd[2] == lang
                 )
                 self.assertIn("--junit-xml", conf_cmd)
+                self.assertEqual(conf_cmd[3:5], ["--suite", "portable"])
                 self.assertIn(
                     str(junit_dir / f"conformance-{lang}.junit.xml"), conf_cmd
                 )
@@ -305,6 +309,81 @@ class SuiteAndJunitTests(unittest.TestCase):
         self.assertIn(["go", "test", "-count=1", "./..."], commands)
         self.assertIn([str(repo / "cpp" / "build" / "walker_unit_tests")], commands)
         self.assertIn(["zig", "test", "src/main.zig"], commands)
+        for cmd in commands:
+            if len(cmd) >= 3 and cmd[1].endswith("conformance.py"):
+                self.assertNotIn("--suite", cmd)
+
+    def test_satellite_runs_only_platform_checks(self) -> None:
+        for is_windows in (False, True):
+            with (
+                self.subTest(is_windows=is_windows),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                repo = Path(tmp) / "repo"
+                junit_dir = Path(tmp) / "junit"
+                _populate_binaries(
+                    repo, run_core_tests.LANGUAGES, is_windows=is_windows
+                )
+                runner = FakeRunner()
+                env = {
+                    f"RUN_{lang.upper()}": "true" for lang in run_core_tests.LANGUAGES
+                }
+                code = run_core_tests.main(
+                    ["--suite", "os-specific", "--junit-dir", str(junit_dir)],
+                    repo_root=repo,
+                    environ={**env, "RUN_ANY": "true"},
+                    is_windows=is_windows,
+                    runner=runner,
+                )
+                self.assertEqual(code, 0)
+                commands = [cmd for cmd, _cwd, _env in runner.calls]
+                pytest_cmd = next(cmd for cmd in commands if "pytest" in cmd)
+                self.assertEqual(
+                    pytest_cmd[1:6],
+                    ["-m", "pytest", "--strict-markers", "-m", "os_specific"],
+                )
+                cargo = ["cargo", "test", "--release", "--locked", "--no-fail-fast"]
+                self.assertIn([*cargo, "os_specific_"], commands)
+                go = ["go", "test", "-count=1", "-json"]
+                self.assertIn([*go, "-run", "^TestOSSpecific", "./..."], commands)
+                cpp_dir = repo / "cpp" / "build"
+                cpp_test = (
+                    cpp_dir / "Release" / "walker_unit_tests.exe"
+                    if is_windows
+                    else cpp_dir / "walker_unit_tests"
+                )
+                self.assertIn([str(cpp_test), "--os-specific"], commands)
+                self.assertIn(
+                    ["zig", "test", "src/main.zig", "--test-filter", "os_specific:"],
+                    commands,
+                )
+                harness = str(repo / "shared" / "conformance.py")
+                for lang in run_core_tests.LANGUAGES:
+                    xml = str(junit_dir / f"conformance-{lang}.junit.xml")
+                    args = [lang, "--suite", "platform", "--junit-xml", xml]
+                    self.assertIn([sys.executable, harness, *args], commands)
+
+    def test_satellite_exposes_successful_test_output(self) -> None:
+        def report_zig_case(command, _cwd, _env):
+            if command[:2] == ["zig", "test"]:
+                return ProcessResult(
+                    0, "", "1/2 main.test.os_specific:windows: widePath...OK\n"
+                )
+            return None
+
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(output):
+            repo = Path(tmp)
+            _populate_binaries(repo, ("zig",), is_windows=True)
+            code = run_core_tests.main(
+                ["--zig", "true", "--any", "true", "--suite", "os-specific"],
+                repo_root=repo,
+                environ={},
+                is_windows=True,
+                runner=FakeRunner(handler=report_zig_case),
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("os_specific:windows: widePath...OK", output.getvalue())
 
 
 class PlatformResolutionTests(unittest.TestCase):
@@ -425,17 +504,21 @@ class PlatformResolutionTests(unittest.TestCase):
 
 class FailureModeTests(unittest.TestCase):
     def test_missing_binary_fails_hard_before_conformance(self) -> None:
-        runner = FakeRunner()
-        with tempfile.TemporaryDirectory() as tmp:
-            code = run_core_tests.main(
-                ["--rust", "true", "--any", "true"],
-                repo_root=Path(tmp),
-                environ={},
-                is_windows=False,
-                runner=runner,
-            )
-        self.assertEqual(code, 1)
-        self.assertEqual(len(runner.calls), 1)
+        for is_windows in (False, True):
+            with (
+                self.subTest(is_windows=is_windows),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                runner = FakeRunner()
+                code = run_core_tests.main(
+                    ["--rust", "true", "--any", "true", "--suite", "os-specific"],
+                    repo_root=Path(tmp),
+                    environ={},
+                    is_windows=is_windows,
+                    runner=runner,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(len(runner.calls), 1)
 
     def test_build_failure_stops_before_tests(self) -> None:
         def fail_build(command, _cwd, _env):
@@ -502,18 +585,21 @@ class FailureModeTests(unittest.TestCase):
                 return ProcessResult(0, "  [  go] SKIP  no built binary\n", "")
             return None
 
-        runner = FakeRunner(handler=skip_conformance)
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            _populate_binaries(repo, ("go",), is_windows=False)
-            code = run_core_tests.main(
-                ["--go", "true", "--any", "true"],
-                repo_root=repo,
-                environ={},
-                is_windows=False,
-                runner=runner,
-            )
-        self.assertEqual(code, 1)
+        for is_windows in (False, True):
+            with (
+                self.subTest(is_windows=is_windows),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                repo = Path(tmp)
+                _populate_binaries(repo, ("go",), is_windows=is_windows)
+                code = run_core_tests.main(
+                    ["--go", "true", "--any", "true", "--suite", "os-specific"],
+                    repo_root=repo,
+                    environ={},
+                    is_windows=is_windows,
+                    runner=FakeRunner(handler=skip_conformance),
+                )
+                self.assertEqual(code, 1)
 
 
 class WorkflowWiringTests(unittest.TestCase):
@@ -542,7 +628,8 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
         self.assertIn("if: github.event_name != 'workflow_dispatch'", block)
         self.assertIn(
-            "python ci/run_core_tests.py --suite full --junit-dir TestResults", block
+            "python ci/run_core_tests.py --suite os-specific --junit-dir TestResults",
+            block,
         )
         cov_step = block.split("- name: Run conformance and coverage gate\n", 1)[
             1
@@ -552,6 +639,24 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn(
             "if: always() && github.event_name == 'workflow_dispatch'", post_step
         )
+        self.assertIn("shared/coverage.py", cov_step)
+        self.assertIn("ci/post-coverage-status.py", post_step)
+
+    def test_test_windows_runs_satellite_instead_of_provider_replay(self) -> None:
+        block = self._job_block("test-windows", None)
+        self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
+        self.assertIn("name: Probe provisioned Go", block)
+        self.assertIn("ci/run_core_tests.py --suite os-specific", block)
+        self.assertNotIn("search/test_opencode_search.py", block)
+        self.assertNotIn("search/test_session_search.py", block)
+
+    def test_python_compatibility_replay_is_reserved_for_full_runs(self) -> None:
+        block = self._job_block("python-3-9", "test-core")
+        self.assertIn(
+            "if: github.server_url != 'https://github.com' && github.event_name != 'pull_request'",
+            block,
+        )
+        self.assertIn("python -m pytest --strict-markers search ci -q", block)
 
 
 if __name__ == "__main__":
