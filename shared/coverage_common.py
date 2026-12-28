@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -37,6 +38,9 @@ class Result:
     conformance_passed: int = 0
     conformance_failed: int = 0
     note: str = ""
+    conformance_ran: bool | None = None
+    unit_ran: bool | None = None
+    unit_ok: bool | None = None
 
     @property
     def percent(self) -> float:
@@ -45,6 +49,18 @@ class Result:
     @property
     def uncovered(self) -> int:
         return self.total - self.covered
+
+    @property
+    def tests_failed(self) -> bool:
+        if self.conformance_ran is True and not self.conformance_ok:
+            return True
+        if self.unit_ran is True and self.unit_ok is False:
+            return True
+        if self.total > 0 and not self.conformance_ok:
+            return True
+        if self.conformance_failed > 0:
+            return True
+        return self.note.startswith("collection error")
 
 
 # Backstop, not a tight budget: builds (cargo/cmake/zig) and the conformance
@@ -102,9 +118,18 @@ def run_conformance(lang: str, env: dict) -> tuple[bool, int, int]:
     out = proc.stdout + proc.stderr
     passed = out.count(" OK ") + out.count(" OK\n")
     failed = sum(out.count(tok) for tok in ("FAIL", "MISMATCH"))
-    ok = proc.returncode == 0
+    skip_re = rf"^\s*\[\s*{re.escape(lang)}\]\s+SKIP\b"
+    skipped = re.search(skip_re, out, re.MULTILINE) is not None
+    ok = proc.returncode == 0 and not skipped
+    if skipped:
+        failed = max(failed, 1)
     if not ok:
-        warn(f"\n[coverage] conformance({lang}) FAILED (exit {proc.returncode}):")
+        reason = (
+            "reported SKIP for selected binary"
+            if skipped
+            else f"FAILED (exit {proc.returncode})"
+        )
+        warn(f"\n[coverage] conformance({lang}) {reason}:")
         lines = out.splitlines()
         first_hang = next((line for line in lines if "HANG GUARD FAIL" in line), None)
         if first_hang is not None:

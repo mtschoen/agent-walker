@@ -33,6 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SUMMARY = ROOT / "coverage" / "summary.json"
+EXPECTED_LANGS = ("rust", "cpp", "go", "zig")
 
 
 def _post(state: str, description: str) -> bool:
@@ -76,11 +77,68 @@ def _post(state: str, description: str) -> bool:
     return True
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_summary(summary: object) -> tuple[float, int, int, int]:
+    if not isinstance(summary, dict):
+        raise ValueError("summary must be a JSON object")
+    per_impl = summary.get("per_impl")
+    if not isinstance(per_impl, list):
+        raise ValueError("per_impl must be a list")
+
+    seen: set[str] = set()
+    sum_covered = 0
+    sum_total = 0
+    for row in per_impl:
+        if not isinstance(row, dict):
+            raise ValueError("per_impl entry must be an object")
+        lang = row.get("lang")
+        if not isinstance(lang, str) or lang not in EXPECTED_LANGS:
+            raise ValueError(f"unexpected implementation: {lang!r}")
+        if lang in seen:
+            raise ValueError(f"duplicate implementation: {lang}")
+        seen.add(lang)
+        covered = row.get("covered")
+        total = row.get("total")
+        if not (_is_int(covered) and _is_int(total)):
+            raise ValueError(f"non-integer counts for {lang}")
+        if total <= 0 or covered < 0 or covered > total:
+            raise ValueError(f"invalid counts for {lang}: {covered}/{total}")
+        sum_covered += covered
+        sum_total += total
+
+    if seen != set(EXPECTED_LANGS):
+        missing = sorted(set(EXPECTED_LANGS) - seen)
+        raise ValueError(f"incomplete per_impl rows; missing: {', '.join(missing)}")
+
+    measured_impls = summary.get("measured_impls")
+    cum_cov = summary.get("cumulative_covered")
+    cum_tot = summary.get("cumulative_total")
+    cum_pct = summary.get("cumulative_percent")
+    if not (_is_int(measured_impls) and measured_impls == len(EXPECTED_LANGS)):
+        raise ValueError(f"measured_impls must equal {len(EXPECTED_LANGS)}")
+    if not (_is_int(cum_cov) and _is_int(cum_tot)):
+        raise ValueError("cumulative counts must be integers")
+    if cum_cov != sum_covered or cum_tot != sum_total or cum_tot <= 0:
+        raise ValueError("cumulative counts do not match per_impl totals")
+    if not _is_number(cum_pct):
+        raise ValueError("cumulative_percent must be numeric")
+    expected_pct = round(100.0 * sum_covered / sum_total, 2)
+    if abs(float(cum_pct) - expected_pct) > 1e-6:
+        raise ValueError(
+            f"cumulative_percent {cum_pct} does not match pooled {expected_pct:.2f}"
+        )
+    return float(cum_pct), cum_cov, cum_tot, measured_impls
+
+
 def _description(summary: dict) -> str:
-    pct = summary["cumulative_percent"]
-    cov = summary["cumulative_covered"]
-    tot = summary["cumulative_total"]
-    n = summary["measured_impls"]
+    pct, cov, tot, n = _validate_summary(summary)
     return f"{pct:.2f}% cumulative ({cov}/{tot} pooled across {n} impls)"
 
 

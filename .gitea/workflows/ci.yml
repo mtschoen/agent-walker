@@ -6,14 +6,13 @@ name: CI
 # ci/select_languages.py. Documentation (docs/ and Markdown files outside
 # shared/, ci/ and .gitea/), .aislop/, and those exact benchmark files select
 # nothing, so those changes run only the quality gate and the helper tests in
-# detect-changes. workflow_dispatch also selects all four implementations.
+# detect-changes. Scheduled and manual full coverage runs live in nightly.yml.
 
 on:
   push:
     branches: [main, 'pr-crew/merge-train/**']
   pull_request:
     branches: [main]
-  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -392,13 +391,8 @@ jobs:
 
       - name: Put the baked toolchains on PATH
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           tools=(python go rust zig)
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            tools+=(kcov)
-          fi
           bash ci/baked-toolchain.sh "${tools[@]}"
           for tool in "${tools[@]}"; do
             grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
@@ -406,7 +400,7 @@ jobs:
 
       - name: Put the baked C++ source trees in the environment
         # The C++ build takes simdjson and zstd from the runner image
-        # (WALKER_*_SOURCE_DIR, passed to CMake by shared/coverage.py), never
+        # (WALKER_*_SOURCE_DIR, passed to CMake by ci/run_core_tests.py), never
         # from github.com. A runner whose image lacks the pinned trees is a
         # provisioning bug: fail here instead of letting CMake download.
         if: env.RUN_CPP == 'true'
@@ -448,39 +442,7 @@ jobs:
         run: python3 "$DIRECTORY/timing_report.py" --write-start-stamp "$DIRECTORY/start.json"
 
       - name: Run Linux satellite tests
-        if: github.event_name != 'workflow_dispatch'
         run: python ci/run_core_tests.py --suite os-specific --junit-dir TestResults
-
-      - name: Run conformance and coverage gate
-        if: github.event_name == 'workflow_dispatch'
-        # Target is the strict 100% gate (no flags). TEMPORARY baseline
-        # mode (2026-06-10): rust/go report 100% on llamabox but 99.64/99.62
-        # in this CI container. A handful of unit tests cover home-dir /
-        # walker-roots.json branches non-hermetically, so coverage depends
-        # on the host environment. Floors below are the CI-measured values;
-        # restore the bare invocation once those tests pin HOME/USERPROFILE
-        # to fixture dirs (see next-session-handoff memory note).
-        run: |
-          languages=()
-          baselines=()
-          if [ "$RUN_RUST" = "true" ]; then
-            languages+=(rust)
-            baselines+=(rust=99.64)
-          fi
-          if [ "$RUN_CPP" = "true" ]; then
-            languages+=(cpp)
-            baselines+=(cpp=100.00)
-          fi
-          if [ "$RUN_GO" = "true" ]; then
-            languages+=(go)
-            baselines+=(go=99.62)
-          fi
-          if [ "$RUN_ZIG" = "true" ]; then
-            languages+=(zig)
-            baselines+=(zig=100.00)
-          fi
-          baseline_csv=$(IFS=,; echo "${baselines[*]}")
-          python shared/coverage.py "${languages[@]}" --baseline "$baseline_csv" --junit-dir TestResults
 
       - name: Write test timings even if tests failed
         id: timing_report
@@ -502,40 +464,6 @@ jobs:
           name: ci-timings-linux
           path: ${{ steps.timing_fetch.outputs.directory }}/ci-timings.json
           retention-days: 7
-
-      - name: Run Python provider tests
-        if: github.event_name == 'workflow_dispatch'
-        # The wrapper and OpenCode provider tests replay the shared --cwd path
-        # table (shared/corpus/search_cwd/cases.json) against SQLite fixtures.
-        run: python -m pytest search/test_opencode_search.py search/test_session_search.py -q
-
-      - name: Verify selected binaries built
-        if: github.event_name == 'workflow_dispatch'
-        # Conformance skips missing binaries. Check the instrumented outputs
-        # so coverage from native unit tests alone cannot pass the job.
-        run: |
-          binaries=()
-          [ "$RUN_RUST" = "true" ] && binaries+=(rust/target/release/walker)
-          [ "$RUN_CPP" = "true" ] && binaries+=(cpp/build-cov/walker)
-          [ "$RUN_GO" = "true" ] && binaries+=(go/walker-cov)
-          [ "$RUN_ZIG" = "true" ] && binaries+=(zig/zig-out/bin/walker)
-          missing=0
-          for binary in "${binaries[@]}"; do
-            if [ ! -x "$binary" ]; then
-              echo "::error::Missing executable: $binary"
-              missing=1
-            fi
-          done
-          exit "$missing"
-
-      - name: Post coverage status
-        # Post the pooled percentage as pr-crew/coverage even when the gate
-        # fails. The status reflects the summary, not the job verdict.
-        # Fork and AGit PRs get a read-only token; the script handles HTTP 403.
-        if: always() && github.event_name == 'workflow_dispatch'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 ci/post-coverage-status.py
 
   test-windows:
     name: Build + Conformance (Windows)

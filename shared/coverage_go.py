@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from coverage_common import (
@@ -26,8 +28,9 @@ def json_flags(env: dict[str, str]) -> list[str]:
 def cov_go() -> Result | None:
     if not have("go") or not (GO_DIR / "go.mod").exists():
         return None
-    say("[coverage] go: build -cover + run conformance + go test -cover …")
-    binary = GO_DIR / "walker-cov"
+    say("[coverage] go: build -cover + run conformance + go test -cover ...")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    binary = GO_DIR / f"walker-cov{suffix}"
     with phase("go build -cover"):
         run(["go", "build", "-cover", "-o", str(binary), "."], cwd=GO_DIR)
     covdir = GO_DIR / "covdata"
@@ -59,7 +62,8 @@ def cov_go() -> Result | None:
             check=False,
         )
     write_report(env, "go", go_cases(test_proc.stdout))
-    if test_proc.returncode != 0:
+    unit_ok = test_proc.returncode == 0
+    if not unit_ok:
         ok = False
         failed += 1
         warn("[coverage] go: go test FAILED:")
@@ -69,14 +73,42 @@ def cov_go() -> Result | None:
     # Merge integration + unit coverage by passing both dirs to textfmt.
     txt = GO_DIR / "go-cov.txt"
     merged_input = f"{covdir},{unitdir}" if any(unitdir.iterdir()) else str(covdir)
-    with phase("covdata textfmt"):
-        run(
-            ["go", "tool", "covdata", "textfmt", f"-i={merged_input}", f"-o={txt}"],
-            cwd=GO_DIR,
+    try:
+        with phase("covdata textfmt"):
+            run(
+                ["go", "tool", "covdata", "textfmt", f"-i={merged_input}", f"-o={txt}"],
+                cwd=GO_DIR,
+            )
+    except subprocess.CalledProcessError as exc:
+        warn(f"[coverage] go: export failed: {exc}")
+        return Result(
+            "go",
+            "statements",
+            0,
+            0,
+            conformance_ok=ok,
+            conformance_passed=passed,
+            conformance_failed=failed,
+            note=f"export error: {exc}",
+            conformance_ran=True,
+            unit_ran=True,
+            unit_ok=unit_ok,
         )
     covered, total, per_file = _go_counts(txt)
     files = sorted((Path(f).name, c, t) for f, (c, t) in per_file.items())
-    return Result("go", "statements", covered, total, files, ok, passed, failed)
+    return Result(
+        "go",
+        "statements",
+        covered,
+        total,
+        files,
+        ok,
+        passed,
+        failed,
+        conformance_ran=True,
+        unit_ran=True,
+        unit_ok=unit_ok,
+    )
 
 
 def _go_counts(txt_path: Path) -> tuple[int, int, dict[str, tuple[int, int]]]:

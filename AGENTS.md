@@ -152,18 +152,27 @@ deeper language-specific checks:
 impl **instrumented**, drives the existing `conformance.py` fixtures
 through it (the harness runs the binary as a subprocess, so coverage env
 is inherited), collects per-language line/statement coverage, and writes
-`TEST-REPORT.md` at the repo root. Exits non-zero until every measured
-impl hits 100%. Roadmap + phase status: `COVERAGE-PLAN.md`. The C++ collector
-reports itself skipped on Windows before building: the Visual Studio
-generator compiles with MSVC, which ignores the clang coverage flags.
+`TEST-REPORT.md` at the repo root. Strict mode (no `--baseline`) requires
+every selected impl to be measured and at 100%, with zero test or build
+failures. Baseline mode (`--baseline ...`, including `--baseline ""` when
+floors are not yet adopted on an OS) reports test/build failures,
+below-floor results, unmeasured languages (with reason), and pending
+floors (with raw counts, never marked passed) separately. Roadmap + phase
+status: `COVERAGE-PLAN.md`. The C++ collector reports itself unsupported
+on Windows before building: the Visual Studio generator compiles with
+MSVC, which ignores the clang coverage flags; Zig's kcov collector is
+likewise POSIX/Linux-only until cross-OS provisioning lands.
 
-All four impls sit at **100%** measured on llamabox (2026-06-10). CI
-temporarily runs `--baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00`:
-a handful of rust/go unit tests cover home-dir / walker-roots.json
-branches non-hermetically, so the CI container measures slightly below
-llamabox. Make those tests pin HOME/USERPROFILE to fixture dirs, then
-restore the strict no-flag gate in ci.yml; new code must ship with the
-tests that keep its impl at 100%.
+All four impls sit at **100%** measured on llamabox (2026-06-10). Nightly
+Linux CI (`.gitea/workflows/nightly.yml`) runs
+`--baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00`: a handful of
+rust/go unit tests cover home-dir / walker-roots.json branches
+non-hermetically, so the CI container measures slightly below llamabox.
+Make those tests pin HOME/USERPROFILE to fixture dirs, then restore the
+strict no-flag gate in `nightly.yml`; new code must ship with the tests
+that keep its impl at 100%. Windows and macOS full runs pass
+`--baseline ""` until their runners have provisioned coverage tooling
+(`schoen-lab#8058`, `#8059`, `#8060`) and measured per-OS floors.
 
 Per-impl mechanism (see module docstring for detail):
 - **Rust** — cargo-llvm-cov "external test" show-env workflow; the
@@ -281,27 +290,40 @@ documentation narrow the existing checks.
   pytest and native tests plus platform conformance via
   `ci/run_core_tests.py --suite os-specific`. This includes both Windows-only
   Zig tests on Windows.
-- Set the Actions variable `LINUX_CI=off` to skip `test-linux`, including the
-  temporary manual coverage leg, or `WINDOWS_CI=off` to skip `test-windows`.
-  Each switch applies only to its matching OS satellite or full leg. An unset
-  switch or a value other than `off` leaves the job eligible when an
-  implementation is selected. Neither `detect-changes` nor `test-core` reads
+- Set the Actions variable `LINUX_CI=off` to skip `test-linux` and
+  `full-linux`, or `WINDOWS_CI=off` to skip `test-windows` and
+  `full-windows`. Each switch applies only to its matching OS satellite or
+  full leg. An unset switch or a value other than `off` leaves the Linux
+  and Windows jobs eligible. `full-macos` in `nightly.yml` is dormant
+  unless `MACOS_CI=on`. Neither `detect-changes` nor `test-core` reads
   these switches.
-- On manual dispatch, `test-linux` runs instrumented `shared/coverage.py` with
-  the implementation coverage floors and posts `pr-crew/coverage`. This is
-  the manual coverage path until slice 6.
-- `python-3-9` runs broad Python compatibility tests on pushes and manual
-  dispatches on Gitea. It and `quality` still use `ubuntu-latest` until slice 7.
-  Neither uses `LINUX_CI`, so both can wait for a Linux runner when offline.
+- `.gitea/workflows/nightly.yml` is the sole scheduled (daily UTC) and
+  manual (`workflow_dispatch`) full-run entry point. Its `full-linux`,
+  `full-windows`, and `full-macos` legs each select all four
+  implementations and run `ci/run_core_tests.py --suite full --coverage`:
+  full pytest runs once, each collector runs its instrumented suites, and
+  missing-tool languages fall back to uninstrumented build + native unit
+  tests + full conformance without duplicating already-exercised suites.
+  Coverage completeness is evaluated after tests run. Overlapping full
+  runs on the same ref serialize (`cancel-in-progress: false`).
+- `full-linux` is the sole publisher of `pr-crew/coverage` via
+  `ci/post-coverage-status.py`, which validates exact 4-language rows,
+  unique names, positive totals, valid counts, and a consistent pooled
+  percent before posting `success` (or `error` without a percentage when
+  incomplete/unreadable). Ordinary PR and push runs in `ci.yml` have no
+  coverage floor and no coverage publisher.
+- `python-3-9` runs broad Python compatibility tests on pushes on Gitea.
+  It and `quality` still use `ubuntu-latest` until slice 7. Neither uses
+  `LINUX_CI`, so both can wait for a Linux runner when offline.
 
-The workflow runs on pushes to `main` and `pr-crew/merge-train/**`, pull
-requests to `main`, and manual dispatch. Pushes and manual dispatch select
-all four implementations.
+`.gitea/workflows/ci.yml` runs on pushes to `main` and
+`pr-crew/merge-train/**`, and pull requests to `main`. Pushes select all
+four implementations.
 
 **Footgun:** `conformance.py` prints `SKIP` and exits 0 when a binary is
-missing. The CI entry point verifies the selected executables before testing
-and treats a selected language's `SKIP` as a failure. Manual Linux coverage
-also checks that the selected instrumented binaries exist.
+missing. Both `ci/run_core_tests.py` and `shared/coverage_common.py` treat
+a selected language's `SKIP` as a failure. `full-linux` also checks that
+all four instrumented binaries exist.
 
 **kcov needs the personality syscall — runner has a custom seccomp
 profile.** Docker's default seccomp blocks `personality(ADDR_NO_RANDOMIZE)`,
@@ -329,9 +351,10 @@ validates it natively with no custom CA handling.
 ## macOS
 
 `detect-changes` and `test-core` can run on provisioned macOS (`studiobox`).
-The dedicated satellites cover Linux and Windows; full macOS CI is not yet
-available. Slice 6 will gate the macOS job with `vars.MACOS_CI != 'off'`, so
-`MACOS_CI=off` will skip that job. After every `origin/main` merge, run
+The dedicated satellites cover Linux and Windows; `full-macos` in
+`.gitea/workflows/nightly.yml` targets `macos-latest` and stays dormant
+unless `MACOS_CI=on` is set after runner registration and coverage tool
+provisioning (`schoen-lab#8058`). After every `origin/main` merge, run
 `python shared/conformance.py rust cpp go zig`
 on macOS and grep new zig files for `linux\.openat|linux\.statx|linux\.getdents|main\.platform\.linux`
 sitting in the `else` branch of `is_windows` checks. Raw `std.os.linux.*`

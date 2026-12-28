@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from coverage_common import COVERAGE_DIR, ZIG_DIR, Result, have, run, run_conformance
-from coverage_schedule import phase, say
+from coverage_schedule import phase, say, warn
 
 
 def find_kcov() -> str | None:
@@ -32,7 +34,81 @@ def find_kcov() -> str | None:
     return shutil.which("kcov")
 
 
+def _merge_kcov_runs(
+    kcov: str,
+    kcov_out: Path,
+    runs_dir: Path,
+    test_outcome: tuple[bool, int, int, bool],
+) -> Result:
+    ok, passed, failed, unit_ok = test_outcome
+    run_dirs = sorted(str(p) for p in runs_dir.iterdir() if p.is_dir())
+    try:
+        if run_dirs:
+            with phase(f"kcov merge ({len(run_dirs)} runs)"):
+                run([kcov, "--merge", str(kcov_out), *run_dirs])
+    except subprocess.CalledProcessError as exc:
+        warn(f"[coverage] zig: export failed: {exc}")
+        return Result(
+            "zig",
+            "lines",
+            0,
+            0,
+            conformance_ok=ok,
+            conformance_passed=passed,
+            conformance_failed=failed,
+            note=f"export error: {exc}",
+            conformance_ran=True,
+            unit_ran=True,
+            unit_ok=unit_ok,
+        )
+    cov_json = _find_kcov_json(kcov_out)
+    if not cov_json:
+        return Result(
+            "zig",
+            "lines",
+            0,
+            0,
+            conformance_ok=ok,
+            conformance_passed=passed,
+            conformance_failed=failed,
+            note="kcov produced no coverage.json",
+            conformance_ran=True,
+            unit_ran=True,
+            unit_ok=unit_ok,
+        )
+    data = json.loads(cov_json.read_text())
+    covered = int(data["covered_lines"])
+    total = int(data["total_lines"])
+    files = sorted(
+        (Path(f["file"]).name, int(f["covered_lines"]), int(f["total_lines"]))
+        for f in data["files"]
+    )
+    return Result(
+        "zig",
+        "lines",
+        covered,
+        total,
+        files,
+        ok,
+        passed,
+        failed,
+        conformance_ran=True,
+        unit_ran=True,
+        unit_ok=unit_ok,
+    )
+
+
 def cov_zig() -> Result | None:
+    if sys.platform == "win32":
+        return Result(
+            "zig",
+            "lines",
+            0,
+            0,
+            note="kcov is not supported on Windows",
+            conformance_ran=False,
+            unit_ran=False,
+        )
     if not have("zig") or not (ZIG_DIR / "build.zig").exists():
         return None
     kcov = find_kcov()
@@ -43,8 +119,10 @@ def cov_zig() -> Result | None:
             0,
             0,
             note="no DWARF5-capable kcov found (build SimonKagstrom/kcov master; set $KCOV)",
+            conformance_ran=False,
+            unit_ran=False,
         )
-    say("[coverage] zig: LLVM-backend build + run conformance under kcov …")
+    say("[coverage] zig: LLVM-backend build + run conformance under kcov ...")
     for stale in (ZIG_DIR / ".zig-cache", ZIG_DIR / "zig-out"):
         if stale.exists():
             shutil.rmtree(stale)
@@ -58,14 +136,6 @@ def cov_zig() -> Result | None:
             shutil.rmtree(stale_dir)
     kcov_out.mkdir(parents=True)
     runs_dir.mkdir(parents=True)
-    # Wrapper the harness invokes in place of the binary. Each invocation
-    # collects into its OWN outdir; a final `kcov --merge` unions them.
-    # In-place accumulation into a single outdir (the previous approach)
-    # silently DROPS lines hit only by earlier runs - verified 2026-06-10:
-    # a search run followed by a cost run zeroed the search defers/cleanup
-    # lines, which is exactly the "kcov artifact" set the gap analysis had
-    # blamed on DWARF attribution. --collect-only skips per-run report
-    # generation; --merge accepts collect-only dirs.
     wrapper = COVERAGE_DIR / "walker-kcov.sh"
     wrapper.write_text(
         "#!/bin/sh\n"
@@ -78,16 +148,10 @@ def cov_zig() -> Result | None:
     unit_test_bin = COVERAGE_DIR / "zig-unit-tests"
     with phase("zig unit tests"):
         run(
-            [
-                "zig",
-                "test",
-                "src/main.zig",
-                "-fllvm",
-                f"-femit-bin={unit_test_bin}",
-            ],
+            ["zig", "test", "src/main.zig", "-fllvm", f"-femit-bin={unit_test_bin}"],
             cwd=ZIG_DIR,
         )
-        run(
+        unit_proc = run(
             [
                 kcov,
                 "--collect-only",
@@ -96,31 +160,17 @@ def cov_zig() -> Result | None:
                 str(unit_test_bin),
             ],
             cwd=ZIG_DIR,
+            check=False,
         )
-    run_dirs = sorted(str(p) for p in runs_dir.iterdir() if p.is_dir())
-    if run_dirs:
-        with phase(f"kcov merge ({len(run_dirs)} runs)"):
-            run([kcov, "--merge", str(kcov_out), *run_dirs])
-    cov_json = _find_kcov_json(kcov_out)
-    if not cov_json:
-        return Result(
-            "zig",
-            "lines",
-            0,
-            0,
-            conformance_ok=ok,
-            conformance_passed=passed,
-            conformance_failed=failed,
-            note="kcov produced no coverage.json",
-        )
-    data = json.loads(cov_json.read_text())
-    covered = int(data["covered_lines"])
-    total = int(data["total_lines"])
-    files = sorted(
-        (Path(f["file"]).name, int(f["covered_lines"]), int(f["total_lines"]))
-        for f in data["files"]
-    )
-    return Result("zig", "lines", covered, total, files, ok, passed, failed)
+    unit_ok = unit_proc.returncode == 0
+    if not unit_ok:
+        ok = False
+        failed += 1
+        warn("[coverage] zig: unit tests FAILED:")
+        warn((unit_proc.stderr or unit_proc.stdout or "")[-2000:])
+    else:
+        passed += 1
+    return _merge_kcov_runs(kcov, kcov_out, runs_dir, (ok, passed, failed, unit_ok))
 
 
 def _find_kcov_json(outdir: Path) -> Path | None:

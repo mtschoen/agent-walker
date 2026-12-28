@@ -9,8 +9,9 @@ import stat
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,9 +21,12 @@ if str(ROOT / "shared") not in sys.path:
     sys.path.insert(0, str(ROOT / "shared"))
 
 from ci import run_core_tests  # noqa: E402
+import coverage_report  # noqa: E402
+from coverage_common import Result  # noqa: E402
 from process_safe import ProcessResult  # noqa: E402
 
 WORKFLOW = ROOT / ".gitea" / "workflows" / "ci.yml"
+NIGHTLY_WORKFLOW = ROOT / ".gitea" / "workflows" / "nightly.yml"
 
 SAMPLE_RUST_STDERR = (
     "     Running unittests src/main.rs (target/release/deps/walker-1)\n"
@@ -602,17 +606,209 @@ class FailureModeTests(unittest.TestCase):
                 self.assertEqual(code, 1)
 
 
+class FullCoverageRunTests(unittest.TestCase):
+    def _run_full(
+        self,
+        repo: Path,
+        results: list[Result | None],
+        *,
+        baseline: str = "",
+        runner: FakeRunner | None = None,
+        is_windows: bool = False,
+    ) -> tuple[int, FakeRunner, str, str]:
+        fake_runner = runner or FakeRunner()
+        out, err = io.StringIO(), io.StringIO()
+        report = repo / "TEST-REPORT.md"
+        summary = repo / "summary.json"
+        env = {f"RUN_{lang.upper()}": "true" for lang in run_core_tests.LANGUAGES}
+        env["RUN_ANY"] = "true"
+        with (
+            mock.patch.multiple(
+                coverage_report,
+                REPORT=report,
+                SUMMARY=summary,
+                git_describe=lambda: ("deadbee", "main"),
+            ),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            code = run_core_tests.main(
+                ["--suite", "full", "--coverage", "--baseline", baseline],
+                repo_root=repo,
+                environ=env,
+                is_windows=is_windows,
+                runner=fake_runner,
+                collector=lambda _langs: list(results),
+            )
+        return code, fake_runner, out.getvalue(), err.getvalue()
+
+    def test_mixed_run_skips_covered_langs_runs_fallback_and_separates_failures(
+        self,
+    ) -> None:
+        # Go measured and passed, Rust completed both suites then failed export,
+        # C++ and Zig lacked coverage tooling; Zig fallback unit test fails.
+        def fail_zig_unit(command, _cwd, _env):
+            if command[:2] == ["zig", "test"]:
+                return ProcessResult(1, "", "zig unit failed\n")
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("cpp", "zig"), is_windows=False)
+            results = [
+                Result(
+                    "rust",
+                    "lines",
+                    0,
+                    0,
+                    conformance_ok=True,
+                    conformance_passed=5,
+                    note="export error: llvm-cov failed",
+                    conformance_ran=True,
+                    unit_ran=True,
+                    unit_ok=True,
+                ),
+                Result(
+                    "cpp",
+                    "lines",
+                    0,
+                    0,
+                    note="need clang++",
+                    conformance_ran=False,
+                    unit_ran=False,
+                ),
+                Result(
+                    "go",
+                    "statements",
+                    9962,
+                    10000,
+                    conformance_ok=True,
+                    conformance_passed=5,
+                    conformance_ran=True,
+                    unit_ran=True,
+                    unit_ok=True,
+                ),
+                Result(
+                    "zig",
+                    "lines",
+                    0,
+                    0,
+                    note="no kcov",
+                    conformance_ran=False,
+                    unit_ran=False,
+                ),
+            ]
+            code, runner, out, err = self._run_full(
+                repo,
+                results,
+                baseline="go=99.62",
+                runner=FakeRunner(handler=fail_zig_unit),
+            )
+
+        self.assertEqual(code, 1)
+        commands = [cmd for cmd, _cwd, _env in runner.calls]
+        pytest_cmds = [cmd for cmd in commands if "pytest" in cmd]
+        self.assertEqual(len(pytest_cmds), 1)
+        self.assertNotIn("os_specific", " ".join(pytest_cmds[0]))
+        # Go and Rust must NOT be rebuilt or re-tested by fallback.
+        self.assertFalse(any(cmd[0] == "go" for cmd in commands))
+        self.assertFalse(any(cmd[0] == "cargo" for cmd in commands))
+        # C++ and Zig ARE built and tested via fallback.
+        self.assertTrue(any(cmd[:2] == ["cmake", "-S"] for cmd in commands))
+        self.assertIn(["zig", "build"], commands)
+        self.assertIn([str(repo / "cpp" / "build" / "walker_unit_tests")], commands)
+        self.assertIn(["zig", "test", "src/main.zig"], commands)
+        conf_langs = [
+            cmd[2]
+            for cmd in commands
+            if len(cmd) >= 3 and cmd[1].endswith("conformance.py")
+        ]
+        self.assertEqual(conf_langs, ["cpp", "zig"])
+        self.assertIn("unit:zig", err)
+        self.assertIn("Coverage gate failed", err)
+        self.assertIn("NOT MEASURED", out)
+
+    def test_partial_suite_preserves_collector_failure_even_when_fallback_passes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("rust",), is_windows=False)
+            results = [
+                Result(
+                    "rust",
+                    "lines",
+                    0,
+                    0,
+                    conformance_ok=False,
+                    conformance_passed=4,
+                    conformance_failed=1,
+                    note="stopped before unit tests",
+                    conformance_ran=True,
+                    unit_ran=False,
+                ),
+                Result(
+                    "cpp",
+                    "lines",
+                    10,
+                    10,
+                    conformance_ok=True,
+                    conformance_ran=True,
+                    unit_ran=True,
+                    unit_ok=True,
+                ),
+                Result(
+                    "go",
+                    "statements",
+                    10,
+                    10,
+                    conformance_ok=True,
+                    conformance_ran=True,
+                    unit_ran=True,
+                    unit_ok=True,
+                ),
+                Result(
+                    "zig",
+                    "lines",
+                    10,
+                    10,
+                    conformance_ok=True,
+                    conformance_ran=True,
+                    unit_ran=True,
+                    unit_ok=True,
+                ),
+            ]
+            code, runner, _out, err = self._run_full(
+                repo,
+                results,
+                baseline="rust=99.64,cpp=100.00,go=99.62,zig=100.00",
+            )
+        self.assertEqual(code, 1)
+        commands = [cmd for cmd, _cwd, _env in runner.calls]
+        # Only rust unit tests ran in fallback; rust conformance was NOT repeated.
+        self.assertIn(
+            ["cargo", "test", "--release", "--locked", "--no-fail-fast"], commands
+        )
+        self.assertFalse(
+            any(
+                len(cmd) >= 3 and cmd[1].endswith("conformance.py") and cmd[2] == "rust"
+                for cmd in commands
+            )
+        )
+        self.assertIn("collector:rust", err)
+
+
 class WorkflowWiringTests(unittest.TestCase):
     @staticmethod
-    def _job_blocks() -> dict[str, list[str]]:
+    def _job_blocks(workflow_path: Path = WORKFLOW) -> dict[str, list[str]]:
         jobs: dict[str, list[str]] = {}
-        body = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        body = workflow_path.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
         for line in body.splitlines():
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if not line.startswith(" "):
                 break
-            # ci.yml uses two spaces for job IDs and four for their properties.
+            # Workflows use two spaces for job IDs and four for their properties.
             if line.startswith("  ") and not line.startswith("   "):
                 job_name, colon, value = line.strip().partition(":")
                 if not job_name or not colon or value or job_name in jobs:
@@ -637,7 +833,7 @@ class WorkflowWiringTests(unittest.TestCase):
     def _evaluate_condition(
         condition: str, variables: dict[str, str], selection: str
     ) -> bool:
-        # Evaluate only the comparisons used by the core and satellite guards.
+        # Evaluate only the comparisons used by the core, satellite, and nightly guards.
         values = {
             f"vars.{name}": variables.get(name, "")
             for name in ("LINUX_CI", "WINDOWS_CI", "MACOS_CI")
@@ -652,7 +848,7 @@ class WorkflowWiringTests(unittest.TestCase):
             if (
                 left not in values
                 or operator not in ("==", "!=")
-                or right not in ("'off'", "'true'")
+                or right not in ("'off'", "'on'", "'true'")
             ):
                 raise AssertionError(f"Unsupported job condition: {term!r}")
             equal = values[left].casefold() == right[1:-1]
@@ -677,7 +873,9 @@ class WorkflowWiringTests(unittest.TestCase):
                 block = jobs[job]
                 properties = self._job_properties(block)
                 self.assertEqual(properties["runs-on"], runner)
-                for switch in {"LINUX_CI", "WINDOWS_CI", "MACOS_CI"} - {switches.get(job)}:
+                for switch in {"LINUX_CI", "WINDOWS_CI", "MACOS_CI"} - {
+                    switches.get(job)
+                }:
                     self.assertNotIn(switch, "\n".join(block))
                 if job in switches:
                     self.assertEqual(
@@ -722,8 +920,8 @@ class WorkflowWiringTests(unittest.TestCase):
                     expected,
                 )
 
-    def _job_block(self, job_name: str) -> str:
-        return "\n".join(self._job_blocks()[job_name])
+    def _job_block(self, job_name: str, workflow_path: Path = WORKFLOW) -> str:
+        return "\n".join(self._job_blocks(workflow_path)[job_name])
 
     def test_test_core_job_is_instrument_free(self) -> None:
         block = self._job_block("test-core")
@@ -733,26 +931,92 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertNotIn("kcov", block)
         self.assertNotIn("--baseline", block)
 
-    def test_test_linux_uses_core_runner_for_non_manual_and_gates_coverage(
-        self,
-    ) -> None:
+    def test_ordinary_ci_has_no_coverage_or_manual_full_path(self) -> None:
+        ci_text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("workflow_dispatch:", ci_text)
+        self.assertNotIn("shared/coverage.py", ci_text)
+        self.assertNotIn("post-coverage-status.py", ci_text)
+        self.assertNotIn("--baseline", ci_text)
+        self.assertNotIn("kcov", ci_text)
         block = self._job_block("test-linux")
         self.assertIn("RUN_ANY: ${{ needs.detect-changes.outputs.any }}", block)
-        self.assertIn("if: github.event_name != 'workflow_dispatch'", block)
         self.assertIn(
             "python ci/run_core_tests.py --suite os-specific --junit-dir TestResults",
             block,
         )
-        cov_step = block.split("- name: Run conformance and coverage gate\n", 1)[
-            1
-        ].split("\n      - ", 1)[0]
-        self.assertIn("if: github.event_name == 'workflow_dispatch'", cov_step)
-        post_step = block.split("- name: Post coverage status\n", 1)[1]
+
+    def test_nightly_workflow_wiring_and_switches(self) -> None:
+        nightly_text = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("schedule:", nightly_text)
+        self.assertIn("workflow_dispatch:", nightly_text)
+        self.assertIn("cancel-in-progress: false", nightly_text)
+
+        # Manual full path exists in exactly one workflow.
+        dispatch_files = [
+            p.name
+            for p in (ROOT / ".gitea" / "workflows").glob("*.yml")
+            if "workflow_dispatch:" in p.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(dispatch_files, ["nightly.yml"])
+
+        jobs = self._job_blocks(NIGHTLY_WORKFLOW)
+        expected_runners = {
+            "full-linux": ("ubuntu-latest", "LINUX_CI", "vars.LINUX_CI != 'off'"),
+            "full-windows": (
+                "windows-latest",
+                "WINDOWS_CI",
+                "vars.WINDOWS_CI != 'off'",
+            ),
+            "full-macos": ("macos-latest", "MACOS_CI", "vars.MACOS_CI == 'on'"),
+        }
+        self.assertEqual(jobs.keys(), expected_runners.keys())
+        for job, (runner, switch, expected_if) in expected_runners.items():
+            with self.subTest(job=job):
+                block_text = "\n".join(jobs[job])
+                properties = self._job_properties(jobs[job])
+                self.assertEqual(properties["runs-on"], runner)
+                self.assertEqual(properties["if"], expected_if)
+                for other in {"LINUX_CI", "WINDOWS_CI", "MACOS_CI"} - {switch}:
+                    self.assertNotIn(other, block_text)
+                for flag in ("RUN_RUST", "RUN_CPP", "RUN_GO", "RUN_ZIG", "RUN_ANY"):
+                    self.assertIn(f"{flag}: 'true'", block_text)
+                self.assertIn(
+                    "ci/run_core_tests.py --suite full --coverage", block_text
+                )
+
+        linux_block = self._job_block("full-linux", NIGHTLY_WORKFLOW)
         self.assertIn(
-            "if: always() && github.event_name == 'workflow_dispatch'", post_step
+            "--baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00", linux_block
         )
-        self.assertIn("shared/coverage.py", cov_step)
-        self.assertIn("ci/post-coverage-status.py", post_step)
+        self.assertIn("ci/post-coverage-status.py", linux_block)
+        for non_linux in ("full-windows", "full-macos"):
+            block = self._job_block(non_linux, NIGHTLY_WORKFLOW)
+            self.assertNotIn("post-coverage-status.py", block)
+            self.assertIn('--baseline ""', block)
+
+        conditions = [
+            self._job_properties(jobs[j])["if"]
+            for j in ("full-linux", "full-windows", "full-macos")
+        ]
+        for variables, expected in (
+            ({}, (True, True, False)),
+            ({"LINUX_CI": "off"}, (False, True, False)),
+            ({"WINDOWS_CI": "off"}, (True, False, False)),
+            ({"MACOS_CI": "off"}, (True, True, False)),
+            ({"MACOS_CI": "on"}, (True, True, True)),
+            (
+                {"LINUX_CI": "off", "WINDOWS_CI": "off", "MACOS_CI": "on"},
+                (False, False, True),
+            ),
+        ):
+            with self.subTest(variables=variables):
+                self.assertEqual(
+                    tuple(
+                        self._evaluate_condition(cond, variables, "true")
+                        for cond in conditions
+                    ),
+                    expected,
+                )
 
     def test_test_windows_runs_satellite_instead_of_provider_replay(self) -> None:
         block = self._job_block("test-windows")

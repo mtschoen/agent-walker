@@ -168,6 +168,42 @@ class SchedulingTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def _run_main(
+        self,
+        argv: list[str],
+        fake_results: list[walker_coverage.Result | None],
+    ) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "TEST-REPORT.md"
+            summary = root / "summary.json"
+            with (
+                mock.patch.object(
+                    walker_coverage,
+                    "sys",
+                    mock.Mock(
+                        argv=["coverage.py", *argv],
+                        stdout=sys.stdout,
+                        stderr=sys.stderr,
+                    ),
+                ),
+                mock.patch.object(walker_coverage, "COVERAGE_DIR", root),
+                mock.patch.object(
+                    walker_coverage,
+                    "run_collectors",
+                    lambda _names, _work, *, jobs: list(fake_results),
+                ),
+                mock.patch.multiple(
+                    coverage_report,
+                    REPORT=report,
+                    SUMMARY=summary,
+                    git_describe=lambda: ("deadbee", "main"),
+                ),
+                captured() as (out, err),
+            ):
+                rc = walker_coverage.main()
+        return rc, out.getvalue(), err.getvalue()
+
     def test_duplicate_languages_are_collected_once_in_first_occurrence_order(
         self,
     ) -> None:
@@ -198,6 +234,157 @@ class MainTests(unittest.TestCase):
             ):
                 self.assertEqual(walker_coverage.main(), 0)
         self.assertEqual(selected, ["go", "rust"])
+
+    def test_four_measurements_at_exact_rounded_floors_pass(self) -> None:
+        results = [
+            walker_coverage.Result(
+                "rust", "lines", 9964, 10000, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result(
+                "cpp", "lines", 1000, 1000, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result(
+                "go",
+                "statements",
+                9962,
+                10000,
+                conformance_ok=True,
+                conformance_passed=5,
+            ),
+            walker_coverage.Result(
+                "zig", "lines", 1000, 1000, conformance_ok=True, conformance_passed=5
+            ),
+        ]
+        rc, out, _ = self._run_main(
+            ["--baseline", "rust=99.64,cpp=100.00,go=99.62,zig=100.00"],
+            results,
+        )
+        self.assertEqual(rc, 0, out)
+
+    def test_below_floor_fails_and_reports_regression(self) -> None:
+        results = [
+            walker_coverage.Result(
+                "rust", "lines", 9960, 10000, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result(
+                "cpp", "lines", 1000, 1000, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result(
+                "go",
+                "statements",
+                9962,
+                10000,
+                conformance_ok=True,
+                conformance_passed=5,
+            ),
+            walker_coverage.Result(
+                "zig", "lines", 1000, 1000, conformance_ok=True, conformance_passed=5
+            ),
+        ]
+        rc, out, _ = self._run_main(
+            ["--baseline", "rust=99.64,cpp=100.00,go=99.62,zig=100.00"],
+            results,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("rust", out)
+        self.assertIn("99.64", out)
+
+    def test_absent_or_zero_total_fails_strict_mode_when_subset_is_100(self) -> None:
+        results = [
+            walker_coverage.Result(
+                "rust", "lines", 10, 10, conformance_ok=True, conformance_passed=1
+            ),
+            None,
+            walker_coverage.Result(
+                "go", "statements", 10, 10, conformance_ok=True, conformance_passed=1
+            ),
+            walker_coverage.Result("zig", "lines", 0, 0, note="no kcov"),
+        ]
+        rc, out, _ = self._run_main([], results)
+        self.assertEqual(rc, 1)
+        self.assertIn("cpp", out)
+        self.assertIn("zig", out)
+
+    def test_positive_measurement_with_no_approved_floor_never_passes(self) -> None:
+        results = [
+            walker_coverage.Result(
+                "rust", "lines", 95, 100, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result(
+                "cpp", "lines", 0, 0, note="not supported on Windows"
+            ),
+            walker_coverage.Result(
+                "go", "statements", 99, 100, conformance_ok=True, conformance_passed=5
+            ),
+            walker_coverage.Result("zig", "lines", 0, 0, note="no kcov"),
+        ]
+        rc, out, _ = self._run_main(["--baseline", ""], results)
+        self.assertEqual(rc, 1)
+        self.assertIn("95.00%", out)
+        self.assertIn("99.00%", out)
+        self.assertIn("floor", out.lower())
+
+    def test_test_failure_with_and_without_usable_counts_fails_and_reports_separately(
+        self,
+    ) -> None:
+        # Both a measured test failure and an unmeasured export-failed test failure,
+        # plus a below-floor result, must all be reported separately.
+        results = [
+            walker_coverage.Result(
+                "rust",
+                "lines",
+                90,
+                100,
+                conformance_ok=False,
+                conformance_passed=4,
+                conformance_failed=1,
+            ),
+            walker_coverage.Result(
+                "cpp",
+                "lines",
+                0,
+                0,
+                conformance_ok=False,
+                conformance_passed=3,
+                conformance_failed=1,
+                note="export error: llvm-cov failed",
+            ),
+            walker_coverage.Result(
+                "go",
+                "statements",
+                9962,
+                10000,
+                conformance_ok=True,
+                conformance_passed=5,
+            ),
+            walker_coverage.Result("zig", "lines", 0, 0, note="no kcov"),
+        ]
+        rc, out, _ = self._run_main(
+            ["--baseline", "rust=99.64,cpp=100.00,go=99.62,zig=100.00"],
+            results,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("rust", out)
+        self.assertIn("cpp", out)
+        self.assertIn("zig", out)
+        self.assertIn("99.64", out)
+
+
+class RunConformanceTests(unittest.TestCase):
+    def test_conformance_skip_with_zero_exit_is_treated_as_failure(self) -> None:
+        import coverage_common
+        from process_safe import ProcessResult
+
+        fake_proc = ProcessResult(0, "  [  go] SKIP  no built binary\n", "")
+        with (
+            mock.patch.object(coverage_common, "run", return_value=fake_proc),
+            captured() as (_, err),
+        ):
+            ok, passed, failed = coverage_common.run_conformance("go", {})
+        self.assertFalse(ok)
+        self.assertEqual(passed, 0)
+        self.assertGreaterEqual(failed, 1)
+        self.assertIn("SKIP", err.getvalue())
 
 
 class FetchContentSourceArgumentsTests(unittest.TestCase):

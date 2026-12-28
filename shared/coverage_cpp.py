@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 from coverage_common import CPP_DIR, Result, have, run, run_conformance
 from coverage_llvm import accumulate_region_lines, summarize_lines
@@ -54,66 +56,13 @@ WINDOWS_UNSUPPORTED_NOTE = (
 )
 
 
-def cov_cpp() -> Result | None:
-    # Checked before configuring: a Visual Studio build succeeds with
-    # uninstrumented binaries in a per-configuration subdirectory, so going
-    # further only fails later for a reason unrelated to the code under test.
-    if sys.platform == "win32":
-        return Result("cpp", "lines", 0, 0, note=WINDOWS_UNSUPPORTED_NOTE)
-    if not (
-        have("clang++") and have("llvm-profdata") and have("llvm-cov") and have("cmake")
-    ):
-        return Result(
-            "cpp", "lines", 0, 0, note="need clang++, cmake, llvm-profdata, llvm-cov"
-        )
-    say("[coverage] cpp: configure WALKER_COVERAGE build + run conformance …")
-    build = CPP_DIR / "build-cov"
-    profraw_dir = build / "profraw"
-    profraw_dir.mkdir(parents=True, exist_ok=True)
-    for stale in profraw_dir.glob("*.profraw"):
-        stale.unlink()
-    cfg_env = dict(os.environ, CC="clang", CXX="clang++")
-    cmake_args = [
-        "cmake",
-        "-S",
-        str(CPP_DIR),
-        "-B",
-        str(build),
-        "-DCMAKE_BUILD_TYPE=Debug",
-        "-DWALKER_COVERAGE=ON",
-        "-DWALKER_BUILD_TESTS=ON",
-    ]
-    cmake_args.extend(fetchcontent_source_arguments(os.environ))
-    # Reuse already-fetched simdjson if a normal build tree has it.
-    fetched = CPP_DIR / "build" / "_deps"
-    if fetched.is_dir():
-        cmake_args.append(f"-DFETCHCONTENT_BASE_DIR={fetched}")
-    with phase("cmake configure"):
-        run(cmake_args, env=cfg_env)
-    with phase("cmake build"):
-        run(["cmake", "--build", str(build), "-j"], env=cfg_env)
-    binary = build / "walker"
-    test_binary = build / "walker_unit_tests"
-    env = dict(os.environ)
-    env["LLVM_PROFILE_FILE"] = str(profraw_dir / "cpp-%p.profraw")
-    env["WALKER_BIN_CPP"] = str(binary)
-    ok, passed, failed = run_conformance("cpp", env)
-    # Native unit tests cover the error arms (unreadable files, the worker
-    # seam, lenient_count bounds) the harness cannot reach portably. The test
-    # TU #includes the production sources, so its profile merges into the
-    # same per-line counts via the extra -object below.
-    with phase("unit tests"):
-        test_proc = run([str(test_binary)], env=env, check=False)
-    write_report(env, "cpp", cpp_cases(test_proc.stderr))
-    if test_proc.returncode != 0:
-        ok = False
-        failed += 1
-        warn("[coverage] cpp: walker_unit_tests FAILED:")
-        warn((test_proc.stderr or "")[-2000:])
-    else:
-        passed += 1
+def _export_cpp_coverage(
+    build: Path, profraw_dir: Path, binary: Path, test_binary: Path
+) -> tuple[int, int, list[tuple[str, int, int]]]:
     profdata = build / "cpp.profdata"
     raws = [str(p) for p in profraw_dir.glob("*.profraw")]
+    per_file_lines: dict[str, dict[int, bool]] = {}
+    vendored = vendored_source_pattern(os.environ)
     with phase("llvm-profdata merge"):
         run(["llvm-profdata", "merge", "-sparse", *raws, "-o", str(profdata)])
     # Export each binary separately and union per line. The two binaries
@@ -121,8 +70,6 @@ def cov_cpp() -> Result | None:
     # llvm-cov's multi-object report counts each binary's copy of a function
     # as its own instantiation: a line missed in just one copy reports as
     # missed even when the other copy ran it.
-    per_file_lines: dict[str, dict[int, bool]] = {}
-    vendored = vendored_source_pattern(os.environ)
     for obj in (binary, test_binary):
         with phase(f"llvm-cov export {obj.name}"):
             export_json = run(
@@ -137,5 +84,111 @@ def cov_cpp() -> Result | None:
             accumulate_region_lines(
                 export_json, per_file_lines, exclude=rf"{vendored}|/tests/"
             )
-    covered, total, files = summarize_lines(per_file_lines)
-    return Result("cpp", "lines", covered, total, files, ok, passed, failed)
+    return summarize_lines(per_file_lines)
+
+
+def _configure_and_build_cpp(build: Path) -> tuple[Path, Path]:
+    cfg_env = dict(os.environ, CC="clang", CXX="clang++")
+    cmake_args = [
+        "cmake",
+        "-S",
+        str(CPP_DIR),
+        "-B",
+        str(build),
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DWALKER_COVERAGE=ON",
+        "-DWALKER_BUILD_TESTS=ON",
+        *fetchcontent_source_arguments(os.environ),
+    ]
+    fetched = CPP_DIR / "build" / "_deps"
+    if fetched.is_dir():
+        cmake_args.append(f"-DFETCHCONTENT_BASE_DIR={fetched}")
+    with phase("cmake configure"):
+        run(cmake_args, env=cfg_env)
+    with phase("cmake build"):
+        run(["cmake", "--build", str(build), "-j"], env=cfg_env)
+    return build / "walker", build / "walker_unit_tests"
+
+
+def cov_cpp() -> Result | None:
+    # Checked before configuring: a Visual Studio build succeeds with
+    # uninstrumented binaries in a per-configuration subdirectory, so going
+    # further only fails later for a reason unrelated to the code under test.
+    if sys.platform == "win32":
+        return Result(
+            "cpp",
+            "lines",
+            0,
+            0,
+            note=WINDOWS_UNSUPPORTED_NOTE,
+            conformance_ran=False,
+            unit_ran=False,
+        )
+    if not (
+        have("clang++") and have("llvm-profdata") and have("llvm-cov") and have("cmake")
+    ):
+        return Result(
+            "cpp",
+            "lines",
+            0,
+            0,
+            note="need clang++, cmake, llvm-profdata, llvm-cov",
+            conformance_ran=False,
+            unit_ran=False,
+        )
+    say("[coverage] cpp: configure WALKER_COVERAGE build + run conformance ...")
+    build = CPP_DIR / "build-cov"
+    profraw_dir = build / "profraw"
+    profraw_dir.mkdir(parents=True, exist_ok=True)
+    for stale in profraw_dir.glob("*.profraw"):
+        stale.unlink()
+    binary, test_binary = _configure_and_build_cpp(build)
+    env = dict(
+        os.environ,
+        LLVM_PROFILE_FILE=str(profraw_dir / "cpp-%p.profraw"),
+        WALKER_BIN_CPP=str(binary),
+    )
+    ok, passed, failed = run_conformance("cpp", env)
+    with phase("unit tests"):
+        test_proc = run([str(test_binary)], env=env, check=False)
+    write_report(env, "cpp", cpp_cases(test_proc.stderr))
+    unit_ok = test_proc.returncode == 0
+    if not unit_ok:
+        ok = False
+        failed += 1
+        warn("[coverage] cpp: walker_unit_tests FAILED:")
+        warn((test_proc.stderr or "")[-2000:])
+    else:
+        passed += 1
+    try:
+        covered, total, files = _export_cpp_coverage(
+            build, profraw_dir, binary, test_binary
+        )
+    except subprocess.CalledProcessError as exc:
+        warn(f"[coverage] cpp: export failed: {exc}")
+        return Result(
+            "cpp",
+            "lines",
+            0,
+            0,
+            conformance_ok=ok,
+            conformance_passed=passed,
+            conformance_failed=failed,
+            note=f"export error: {exc}",
+            conformance_ran=True,
+            unit_ran=True,
+            unit_ok=unit_ok,
+        )
+    return Result(
+        "cpp",
+        "lines",
+        covered,
+        total,
+        files,
+        ok,
+        passed,
+        failed,
+        conformance_ran=True,
+        unit_ran=True,
+        unit_ok=unit_ok,
+    )

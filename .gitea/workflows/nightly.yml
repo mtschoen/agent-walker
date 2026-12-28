@@ -1,0 +1,225 @@
+name: Nightly
+
+# Full test and coverage runs per OS (scheduled daily UTC and manual dispatch).
+# Each OS leg independently selects all four implementations and runs full
+# pytest, native unit tests, full conformance, and coverage checks. Linux is
+# the sole publisher of pr-crew/coverage.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NO_COLOR: '1'
+  FORCE_COLOR: '0'
+
+jobs:
+  full-linux:
+    name: Full + Coverage (Linux)
+    if: vars.LINUX_CI != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUN_RUST: 'true'
+      RUN_CPP: 'true'
+      RUN_GO: 'true'
+      RUN_ZIG: 'true'
+      RUN_ANY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe toolchain
+        run: |
+          set +e
+          uname -a
+          for t in cmake g++ clang++ llvm-profdata llvm-cov make python3 curl tar xz cargo rustc go zig; do
+            p="$(command -v "$t" 2>/dev/null)"
+            if [ -n "$p" ]; then echo "  $t -> $p"; else echo "  $t -> MISSING"; fi
+          done
+
+      - name: Put the baked toolchains on PATH
+        shell: bash
+        run: |
+          tools=(python go rust zig kcov)
+          bash ci/baked-toolchain.sh "${tools[@]}"
+          for tool in "${tools[@]}"; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool" >&2; exit 1; }
+          done
+
+      - name: Put the baked C++ source trees in the environment
+        shell: bash
+        run: |
+          bash ci/baked-toolchain.sh zstd_source simdjson_source
+          for tool in zstd_source simdjson_source; do
+            grep -qx "$tool=true" "$GITHUB_OUTPUT" || { echo "ERROR: the runner image does not bake $tool at the version cpp/CMakeLists.txt pins; rebuild the runner image (packages/local_ci/runner/linux/image in schoen-lab), do not fetch from github.com" >&2; exit 1; }
+          done
+
+      - name: Run full tests and coverage gate
+        run: |
+          python ci/run_core_tests.py --suite full --coverage \
+            --baseline rust=99.64,cpp=100.00,go=99.62,zig=100.00 \
+            --junit-dir TestResults
+
+      - name: Verify selected binaries built
+        run: |
+          binaries=(
+            rust/target/release/walker
+            cpp/build-cov/walker
+            go/walker-cov
+            zig/zig-out/bin/walker
+          )
+          missing=0
+          for binary in "${binaries[@]}"; do
+            if [ ! -x "$binary" ]; then
+              echo "::error::Missing executable: $binary"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Post coverage status
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 ci/post-coverage-status.py
+
+  full-windows:
+    name: Full + Coverage (Windows)
+    if: vars.WINDOWS_CI != 'off'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUN_RUST: 'true'
+      RUN_CPP: 'true'
+      RUN_GO: 'true'
+      RUN_ZIG: 'true'
+      RUN_ANY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe toolchain
+        shell: pwsh
+        run: |
+          Write-Host "=== Tools ==="
+          foreach ($t in @('cmake','cl','clang++','llvm-profdata','llvm-cov','rustup','cargo','go','zig','python','python3','pwsh','tar','curl')) {
+            $c = Get-Command $t -ErrorAction SilentlyContinue
+            if ($c) { Write-Host "  $t -> $($c.Source)" } else { Write-Host "  $t -> MISSING" }
+          }
+          $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vsw) {
+            Write-Host "=== VS install ==="
+            & $vsw -latest -products * -property installationPath
+          } else {
+            Write-Host "=== vswhere: MISSING ==="
+          }
+
+      - name: Probe provisioned Go
+        shell: pwsh
+        run: |
+          . ./ci/provisioned-toolchains.ps1
+          $selection = Select-ProvisionedGo $env:SCHOEN_LAB_TOOL_STORE_ROOT 'go/go.mod' (Resolve-Path 'go').Path
+          if (-not $selection.Directory) {
+            Write-Host "::error::$($selection.Message). This runner needs Go provisioning; see packages/local_ci/runner/README.md in schoen-lab and run 'schoen-lab-onboard install runner-tools'."
+            exit 1
+          }
+          Write-Host $selection.Message
+          Add-Content -Path $env:GITHUB_PATH -Value $selection.Directory
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOTOOLCHAIN=local'
+          Add-Content -Path $env:GITHUB_ENV -Value 'GOFLAGS=-mod=readonly'
+
+      - name: Resolve runner Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_executable=
+          supported_python=false
+          while IFS= read -r candidate; do
+            if [[ "$candidate" == */[Ww]indows[Aa]pps/* ]]; then
+              continue
+            fi
+            if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1; then
+              supported_python=true
+              if "$candidate" -c 'import pytest' </dev/null >/dev/null 2>&1; then
+                python_executable="$candidate"
+                break
+              fi
+            fi
+          done < <(
+            if [[ -n "${SCHOEN_LAB_TOOL_STORE_ROOT:-}" ]]; then
+              cygpath -u "$SCHOEN_LAB_TOOL_STORE_ROOT/python-current/python.exe" || true
+            fi
+            type -aP python python3 || true
+          )
+          if [[ -z "$python_executable" ]]; then
+            if [[ "$supported_python" == true ]]; then
+              echo "::error::Runner Python 3.9+ found, but none can import pytest; provision pytest for runner Python." >&2
+            else
+              echo "::error::No working Python 3.9+ found; provision runner Python or put it on PATH." >&2
+            fi
+            exit 1
+          fi
+          echo "FULL_PYTHON=$python_executable" >> "$GITHUB_ENV"
+
+      - name: Run full tests and coverage gate
+        shell: bash
+        run: '"$FULL_PYTHON" ci/run_core_tests.py --suite full --coverage --baseline ""'
+
+  full-macos:
+    name: Full + Coverage (macOS)
+    # Dormant until a macos-latest runner is registered and provisioned with
+    # coverage tooling; set repository Actions variable MACOS_CI=on to enable.
+    if: vars.MACOS_CI == 'on'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      RUN_RUST: 'true'
+      RUN_CPP: 'true'
+      RUN_GO: 'true'
+      RUN_ZIG: 'true'
+      RUN_ANY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe toolchain
+        shell: bash
+        run: |
+          set +e
+          uname -a
+          for t in cmake clang++ llvm-profdata llvm-cov python3 cargo rustc go zig kcov; do
+            p="$(command -v "$t" 2>/dev/null)"
+            if [ -n "$p" ]; then echo "  $t -> $p"; else echo "  $t -> MISSING"; fi
+          done
+
+      - name: Resolve runner Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_executable=
+          supported_python=false
+          while IFS= read -r candidate; do
+            if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' </dev/null >/dev/null 2>&1; then
+              supported_python=true
+              if "$candidate" -c 'import pytest' </dev/null >/dev/null 2>&1; then
+                python_executable="$candidate"
+                break
+              fi
+            fi
+          done < <(type -aP python python3 || true)
+          if [[ -z "$python_executable" ]]; then
+            if [[ "$supported_python" == true ]]; then
+              echo "::error::Runner Python 3.9+ found, but none can import pytest; provision pytest for runner Python." >&2
+            else
+              echo "::error::No working Python 3.9+ found; provision runner Python or put it on PATH." >&2
+            fi
+            exit 1
+          fi
+          echo "FULL_PYTHON=$python_executable" >> "$GITHUB_ENV"
+
+      - name: Run full tests and coverage gate
+        shell: bash
+        run: '"$FULL_PYTHON" ci/run_core_tests.py --suite full --coverage --baseline ""'

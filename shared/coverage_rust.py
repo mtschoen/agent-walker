@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 from coverage_common import RUST_DIR, Result, have, run, run_conformance
 from coverage_llvm import llvm_lines_excluding_tests
@@ -62,8 +64,10 @@ def cov_rust() -> Result | None:
             0,
             0,
             note="cargo-llvm-cov not installed (cargo install cargo-llvm-cov)",
+            conformance_ran=False,
+            unit_ran=False,
         )
-    say("[coverage] rust: build instrumented + run conformance + cargo test …")
+    say("[coverage] rust: build instrumented + run conformance + cargo test ...")
     with phase("show-env"):
         env = _rust_env()
     with phase("clean"):
@@ -76,6 +80,11 @@ def cov_rust() -> Result | None:
             cwd=RUST_DIR,
             env=env,
         )
+    if env.get("CARGO_TARGET_DIR") and not env.get("WALKER_BIN_RUST"):
+        exe = ".exe" if sys.platform == "win32" else ""
+        candidate = Path(env["CARGO_TARGET_DIR"]) / "release" / f"walker{exe}"
+        if candidate.is_file():
+            env["WALKER_BIN_RUST"] = str(candidate)
     ok, passed, failed = run_conformance("rust", env)
     # Also exercise #[cfg(test)] modules. `cargo test --release` produces
     # profraw files under the same LLVM_PROFILE_FILE pattern as the build,
@@ -90,7 +99,8 @@ def cov_rust() -> Result | None:
             check=False,
         )
     write_report(env, "rust", rust_cases(test_proc.stdout, test_proc.stderr))
-    if test_proc.returncode != 0:
+    unit_ok = test_proc.returncode == 0
+    if not unit_ok:
         ok = False
         failed += 1
         warn("[coverage] rust: cargo test FAILED:")
@@ -101,12 +111,40 @@ def cov_rust() -> Result | None:
     # inline #[cfg(test)] mod tests blocks from the denominator. Otherwise the
     # cargo-test binary's instrumentation inflates both covered and total with
     # test-only code, distorting the metric.
-    with phase("llvm-cov report"):
-        export_json = run(
-            [_CARGO, "llvm-cov", "report", "--release", "--json"],
-            cwd=RUST_DIR,
-            env=env,
-        ).stdout
+    try:
+        with phase("llvm-cov report"):
+            export_json = run(
+                [_CARGO, "llvm-cov", "report", "--release", "--json"],
+                cwd=RUST_DIR,
+                env=env,
+            ).stdout
+    except subprocess.CalledProcessError as exc:
+        warn(f"[coverage] rust: export failed: {exc}")
+        return Result(
+            "rust",
+            "lines",
+            0,
+            0,
+            conformance_ok=ok,
+            conformance_passed=passed,
+            conformance_failed=failed,
+            note=f"export error: {exc}",
+            conformance_ran=True,
+            unit_ran=True,
+            unit_ok=unit_ok,
+        )
     test_starts = _rust_test_module_starts()
     covered, total, files = llvm_lines_excluding_tests(export_json, test_starts)
-    return Result("rust", "lines", covered, total, files, ok, passed, failed)
+    return Result(
+        "rust",
+        "lines",
+        covered,
+        total,
+        files,
+        ok,
+        passed,
+        failed,
+        conformance_ran=True,
+        unit_ran=True,
+        unit_ok=unit_ok,
+    )

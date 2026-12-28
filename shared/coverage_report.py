@@ -46,6 +46,7 @@ def write_summary_json(results: list[Result]) -> None:
         ],
         "skipped": [{"lang": r.lang, "note": r.note} for r in results if r.total == 0],
     }
+    SUMMARY.parent.mkdir(parents=True, exist_ok=True)
     SUMMARY.write_text(json.dumps(payload, indent=2) + "\n")
     print(f"[coverage] wrote {SUMMARY}")
 
@@ -97,7 +98,7 @@ def write_report(results: list[Result]) -> None:
     lines.append("")
     lines.append(
         f"Status:       {'PASS' if all_100 else 'BASELINE'} "
-        f"({'100% all impls' if all_100 else 'Phase 4 baseline-gated — CI rejects regression vs ci.yml thresholds'})"
+        f"({'100% all impls' if all_100 else 'baseline-gated — Nightly CI rejects regression vs nightly.yml floors'})"
     )
     lines.append(_conformance_line(results))
     if measured:

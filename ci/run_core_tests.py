@@ -11,13 +11,23 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 SHARED_DIR = ROOT / "shared"
 if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
-from coverage_common import DEFAULT_RUN_TIMEOUT_SECONDS, JUNIT_DIRECTORY_ENV  # noqa: E402
+from coverage import (  # noqa: E402
+    _parse_baseline,
+    collect_results,
+    evaluate_gate,
+    normalize_results,
+    print_gate_outcome,
+    print_summary_table,
+    write_report as write_coverage_report,
+)
+from coverage_common import DEFAULT_RUN_TIMEOUT_SECONDS, JUNIT_DIRECTORY_ENV, Result  # noqa: E402
 from coverage_cpp import fetchcontent_source_arguments  # noqa: E402
 from native_junit import cpp_cases, go_cases, go_output_text, rust_cases, write_report  # noqa: E402
 from process_safe import ProcessResult, ProcessTimeout, run_captured  # noqa: E402
@@ -27,6 +37,7 @@ SUITES = ("core", "os-specific", "full")
 BUILD_ENV_KEYS = frozenset({"CARGO_TARGET_DIR", "ZIG_LOCAL_CACHE_DIR"})
 
 Runner = Callable[..., ProcessResult]
+Collector = Callable[[Sequence[str]], Sequence[Optional[Result]]]
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,7 @@ class RunContext:
     is_windows: bool
     runner: Runner = run_captured
     python_executable: str = sys.executable
+    collector: Collector | None = None
 
 
 def parse_bool_value(raw: str, name: str) -> bool:
@@ -386,6 +398,115 @@ def run_core(selection: Selection, ctx: RunContext) -> int:
     return 0
 
 
+def _suite_ran(result: Result, flag: bool | None) -> bool:
+    return flag if flag is not None else result.total > 0
+
+
+def _run_fallback_suites(
+    fallback_langs: Sequence[str],
+    need_unit: Mapping[str, bool],
+    need_conf: Mapping[str, bool],
+    ctx: RunContext,
+) -> list[str]:
+    if not fallback_langs:
+        return []
+    if not build_selected(fallback_langs, ctx):
+        return [f"fallback-build:{','.join(fallback_langs)}"]
+    binaries, cpp_test_binary, missing = resolve_binaries(fallback_langs, ctx)
+    if missing:
+        for message in missing:
+            print(f"::error::{message}", file=sys.stderr)
+        return ["fallback-binaries"]
+    failures: list[str] = []
+    for lang in fallback_langs:
+        if need_unit[lang] and not _UNIT_RUNNERS[lang](ctx, cpp_test_binary):
+            failures.append(f"unit:{lang}")
+    for lang in fallback_langs:
+        if need_conf[lang] and not _run_conformance(lang, binaries[lang], ctx):
+            failures.append(f"conformance:{lang}")
+    return failures
+
+
+def run_full_with_coverage(
+    selection: Selection,
+    ctx: RunContext,
+    *,
+    baseline: Mapping[str, float],
+    baseline_mode: bool,
+) -> int:
+    if not selection.any_selected:
+        print("No implementations selected; skipping full coverage tests.")
+        return 0
+
+    test_failures: list[str] = []
+    if not _run_pytest_suite(ctx):
+        test_failures.append("pytest")
+
+    previous_junit_env = os.environ.get(JUNIT_DIRECTORY_ENV)
+    if ctx.junit_dir is not None:
+        os.environ[JUNIT_DIRECTORY_ENV] = str(ctx.junit_dir)
+    try:
+        raw_results = (
+            ctx.collector(selection.languages)
+            if ctx.collector is not None
+            else collect_results(selection.languages)
+        )
+    finally:
+        if previous_junit_env is None:
+            os.environ.pop(JUNIT_DIRECTORY_ENV, None)
+        else:
+            os.environ[JUNIT_DIRECTORY_ENV] = previous_junit_env
+
+    results = normalize_results(selection.languages, raw_results)
+    measured = print_summary_table(results)
+    write_coverage_report(results)
+
+    by_lang = {r.lang: r for r in results}
+    need_unit = {
+        lang: not _suite_ran(by_lang[lang], by_lang[lang].unit_ran)
+        for lang in selection.languages
+    }
+    need_conf = {
+        lang: not _suite_ran(by_lang[lang], by_lang[lang].conformance_ran)
+        for lang in selection.languages
+    }
+    fallback_langs = [
+        lang for lang in selection.languages if need_unit[lang] or need_conf[lang]
+    ]
+    test_failures.extend(
+        _run_fallback_suites(fallback_langs, need_unit, need_conf, ctx)
+    )
+
+    outcome = evaluate_gate(
+        selection.languages,
+        results,
+        baseline=baseline,
+        baseline_mode=baseline_mode,
+    )
+    print_gate_outcome(
+        outcome, measured, baseline=baseline, baseline_mode=baseline_mode
+    )
+
+    all_test_failures = [
+        *test_failures,
+        *(f"collector:{lang}" for lang in outcome.test_failures),
+    ]
+    if all_test_failures:
+        print(
+            f"::error::Failed test suites: {', '.join(all_test_failures)}",
+            file=sys.stderr,
+        )
+    coverage_issues = bool(
+        outcome.below_floor or outcome.unmeasured or outcome.missing_floor
+    )
+    if coverage_issues:
+        print(
+            "::error::Coverage gate failed (see coverage outcome above)",
+            file=sys.stderr,
+        )
+    return 0 if (not all_test_failures and outcome.ok) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Build and run uninstrumented core, OS-specific, or full tests."
@@ -395,6 +516,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--any", dest="any_flag", default=None)
     parser.add_argument("--suite", choices=SUITES, default="core")
     parser.add_argument("--junit-dir", type=Path, default=None)
+    parser.add_argument("--coverage", action="store_true", default=False)
+    parser.add_argument("--baseline", default=None)
     return parser
 
 
@@ -405,14 +528,24 @@ def main(
     environ: Mapping[str, str] | None = None,
     is_windows: bool | None = None,
     runner: Runner = run_captured,
+    collector: Collector | None = None,
 ) -> int:
     options = build_parser().parse_args(arguments)
+    if options.coverage and options.suite != "full":
+        print("::error::--coverage requires --suite full", file=sys.stderr)
+        return 2
+    if options.baseline is not None and not options.coverage:
+        print("::error::--baseline requires --coverage", file=sys.stderr)
+        return 2
     base_env = os.environ if environ is None else environ
     try:
         selection = resolve_selection(
             {lang: getattr(options, lang) for lang in LANGUAGES},
             options.any_flag,
             base_env,
+        )
+        baseline = (
+            _parse_baseline(options.baseline) if options.baseline is not None else {}
         )
     except ValueError as error:
         print(f"::error::{error}", file=sys.stderr)
@@ -428,7 +561,15 @@ def main(
         env=runtime_env,
         is_windows=windows,
         runner=runner,
+        collector=collector,
     )
+    if options.coverage:
+        return run_full_with_coverage(
+            selection,
+            ctx,
+            baseline=baseline,
+            baseline_mode=options.baseline is not None,
+        )
     return run_core(selection, ctx)
 
 

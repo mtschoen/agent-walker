@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -49,11 +50,16 @@ def summarize_lines(
 ) -> tuple[int, int, list[tuple[str, int, int]]]:
     """Reduce a line map to (covered, total, per-file rows), optionally
     dropping lines at/after a per-file cutoff (the rust #[cfg(test)] marker)."""
+    norm_cutoffs = {
+        os.path.normcase(os.path.normpath(path)): cutoff
+        for path, cutoff in (cutoffs or {}).items()
+    }
     total = 0
     covered_count = 0
     files: list[tuple[str, int, int]] = []
     for filename, lines in per_file_lines.items():
-        cutoff = (cutoffs or {}).get(filename, sys.maxsize)
+        norm_name = os.path.normcase(os.path.normpath(filename))
+        cutoff = norm_cutoffs.get(norm_name, sys.maxsize)
         file_total = 0
         file_covered = 0
         for ln, line_covered in lines.items():
