@@ -327,7 +327,7 @@ pub fn resolveSearchRoots(
             }
             continue;
         }
-        const canonical = try alloc.dupe(u8, stripTrailingSep(entry.root.path));
+        const dedup_path = stripTrailingSep(entry.root.path);
         const format_prefix = switch (entry.root.format) {
             .claude_code => "claude-code:",
             .codex => "codex:",
@@ -335,20 +335,34 @@ pub fn resolveSearchRoots(
             .kimi_code => "kimi-code:",
             .claude_archive => "claude-archive:",
         };
-        const key = try std.fmt.allocPrint(alloc, "{s}{s}", .{ format_prefix, canonical });
+        const key = try std.fmt.allocPrint(alloc, "{s}{s}", .{ format_prefix, dedup_path });
         const entry_result = try seen.getOrPut(key);
         if (entry_result.found_existing) {
             alloc.free(key);
-            alloc.free(canonical);
             continue;
         }
         try result.append(alloc, .{
-            .path = canonical,
+            .path = try alloc.dupe(u8, entry.root.path),
             .format = entry.root.format,
             .from_archive = entry.root.from_archive,
         });
     }
     return result.toOwnedSlice(alloc);
+}
+
+test "core: resolveSearchRoots preserves root spelling and deduplicates trailing separator" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const root = try directory.dir.realPathFileAlloc(std.testing.io, ".", alloc);
+    const spelled_root = try std.fmt.allocPrint(alloc, "{s}{c}", .{ root, PATH_SEP });
+    const roots = try resolveSearchRoots(alloc, spelled_root, &.{root}, &.{}, false);
+
+    try std.testing.expectEqual(@as(usize, 1), roots.len);
+    try std.testing.expectEqualStrings(spelled_root, roots[0].path);
 }
 
 /// Resolve the effective root list:

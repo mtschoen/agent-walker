@@ -968,10 +968,9 @@ def check_search_multi_root(lang: str, binary: Path) -> bool:
 
 
 def check_search_root_spelling(lang: str, binary: Path) -> bool:
-    """`file_path` is lexically cleaned (SPEC "`file_path` spelling"), so roots
-    spelled with `./`, doubled or trailing separators, `.` and `..` give every
-    impl the same paths and therefore the same tied-hit order. Relative roots
-    resolve against the scenario directory."""
+    """Check cleaned `file_path`, tied-hit order, and verbatim `host_root`
+    for roots with `.` or `..` components and doubled or trailing separators.
+    Relative roots resolve against the scenario directory."""
     scenario = SEARCH_MULTI_ROOT_CORPUS / "03-tied-hit-order"
     if not scenario.is_dir() or lang not in IMPLS_WITH_SEARCH:
         return True
@@ -1001,16 +1000,23 @@ def check_search_root_spelling(lang: str, binary: Path) -> bool:
             command, text=True, encoding="utf-8", cwd=str(scenario)
         )
         records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
-        got = [record["file_path"] for record in records if record["type"] == "hit"]
+        hit_records = [record for record in records if record["type"] == "hit"]
+        got = [record["file_path"] for record in hit_records]
+        got_roots = [record["host_root"] for record in hit_records]
         # Cleaned relative spellings stay relative; absolute ones stay absolute.
         expected = [
             str(prefix / roots[folder] / folder / "shared.jsonl")
             for folder, _ in ordered
         ]
-        ok = result.returncode == 0 and got == expected
+        given_roots = {"primary": primary, "extra": extra}
+        expected_roots = [given_roots[roots[folder]] for folder, _ in ordered]
+        ok = result.returncode == 0 and got == expected and got_roots == expected_roots
         print(f"  [{lang:>4s}] {label:48s} {' OK ' if ok else 'FAIL'}  hits={len(got)}")
         if not ok:
-            print(f"        got:      {got[:3]}\n        expected: {expected[:3]}")
+            print(f"        file_path: {got[:3]}\n        expected:  {expected[:3]}")
+            print(
+                f"        host_root: {got_roots}\n        expected:  {expected_roots}"
+            )
             all_ok = False
     return all_ok
 

@@ -1038,9 +1038,14 @@ so one root spelling gives one path, and one tie order, in all four: empty and
 climbs above the root; a relative path keeps its leading `..`), and on Windows
 every separator is `\`. A relative root stays relative, a drive letter keeps
 its case, a UNC share keeps its `\\server\share` prefix, and no filesystem call
-or symlink resolution is involved. Only the emitted string is cleaned:
-`host_root` is the root as given, and root dedup and `--cwd` matching are
-unaffected.
+or symlink resolution is involved. This cleaning does not affect root dedup
+or `--cwd` matching.
+
+**`host_root` spelling.** Every walker emits the effective root verbatim,
+preserving relative form, `.` and `..` components, trailing and doubled
+separators, and the original separator characters. Root canonicalization or
+trailing separator removal applies only to the root dedup key (see
+[Resolution](#resolution)), not to the emitted `host_root`.
 
 **Pretty format** (`--format pretty`, the default). Decided 2026-06-10
 (previously the highlight spacing, the summary shape, and go's dropped

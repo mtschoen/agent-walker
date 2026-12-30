@@ -389,6 +389,7 @@ test "core: discover imported tests" {
     _ = pace_hourly;
     _ = events;
     _ = search;
+    _ = walker_roots;
 }
 
 test "core: a group walks its parent first, then the rest in byte order of logical file name" {
