@@ -110,10 +110,11 @@ class ParseBinaryPairsTest(unittest.TestCase):
             second = Path(directory) / "b.exe"
             first.write_bytes(b"")
             second.write_bytes(b"")
+            expected = [("main", first.resolve()), ("branch", second.resolve())]
             pairs = bench_board.parse_binary_pairs(
                 [f"main={first}", f"branch={second}"]
             )
-        self.assertEqual(pairs, [("main", first), ("branch", second)])
+        self.assertEqual(pairs, expected)
 
     def test_relative_binary_is_resolved_to_an_absolute_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -339,6 +340,7 @@ class BenchCommandLineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "walker.exe"
             binary.write_bytes(b"")
+            expected = binary.resolve()
             argv = ["bench.py", "--runs", "2", f"main={binary}", f"branch={binary}"]
             with (
                 mock.patch.object(sys, "argv", argv),
@@ -353,7 +355,7 @@ class BenchCommandLineTest(unittest.TestCase):
             ):
                 bench.main()
         called = board.call_args.args
-        self.assertEqual(called[2], [("main", binary), ("branch", binary)])
+        self.assertEqual(called[2], [("main", expected), ("branch", expected)])
         self.assertEqual(called[3], 2)
         self.assertFalse(called[4])
         self.assertEqual(
