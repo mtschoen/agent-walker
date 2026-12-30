@@ -21,6 +21,7 @@ if str(ROOT / "shared") not in sys.path:
     sys.path.insert(0, str(ROOT / "shared"))
 
 from ci import run_core_tests  # noqa: E402
+import coverage_common  # noqa: E402
 import coverage_report  # noqa: E402
 from coverage_common import Result  # noqa: E402
 from process_safe import ProcessResult  # noqa: E402
@@ -116,7 +117,19 @@ class FakeRunner:
         return ProcessResult(0, "ok\n", "")
 
 
-class SelectionTests(unittest.TestCase):
+class _NonRootCoreTestCase(unittest.TestCase):
+    """Pin non-root mode so command assertions stay deterministic when pytest runs as root."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(
+            run_core_tests, "should_drop_privileges", return_value=False
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class SelectionTests(_NonRootCoreTestCase):
     def test_none_selected_exits_zero_with_zero_subprocesses(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,7 +198,8 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("-m", commands[1])
         self.assertIn("not os_specific", commands[1])
         self.assertEqual(
-            commands[2], ["go", "test", "-count=1", "-skip", "^TestOSSpecific", "./..."]
+            commands[2],
+            ["go", "test", "-count=1", "-json", "-skip", "^TestOSSpecific", "./..."],
         )
         self.assertEqual(
             commands[3][1:],
@@ -194,7 +208,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(commands), 4)
 
 
-class SuiteAndJunitTests(unittest.TestCase):
+class SuiteAndJunitTests(_NonRootCoreTestCase):
     def test_all_languages_core_and_junit_generation(self) -> None:
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
@@ -310,7 +324,7 @@ class SuiteAndJunitTests(unittest.TestCase):
         self.assertIn(
             ["cargo", "test", "--release", "--locked", "--no-fail-fast"], commands
         )
-        self.assertIn(["go", "test", "-count=1", "./..."], commands)
+        self.assertIn(["go", "test", "-count=1", "-json", "./..."], commands)
         self.assertIn([str(repo / "cpp" / "build" / "walker_unit_tests")], commands)
         self.assertIn(["zig", "test", "src/main.zig"], commands)
         for cmd in commands:
@@ -390,7 +404,7 @@ class SuiteAndJunitTests(unittest.TestCase):
         self.assertIn("os_specific:windows: widePath...OK", output.getvalue())
 
 
-class PlatformResolutionTests(unittest.TestCase):
+class PlatformResolutionTests(_NonRootCoreTestCase):
     def test_windows_multiconfig_and_build_env_file_propagation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -506,7 +520,7 @@ class PlatformResolutionTests(unittest.TestCase):
         self.assertEqual(len(runner.calls), 1)  # only go build ran; no conformance
 
 
-class FailureModeTests(unittest.TestCase):
+class FailureModeTests(_NonRootCoreTestCase):
     def test_missing_binary_fails_hard_before_conformance(self) -> None:
         for is_windows in (False, True):
             with (
@@ -606,7 +620,7 @@ class FailureModeTests(unittest.TestCase):
                 self.assertEqual(code, 1)
 
 
-class FullCoverageRunTests(unittest.TestCase):
+class FullCoverageRunTests(_NonRootCoreTestCase):
     def _run_full(
         self,
         repo: Path,
@@ -1033,6 +1047,297 @@ class WorkflowWiringTests(unittest.TestCase):
             block,
         )
         self.assertIn("python -m pytest --strict-markers search ci -q", block)
+
+
+class UnprivilegedExecutionTests(unittest.TestCase):
+    def test_should_drop_privileges_checks_platform_and_euid(self) -> None:
+        self.assertFalse(coverage_common.should_drop_privileges(is_windows=True))
+        with mock.patch.object(os, "geteuid", return_value=0, create=True):
+            self.assertTrue(coverage_common.should_drop_privileges(is_windows=False))
+        with mock.patch.object(os, "geteuid", return_value=1000, create=True):
+            self.assertFalse(coverage_common.should_drop_privileges(is_windows=False))
+
+    def test_resolve_unprivileged_ids_prefers_nobody_and_falls_back(self) -> None:
+        fake_entry = mock.Mock(pw_uid=65534, pw_gid=65534)
+        fake_pwd = mock.Mock()
+        fake_pwd.getpwnam.return_value = fake_entry
+        with mock.patch.object(coverage_common, "pwd", fake_pwd):
+            self.assertEqual(coverage_common.resolve_unprivileged_ids(), (65534, 65534))
+
+        fake_pwd.getpwnam.side_effect = KeyError("nobody")
+        with mock.patch.object(coverage_common, "pwd", fake_pwd):
+            self.assertEqual(coverage_common.resolve_unprivileged_ids(), (65534, 65534))
+
+        with mock.patch.object(coverage_common, "pwd", None):
+            self.assertEqual(coverage_common.resolve_unprivileged_ids(), (65534, 65534))
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits")
+    def test_unprivileged_exec_context_permissions_and_cleanup(self) -> None:
+        with coverage_common.unprivileged_exec_context() as (stage_dir, uid, gid):
+            self.assertTrue(stage_dir.is_dir())
+            self.assertEqual(stat.S_IMODE(stage_dir.stat().st_mode), 0o755)
+            self.assertNotEqual(uid, 0)
+            self.assertGreater(gid, 0)
+        self.assertFalse(stage_dir.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX privilege drop sequence")
+    def test_exec_unprivileged_stages_drops_in_order_and_execs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_root = Path(tmp) / "stage"
+            stage_root.mkdir()
+            source_bin = _touch_executable(Path(tmp) / "src" / "sample-bin")
+            order: list[tuple[str, object]] = []
+            exec_capture: dict[str, object] = {}
+
+            def fake_execv(path: str, argv: list[str]) -> None:
+                exec_capture["path"] = path
+                exec_capture["argv"] = argv
+                exec_capture["cwd"] = os.getcwd()
+                exec_capture["env"] = {
+                    k: os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP", "HOME")
+                }
+
+            saved_cwd = os.getcwd()
+            try:
+                with (
+                    mock.patch.dict(
+                        os.environ,
+                        {coverage_common.UNPRIV_STAGE_DIR_ENV: str(stage_root)},
+                    ),
+                    mock.patch.object(
+                        coverage_common,
+                        "resolve_unprivileged_ids",
+                        return_value=(65534, 65534),
+                    ),
+                    mock.patch.object(
+                        os,
+                        "chown",
+                        side_effect=lambda p, u, g: order.append(("chown", (u, g))),
+                    ),
+                    mock.patch.object(
+                        os,
+                        "setgroups",
+                        side_effect=lambda g: order.append(("setgroups", list(g))),
+                        create=True,
+                    ),
+                    mock.patch.object(
+                        os,
+                        "setgid",
+                        side_effect=lambda g: order.append(("setgid", g)),
+                        create=True,
+                    ),
+                    mock.patch.object(
+                        os,
+                        "setuid",
+                        side_effect=lambda u: order.append(("setuid", u)),
+                        create=True,
+                    ),
+                    mock.patch.object(os, "geteuid", return_value=65534, create=True),
+                    mock.patch.object(os, "execv", side_effect=fake_execv),
+                ):
+                    coverage_common.exec_unprivileged(str(source_bin), ["--flag"])
+            finally:
+                os.chdir(saved_cwd)
+
+            self.assertEqual(
+                order,
+                [
+                    ("chown", (65534, 65534)),
+                    ("setgroups", []),
+                    ("setgid", 65534),
+                    ("setuid", 65534),
+                ],
+            )
+            staged = Path(str(exec_capture["path"]))
+            self.assertTrue(staged.is_file())
+            self.assertEqual(staged.parent.parent, stage_root)
+            self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o755)
+            child_tmp = staged.parent / "tmp"
+            self.assertEqual(stat.S_IMODE(child_tmp.stat().st_mode), 0o700)
+            self.assertEqual(exec_capture["argv"], [str(staged), "--flag"])
+            self.assertEqual(
+                os.path.realpath(str(exec_capture["cwd"])),
+                os.path.realpath(str(child_tmp)),
+            )
+            self.assertEqual(
+                exec_capture["env"],
+                {k: str(child_tmp) for k in ("TMPDIR", "TEMP", "TMP", "HOME")},
+            )
+
+    @unittest.skipIf(os.name == "nt", "POSIX privilege drop failure check")
+    def test_exec_unprivileged_fails_if_euid_remains_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_root = Path(tmp) / "stage"
+            stage_root.mkdir()
+            source_bin = _touch_executable(Path(tmp) / "sample-bin")
+            saved_cwd = os.getcwd()
+            try:
+                with (
+                    mock.patch.dict(
+                        os.environ,
+                        {coverage_common.UNPRIV_STAGE_DIR_ENV: str(stage_root)},
+                    ),
+                    mock.patch.object(os, "chown"),
+                    mock.patch.object(os, "setgroups", create=True),
+                    mock.patch.object(os, "setgid", create=True),
+                    mock.patch.object(os, "setuid", create=True),
+                    mock.patch.object(os, "geteuid", return_value=0, create=True),
+                    mock.patch.object(os, "execv") as execv_mock,
+                ):
+                    with self.assertRaises(RuntimeError):
+                        coverage_common.exec_unprivileged(str(source_bin), [])
+                    execv_mock.assert_not_called()
+            finally:
+                os.chdir(saved_cwd)
+
+    def test_root_posix_wires_go_exec_and_cpp_wrapper(self) -> None:
+        def handler(command, _cwd, _env):
+            if "--exec-unprivileged" in command:
+                return ProcessResult(0, "", SAMPLE_CPP_STDERR)
+            return None
+
+        runner = FakeRunner(handler=handler)
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                run_core_tests, "should_drop_privileges", return_value=True
+            ),
+            redirect_stdout(out),
+        ):
+            repo = Path(tmp)
+            _populate_binaries(repo, ("go", "cpp"), is_windows=False)
+            code = run_core_tests.main(
+                [
+                    "--go",
+                    "true",
+                    "--cpp",
+                    "true",
+                    "--any",
+                    "true",
+                    "--suite",
+                    "os-specific",
+                ],
+                repo_root=repo,
+                environ={},
+                is_windows=False,
+                runner=runner,
+            )
+        self.assertEqual(code, 0)
+        go_cmd, _cwd, go_env = next(
+            call for call in runner.calls if call[0][:2] == ["go", "test"]
+        )
+        self.assertIn("-exec", go_cmd)
+        self.assertIn("--exec-unprivileged", go_cmd[go_cmd.index("-exec") + 1])
+        self.assertIn(coverage_common.UNPRIV_STAGE_DIR_ENV, go_env)
+
+        cpp_cmd, _cwd, cpp_env = next(
+            call for call in runner.calls if "--exec-unprivileged" in call[0]
+        )
+        self.assertEqual(
+            cpp_cmd[-2:],
+            [str(repo / "cpp" / "build" / "walker_unit_tests"), "--os-specific"],
+        )
+        self.assertIn(coverage_common.UNPRIV_STAGE_DIR_ENV, cpp_env)
+        self.assertIn("[unit:go] 1 passed, 0 skipped, 0 failed", out.getvalue())
+        self.assertIn("[unit:cpp] 1 passed, 0 skipped, 0 failed", out.getvalue())
+
+    def test_posix_rejects_go_and_cpp_skips_while_windows_allows_skips(self) -> None:
+        go_skip = (
+            json.dumps(
+                {"Action": "run", "Package": "walker", "Test": "TestOSSpecificLocked"}
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "Action": "output",
+                    "Package": "walker",
+                    "Test": "TestOSSpecificLocked",
+                    "Output": "    beacons_test.go:320: chmod 000 ineffective for root\n",
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "Action": "skip",
+                    "Package": "walker",
+                    "Test": "TestOSSpecificLocked",
+                    "Elapsed": 0.0,
+                }
+            )
+            + "\n"
+        )
+        cpp_skip = (
+            "test-start: test_unreadable_transcripts\n"
+            "  skip: running as root\n"
+            "test-time: test_unreadable_transcripts 0.000100\n"
+        )
+
+        def skip_handler(command, _cwd, _env):
+            if command[:2] == ["go", "test"]:
+                return ProcessResult(0, go_skip, "")
+            if command and "walker_unit_tests" in Path(command[0]).name:
+                return ProcessResult(0, "", cpp_skip)
+            return None
+
+        for suite in ("os-specific", "full"):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                _populate_binaries(repo, ("go", "cpp"), is_windows=False)
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.object(
+                        run_core_tests, "should_drop_privileges", return_value=False
+                    ),
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    code = run_core_tests.main(
+                        [
+                            "--go",
+                            "true",
+                            "--cpp",
+                            "true",
+                            "--any",
+                            "true",
+                            "--suite",
+                            suite,
+                        ],
+                        repo_root=repo,
+                        environ={},
+                        is_windows=False,
+                        runner=FakeRunner(handler=skip_handler),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "[unit:go] 0 passed, 1 skipped, 0 failed (skipped: TestOSSpecificLocked)",
+                    out.getvalue(),
+                )
+                self.assertIn(
+                    "[unit:cpp] 0 passed, 1 skipped, 0 failed (skipped: test_unreadable_transcripts)",
+                    out.getvalue(),
+                )
+                self.assertIn("unit:go", err.getvalue())
+                self.assertIn("unit:cpp", err.getvalue())
+
+        # Windows allows legitimate POSIX skips while reporting distinct counts.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _populate_binaries(repo, ("go",), is_windows=True)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = run_core_tests.main(
+                    ["--go", "true", "--any", "true", "--suite", "os-specific"],
+                    repo_root=repo,
+                    environ={},
+                    is_windows=True,
+                    runner=FakeRunner(handler=skip_handler),
+                )
+            self.assertEqual(code, 0)
+            self.assertIn(
+                "[unit:go] 0 passed, 1 skipped, 0 failed (skipped: TestOSSpecificLocked)",
+                out.getvalue(),
+            )
 
 
 if __name__ == "__main__":

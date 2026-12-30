@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    import pwd
+except ImportError:
+    pwd = None
 
 from process_safe import ProcessResult, ProcessTimeout, run_captured
 
@@ -150,3 +160,100 @@ def git_describe() -> tuple[str, str]:
 
 def have(tool: str) -> bool:
     return shutil.which(tool) is not None
+
+
+UNPRIV_STAGE_DIR_ENV = "WALKER_UNPRIV_STAGE_DIR"
+
+
+def should_drop_privileges(*, is_windows: bool | None = None) -> bool:
+    """Return True when running as root on POSIX so permission tests can run unprivileged."""
+    windows = (os.name == "nt") if is_windows is None else is_windows
+    if windows:
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    return callable(geteuid) and geteuid() == 0
+
+
+def resolve_unprivileged_ids() -> tuple[int, int]:
+    """Return a non-root (uid, gid) pair, preferring the nobody account."""
+    if pwd is not None:
+        try:
+            entry = pwd.getpwnam("nobody")
+        except KeyError:
+            entry = None
+        if entry is not None and entry.pw_uid != 0:
+            return entry.pw_uid, entry.pw_gid
+    return 65534, 65534
+
+
+def _unprivileged_temp_root() -> str:
+    tmp = Path("/tmp")
+    try:
+        st = tmp.stat()
+    except OSError:
+        st = None
+    if st is not None and stat.S_ISDIR(st.st_mode) and (st.st_mode & stat.S_IXOTH):
+        return str(tmp)
+    return tempfile.gettempdir()
+
+
+@contextmanager
+def unprivileged_exec_context() -> Iterator[tuple[Path, int, int]]:
+    """Create a 0755 staging directory for unprivileged test binaries and clean it up."""
+    uid, gid = resolve_unprivileged_ids()
+    stage_dir = Path(
+        tempfile.mkdtemp(prefix="walker-unpriv-", dir=_unprivileged_temp_root())
+    )
+    os.chmod(stage_dir, 0o755)
+    try:
+        yield stage_dir, uid, gid
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def unprivileged_command_prefix(python_executable: str) -> list[str]:
+    """Command prefix that stages a binary, drops root privileges, and execs it."""
+    return [python_executable, str(Path(__file__).resolve()), "--exec-unprivileged"]
+
+
+def exec_unprivileged(binary: str, args: Sequence[str]) -> None:
+    """Copy binary into the staging dir, drop to nobody, and execv the staged copy."""
+    stage_raw = os.environ.get(UNPRIV_STAGE_DIR_ENV, "")
+    stage_root = Path(stage_raw) if stage_raw else None
+    if stage_root is None or not stage_root.is_dir():
+        raise RuntimeError(
+            f"{UNPRIV_STAGE_DIR_ENV} must point to an existing directory"
+        )
+    uid, gid = resolve_unprivileged_ids()
+    run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=str(stage_root)))
+    os.chmod(run_dir, 0o755)
+    staged_binary = run_dir / Path(binary).name
+    shutil.copy2(binary, staged_binary)
+    os.chmod(staged_binary, 0o755)
+    child_tmp = run_dir / "tmp"
+    child_tmp.mkdir(mode=0o700)
+    os.chmod(child_tmp, 0o700)
+    os.chown(child_tmp, uid, gid)
+    tmp_str = str(child_tmp)
+    for key in ("TMPDIR", "TEMP", "TMP", "HOME"):
+        os.environ[key] = tmp_str
+    os.chdir(child_tmp)
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+    if os.geteuid() == 0:
+        raise RuntimeError("failed to drop root privileges (euid is still 0)")
+    os.execv(str(staged_binary), [str(staged_binary), *args])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3 or sys.argv[1] != "--exec-unprivileged":
+        sys.stderr.write(
+            "usage: coverage_common.py --exec-unprivileged <binary> [args...]\n"
+        )
+        raise SystemExit(2)
+    try:
+        exec_unprivileged(sys.argv[2], sys.argv[3:])
+    except Exception as exc:
+        sys.stderr.write(f"exec-unprivileged failed: {exc}\n")
+        raise SystemExit(1)

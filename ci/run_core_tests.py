@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 import re
+import shlex
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -27,9 +29,25 @@ from coverage import (  # noqa: E402
     print_summary_table,
     write_report as write_coverage_report,
 )
-from coverage_common import DEFAULT_RUN_TIMEOUT_SECONDS, JUNIT_DIRECTORY_ENV, Result  # noqa: E402
+from coverage_common import (  # noqa: E402
+    DEFAULT_RUN_TIMEOUT_SECONDS,
+    JUNIT_DIRECTORY_ENV,
+    UNPRIV_STAGE_DIR_ENV,
+    Result,
+    should_drop_privileges,
+    unprivileged_command_prefix,
+    unprivileged_exec_context,
+)
 from coverage_cpp import fetchcontent_source_arguments  # noqa: E402
-from native_junit import cpp_cases, go_cases, go_output_text, rust_cases, write_report  # noqa: E402
+from native_junit import (  # noqa: E402
+    cpp_cases,
+    disallowed_go_skips,
+    go_cases,
+    go_output_text,
+    rust_cases,
+    summarize_cases,
+    write_report,
+)
 from process_safe import ProcessResult, ProcessTimeout, run_captured  # noqa: E402
 
 LANGUAGES = ("rust", "cpp", "go", "zig")
@@ -299,30 +317,82 @@ def _run_rust_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
 
 
 def _run_go_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:
-    cmd = ["go", "test", "-count=1"]
-    if ctx.junit_dir is not None:
-        cmd.append("-json")
+    cmd = ["go", "test", "-count=1", "-json"]
     if ctx.suite == "core":
         cmd.extend(["-skip", "^TestOSSpecific"])
     elif ctx.suite == "os-specific":
         cmd.extend(["-run", "^TestOSSpecific"])
-    cmd.append("./...")
-    proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root / "go", env=ctx.env)
+    env = dict(ctx.env)
+    use_unpriv = not ctx.is_windows and should_drop_privileges(
+        is_windows=ctx.is_windows
+    )
+    with unprivileged_exec_context() if use_unpriv else nullcontext(None) as unpriv:
+        if unpriv is not None:
+            stage_dir, _uid, _gid = unpriv
+            env[UNPRIV_STAGE_DIR_ENV] = str(stage_dir)
+            cmd.extend(
+                [
+                    "-exec",
+                    shlex.join(unprivileged_command_prefix(ctx.python_executable)),
+                ]
+            )
+        cmd.append("./...")
+        proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root / "go", env=env)
+    cases = go_cases(proc.stdout)
     if ctx.junit_dir is not None:
-        write_report(ctx.env, "go", go_cases(proc.stdout))
-    readable = go_output_text(proc.stdout) if ctx.junit_dir is not None else proc.stdout
-    return _check_proc("go unit tests", proc, stdout=readable)
+        write_report(ctx.env, "go", cases)
+    summary = summarize_cases(cases)
+    print(summary.format_line("unit:go"))
+    ok = _check_proc("go unit tests", proc, stdout=go_output_text(proc.stdout))
+    if not ctx.is_windows:
+        disallowed = disallowed_go_skips(cases, suite=ctx.suite)
+        if disallowed:
+            names = ", ".join(case.name for case in disallowed)
+            print(
+                f"::error::go unit tests ({ctx.suite}) skipped on POSIX: {names}",
+                file=sys.stderr,
+            )
+            ok = False
+    return ok
 
 
 def _run_cpp_unit(ctx: RunContext, cpp_test: Path | None) -> bool:
     assert cpp_test is not None
-    cmd = [str(cpp_test)]
-    if ctx.suite != "full":
-        cmd.append(f"--{ctx.suite}")
-    proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root, env=ctx.env)
+    suite_args = [f"--{ctx.suite}"] if ctx.suite != "full" else []
+    env = dict(ctx.env)
+    use_unpriv = not ctx.is_windows and should_drop_privileges(
+        is_windows=ctx.is_windows
+    )
+    with unprivileged_exec_context() if use_unpriv else nullcontext(None) as unpriv:
+        if unpriv is not None:
+            stage_dir, _uid, _gid = unpriv
+            env[UNPRIV_STAGE_DIR_ENV] = str(stage_dir)
+            cmd = [
+                *unprivileged_command_prefix(ctx.python_executable),
+                str(cpp_test),
+                *suite_args,
+            ]
+        else:
+            cmd = [str(cpp_test), *suite_args]
+        proc = _invoke(ctx.runner, cmd, cwd=ctx.repo_root, env=env)
+    cases = cpp_cases(proc.stderr)
     if ctx.junit_dir is not None:
-        write_report(ctx.env, "cpp", cpp_cases(proc.stderr))
-    return _check_proc("cpp unit tests", proc)
+        write_report(ctx.env, "cpp", cases)
+    summary = summarize_cases(cases)
+    print(summary.format_line("unit:cpp"))
+    ok = _check_proc("cpp unit tests", proc)
+    if (
+        not ctx.is_windows
+        and ctx.suite in ("os-specific", "full")
+        and summary.skipped > 0
+    ):
+        names = ", ".join(name for name, _reason in summary.skipped_cases)
+        print(
+            f"::error::cpp unit tests ({ctx.suite}) skipped on POSIX: {names}",
+            file=sys.stderr,
+        )
+        ok = False
+    return ok
 
 
 def _run_zig_unit(ctx: RunContext, _cpp_test: Path | None) -> bool:

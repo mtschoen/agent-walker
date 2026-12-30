@@ -51,6 +51,31 @@ namespace {
 namespace fs = std::filesystem;
 
 int failures = 0;
+int tests_passed = 0;
+int tests_skipped = 0;
+int tests_failed = 0;
+bool current_test_skipped = false;
+
+[[maybe_unused]] void skip_test(const char *reason) {
+  current_test_skipped = true;
+  std::fprintf(stderr, "  skip: %s\n", reason);
+}
+
+template <typename Test> void run_case(const char *name, Test test) {
+  const int failures_before = failures;
+  current_test_skipped = false;
+  ::walker_test::run_timed(name, test);
+  if (failures > failures_before) {
+    ++tests_failed;
+  } else if (current_test_skipped) {
+    ++tests_skipped;
+  } else {
+    ++tests_passed;
+  }
+}
+
+#undef RUN_TEST
+#define RUN_TEST(test) run_case(#test, test)
 
 void expect(bool condition, const char *what) {
   if (!condition) {
@@ -148,7 +173,7 @@ void test_entry_mtime_before_dangling_symlink() {
   std::error_code ec;
   fs::create_symlink(dir / "no-such-target.jsonl", link, ec);
   if (ec) {
-    std::fprintf(stderr, "  skip: symlink creation failed\n");
+    skip_test("symlink creation failed");
     fs::remove_all(dir);
     return;
   }
@@ -163,7 +188,7 @@ void test_entry_mtime_before_dangling_symlink() {
 
 void test_discover_groups_unreadable_dirs() {
   if (running_as_root()) {
-    std::fprintf(stderr, "  skip: running as root\n");
+    skip_test("running as root");
     return;
   }
   fs::path root = make_temp_dir("disc");
@@ -196,7 +221,7 @@ void test_discover_groups_unreadable_dirs() {
 
 void test_unreadable_transcripts() {
   if (running_as_root()) {
-    std::fprintf(stderr, "  skip: running as root\n");
+    skip_test("running as root");
     return;
   }
   fs::path dir = make_temp_dir("locked");
@@ -1533,7 +1558,7 @@ void test_beacons_fast_path_and_fallbacks() {
 #ifndef _WIN32
 void test_beacons_probe_error_falls_back() {
   if (running_as_root()) {
-    std::fprintf(stderr, "  skip: running as root\n");
+    skip_test("running as root");
     return;
   }
   fs::path live = make_temp_dir("beacons-probe-live");
@@ -2055,10 +2080,11 @@ int main(int argc, char **argv) {
   if (selection != "--core") {
     run_os_specific_tests();
   }
+  std::fprintf(stderr, "cpp unit tests: %d passed, %d skipped, %d failed\n",
+               tests_passed, tests_skipped, tests_failed);
   if (failures != 0) {
     std::fprintf(stderr, "%d test(s) FAILED\n", failures);
     return 1;
   }
-  std::fprintf(stderr, "all cpp unit tests passed\n");
   return 0;
 }

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
@@ -68,9 +68,21 @@ def go_output_text(output: str) -> str:
     )
 
 
+_GO_FRAMING_PREFIXES = (
+    "=== RUN",
+    "=== PAUSE",
+    "=== CONT",
+    "=== NAME",
+    "--- SKIP:",
+    "--- PASS:",
+    "--- FAIL:",
+)
+
+
 def go_cases(output: str) -> list[Case]:
     cases: list[Case] = []
     unfinished: dict[tuple[str, str], None] = {}
+    outputs: dict[tuple[str, str], list[str]] = {}
     failed_packages: dict[str, float] = {}
     for _line, event in _go_lines(output):
         if event is None:
@@ -82,10 +94,19 @@ def go_cases(output: str) -> list[Case]:
                 failed_packages[package] = float(event.get("Elapsed", 0))
         elif action == "run":
             unfinished[package, name] = None
+            outputs.setdefault((package, name), [])
+        elif action == "output":
+            text = str(event.get("Output", "")).strip()
+            if text and not text.startswith(_GO_FRAMING_PREFIXES):
+                outputs.setdefault((package, name), []).append(text)
         elif action in _GO_OUTCOMES:
             unfinished.pop((package, name), None)
+            test_outputs = outputs.pop((package, name), [])
             seconds = float(event.get("Elapsed", 0))
-            case = Case(f"unit.go.{package}", name, seconds, _GO_OUTCOMES[action])
+            message = "; ".join(test_outputs) if action == "skip" else ""
+            case = Case(
+                f"unit.go.{package}", name, seconds, _GO_OUTCOMES[action], message
+            )
             cases.append(case)
     cases += [
         Case(f"unit.go.{package}", name, None, "error") for package, name in unfinished
@@ -114,26 +135,78 @@ def _cpp_time(line: str, started: str) -> float | None:
 
 def cpp_cases(output: str) -> list[Case]:
     cases: list[Case] = []
-    started, failures, skipped = "", [], False
+    started, failures, skips = "", [], []
     for line in output.splitlines():
         if line.startswith("test-start: "):
             started = line[len("test-start: ") :].strip()
-            failures, skipped = [], False
+            failures, skips = [], []
         elif line.startswith("FAIL: "):
             failures.append(line[len("FAIL: ") :])
         elif line.startswith("  skip: "):
-            skipped = True
+            skips.append(line[len("  skip: ") :].strip())
         elif line.startswith("test-time: ") and started:
             seconds = _cpp_time(line, started)
             if seconds is None:
                 continue
-            outcome = "failed" if failures else "skipped" if skipped else "passed"
-            message = "; ".join(failures)
+            if failures:
+                outcome, message = "failed", "; ".join(failures)
+            elif skips:
+                outcome, message = "skipped", "; ".join(skips)
+            else:
+                outcome, message = "passed", ""
             cases.append(Case("unit.cpp", started, seconds, outcome, message))
             started = ""
     if started:
         cases.append(Case("unit.cpp", started, None, "error"))
     return cases
+
+
+@dataclass(frozen=True)
+class CaseSummary:
+    passed: int
+    skipped: int
+    failed: int
+    skipped_cases: tuple[tuple[str, str], ...]
+
+    def format_line(self, label: str) -> str:
+        base = (
+            f"[{label}] {self.passed} passed, "
+            f"{self.skipped} skipped, {self.failed} failed"
+        )
+        if self.skipped_cases:
+            names = ", ".join(name for name, _reason in self.skipped_cases)
+            return f"{base} (skipped: {names})"
+        return base
+
+
+def summarize_cases(cases: Sequence[Case]) -> CaseSummary:
+    passed = sum(1 for case in cases if case.outcome == "passed")
+    skipped_cases = tuple(
+        (case.name, case.message) for case in cases if case.outcome == "skipped"
+    )
+    failed = sum(1 for case in cases if case.outcome in ("failed", "error"))
+    return CaseSummary(
+        passed=passed,
+        skipped=len(skipped_cases),
+        failed=failed,
+        skipped_cases=skipped_cases,
+    )
+
+
+def disallowed_go_skips(cases: Sequence[Case], *, suite: str = "full") -> list[Case]:
+    """Return Go skipped cases that are not allowed on POSIX for the given suite."""
+    if suite == "os-specific":
+        return [case for case in cases if case.outcome == "skipped"]
+    if suite == "full":
+        return [
+            case
+            for case in cases
+            if case.outcome == "skipped"
+            and (
+                case.name.startswith("TestOSSpecific") or "root" in case.message.lower()
+            )
+        ]
+    return []
 
 
 def _rust_tests(block: str) -> list[tuple[str, str]]:

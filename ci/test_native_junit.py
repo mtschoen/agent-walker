@@ -109,6 +109,30 @@ class GoTests(unittest.TestCase):
             ],
         )
 
+    def test_skip_reason_is_preserved_for_go_skips(self) -> None:
+        go_skip_json = (
+            '{"Action":"run","Package":"walker","Test":"TestOSSpecificLocked"}\n'
+            '{"Action":"output","Package":"walker","Test":"TestOSSpecificLocked",'
+            '"Output":"=== RUN   TestOSSpecificLocked\\n"}\n'
+            '{"Action":"output","Package":"walker","Test":"TestOSSpecificLocked",'
+            '"Output":"    beacons_test.go:320: chmod 000 ineffective for root\\n"}\n'
+            '{"Action":"output","Package":"walker","Test":"TestOSSpecificLocked",'
+            '"Output":"--- SKIP: TestOSSpecificLocked (0.00s)\\n"}\n'
+            '{"Action":"skip","Package":"walker","Test":"TestOSSpecificLocked","Elapsed":0.0}\n'
+        )
+        self.assertEqual(
+            native_junit.go_cases(go_skip_json),
+            [
+                Case(
+                    "unit.go.walker",
+                    "TestOSSpecificLocked",
+                    0.0,
+                    "skipped",
+                    "beacons_test.go:320: chmod 000 ineffective for root",
+                )
+            ],
+        )
+
     def test_output_text_is_rebuilt_for_the_failure_log(self) -> None:
         self.assertEqual(
             native_junit.go_output_text(GO_OUTPUT),
@@ -130,7 +154,7 @@ class CppTests(unittest.TestCase):
                     "failed",
                     "the second expectation",
                 ),
-                Case(classname, "test_skips", 0.00001, "skipped"),
+                Case(classname, "test_skips", 0.00001, "skipped", "running as root"),
                 Case(classname, "test_crashes", None, "error"),
             ],
         )
@@ -173,7 +197,7 @@ class WriteTests(unittest.TestCase):
         cases = [
             Case("unit.go.walker", "TestPasses", 0.25, "passed"),
             Case("unit.go.walker", "TestFails", 1.5, "failed", "why"),
-            Case("unit.go.walker", "TestSkips", 0.0, "skipped"),
+            Case("unit.go.walker", "TestSkips", 0.0, "skipped", "running as root"),
             Case("unit.go.walker", "TestHangs", None, "error", output="a\nb"),
         ]
         with tempfile.TemporaryDirectory() as temporary:
@@ -194,6 +218,36 @@ class WriteTests(unittest.TestCase):
             ],
         )
         self.assertEqual(root.find(".//failure").get("message"), "why")
+        self.assertEqual(root.find(".//skipped").get("message"), "running as root")
+
+    def test_summarize_cases_and_disallowed_go_skips(self) -> None:
+        cases = [
+            Case("unit.go.walker", "TestPasses", 0.1, "passed"),
+            Case("unit.go.walker", "TestOSSpecificPerm", 0.0, "skipped", "root"),
+            Case("unit.go.walker", "TestOther", 0.0, "skipped", "optional"),
+            Case("unit.go.walker", "TestFails", 0.2, "failed", "boom"),
+        ]
+        summary = native_junit.summarize_cases(cases)
+        self.assertEqual((summary.passed, summary.skipped, summary.failed), (1, 2, 1))
+        self.assertEqual(
+            summary.format_line("unit:go"),
+            "[unit:go] 1 passed, 2 skipped, 1 failed (skipped: TestOSSpecificPerm, TestOther)",
+        )
+        self.assertEqual(
+            [
+                c.name
+                for c in native_junit.disallowed_go_skips(cases, suite="os-specific")
+            ],
+            ["TestOSSpecificPerm", "TestOther"],
+        )
+        self.assertEqual(
+            [c.name for c in native_junit.disallowed_go_skips(cases, suite="full")],
+            ["TestOSSpecificPerm"],
+        )
+        self.assertEqual(
+            native_junit.disallowed_go_skips(cases, suite="core"),
+            [],
+        )
 
     def test_nothing_is_written_without_the_flag(self) -> None:
         with patch.object(Path, "mkdir", side_effect=AssertionError("wrote")):
@@ -226,6 +280,7 @@ class CollectorTests(unittest.TestCase):
                 patch.object(module, "have", return_value=True),
                 patch.object(module, "run_conformance", return_value=(True, 1, 0)),
                 patch.object(module, "say"),
+                patch.object(os, "geteuid", return_value=1000, create=True),
                 patch.object(sys, "platform", "linux"),
             ):
                 getattr(module, collector)()
@@ -253,6 +308,112 @@ class CollectorTests(unittest.TestCase):
         output = ProcessResult(0, "", CPP_OUTPUT)
         names, _ = self.collect(coverage_cpp, "CPP_DIR", "cov_cpp", output)
         self.assertIn("test_passes", names)
+
+    def test_go_root_posix_uses_unprivileged_exec_and_rejects_skips(self) -> None:
+        calls: list[tuple[list[str], dict[str, str]]] = []
+        skip_json = (
+            '{"Action":"run","Package":"walker","Test":"TestOSSpecificLocked"}\n'
+            '{"Action":"output","Package":"walker","Test":"TestOSSpecificLocked",'
+            '"Output":"    beacons_test.go:320: chmod 000 ineffective for root\\n"}\n'
+            '{"Action":"skip","Package":"walker","Test":"TestOSSpecificLocked","Elapsed":0.0}\n'
+        )
+        stage_exists_during_textfmt = False
+
+        def runner(command, **kwargs):
+            nonlocal stage_exists_during_textfmt
+            cmd = [str(part) for part in command]
+            env = dict(kwargs.get("env") or {})
+            calls.append((cmd, env))
+            if cmd[:2] == ["go", "test"]:
+                return ProcessResult(0, skip_json, "")
+            if cmd[:3] == ["go", "tool", "covdata"]:
+                stage_exists_during_textfmt = True
+                return ProcessResult(0, "", "")
+            return ProcessResult(0, "", "")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "go.mod").write_text("", encoding="utf-8")
+            (directory / "go-cov.txt").write_text("mode: set\n", encoding="utf-8")
+            results = directory / "results"
+            with (
+                patch.dict(
+                    os.environ, {coverage_common.JUNIT_DIRECTORY_ENV: str(results)}
+                ),
+                patch.object(coverage_go, "GO_DIR", directory),
+                patch.object(coverage_go, "run", runner),
+                patch.object(coverage_go, "have", return_value=True),
+                patch.object(coverage_go, "run_conformance", return_value=(True, 1, 0)),
+                patch.object(coverage_go, "say"),
+                patch.object(coverage_go, "warn"),
+                patch.object(coverage_go, "should_drop_privileges", return_value=True),
+                patch.object(os, "chown", create=True),
+                patch.object(sys, "platform", "linux"),
+            ):
+                result = coverage_go.cov_go()
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertFalse(result.unit_ok)
+        self.assertFalse(result.conformance_ok)
+        self.assertTrue(stage_exists_during_textfmt)
+        go_test_cmd, go_test_env = next(
+            (cmd, env) for cmd, env in calls if cmd[:2] == ["go", "test"]
+        )
+        self.assertIn("-exec", go_test_cmd)
+        self.assertIn(
+            "--exec-unprivileged", go_test_cmd[go_test_cmd.index("-exec") + 1]
+        )
+        self.assertIn(coverage_common.UNPRIV_STAGE_DIR_ENV, go_test_env)
+        stage_dir = go_test_env[coverage_common.UNPRIV_STAGE_DIR_ENV]
+        self.assertIn(
+            f"-test.gocoverdir={Path(stage_dir) / 'covdata-unit'}", go_test_cmd
+        )
+
+    def test_cpp_root_posix_stages_profraw_and_rejects_skips(self) -> None:
+        calls: list[tuple[list[str], dict[str, str]]] = []
+        copied_profraws: list[str] = []
+
+        def runner(command, **kwargs):
+            cmd = [str(part) for part in command]
+            env = dict(kwargs.get("env") or {})
+            calls.append((cmd, env))
+            if "--exec-unprivileged" in cmd:
+                profile_tpl = env["LLVM_PROFILE_FILE"]
+                Path(profile_tpl.replace("%p", "123")).write_bytes(b"profraw")
+                return ProcessResult(0, "", CPP_OUTPUT)
+            if cmd[0] == "llvm-profdata":
+                copied_profraws.extend(cmd)
+                return ProcessResult(0, "", "")
+            return ProcessResult(0, '{"data": [{}]}', "")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with (
+                patch.object(coverage_cpp, "CPP_DIR", directory),
+                patch.object(coverage_cpp, "run", runner),
+                patch.object(coverage_cpp, "have", return_value=True),
+                patch.object(
+                    coverage_cpp, "run_conformance", return_value=(True, 1, 0)
+                ),
+                patch.object(coverage_cpp, "say"),
+                patch.object(coverage_cpp, "warn"),
+                patch.object(coverage_cpp, "should_drop_privileges", return_value=True),
+                patch.object(os, "chown", create=True),
+                patch.object(sys, "platform", "linux"),
+            ):
+                result = coverage_cpp.cov_cpp()
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertFalse(result.unit_ok)
+        self.assertFalse(result.conformance_ok)
+        unit_cmd, unit_env = next(
+            (cmd, env) for cmd, env in calls if "--exec-unprivileged" in cmd
+        )
+        self.assertTrue(unit_cmd[-1].endswith("walker_unit_tests"))
+        self.assertIn(coverage_common.UNPRIV_STAGE_DIR_ENV, unit_env)
+        self.assertTrue(
+            any(arg.endswith("cpp-unit-123.profraw") for arg in copied_profraws)
+        )
 
     def test_rust(self) -> None:
         output = ProcessResult(0, RUST_STDOUT, RUST_STDERR)

@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from coverage_common import CPP_DIR, Result, have, run, run_conformance
+from coverage_common import (
+    CPP_DIR,
+    UNPRIV_STAGE_DIR_ENV,
+    Result,
+    have,
+    run,
+    run_conformance,
+    should_drop_privileges,
+    unprivileged_command_prefix,
+    unprivileged_exec_context,
+)
 from coverage_llvm import accumulate_region_lines, summarize_lines
 from coverage_schedule import phase, say, warn
-from native_junit import cpp_cases, write_report
+from native_junit import cpp_cases, summarize_cases, write_report
 
 _FETCHCONTENT_SOURCE_VARIABLES = (
     ("WALKER_ZSTD_SOURCE_DIR", "FETCHCONTENT_SOURCE_DIR_ZSTD"),
@@ -110,6 +122,46 @@ def _configure_and_build_cpp(build: Path) -> tuple[Path, Path]:
     return build / "walker", build / "walker_unit_tests"
 
 
+def _run_cpp_unit_tests(
+    test_binary: Path, env: dict[str, str], profraw_dir: Path
+) -> bool:
+    with (
+        unprivileged_exec_context() if should_drop_privileges() else nullcontext(None)
+    ) as unpriv:
+        test_env = dict(env)
+        test_cmd = [str(test_binary)]
+        unit_profraw: Path | None = None
+        if unpriv is not None:
+            stage_dir, uid, gid = unpriv
+            unit_profraw = stage_dir / "profraw"
+            unit_profraw.mkdir(mode=0o700)
+            os.chmod(unit_profraw, 0o700)
+            os.chown(unit_profraw, uid, gid)
+            test_env[UNPRIV_STAGE_DIR_ENV] = str(stage_dir)
+            test_env["LLVM_PROFILE_FILE"] = str(unit_profraw / "cpp-unit-%p.profraw")
+            test_cmd = [
+                *unprivileged_command_prefix(sys.executable),
+                str(test_binary),
+            ]
+        with phase("unit tests"):
+            test_proc = run(test_cmd, env=test_env, check=False)
+        if unit_profraw is not None:
+            for raw in unit_profraw.glob("*.profraw"):
+                shutil.copy2(raw, profraw_dir / raw.name)
+    cases = cpp_cases(test_proc.stderr)
+    write_report(env, "cpp", cases)
+    unit_ok = test_proc.returncode == 0
+    summary = summarize_cases(cases)
+    if sys.platform != "win32" and summary.skipped > 0:
+        unit_ok = False
+        names = ", ".join(name for name, _reason in summary.skipped_cases)
+        warn(f"[coverage] cpp: disallowed POSIX skips: {names}")
+    if not unit_ok:
+        warn("[coverage] cpp: walker_unit_tests FAILED:")
+        warn((test_proc.stderr or "")[-2000:])
+    return unit_ok
+
+
 def cov_cpp() -> Result | None:
     # Checked before configuring: a Visual Studio build succeeds with
     # uninstrumented binaries in a per-configuration subdirectory, so going
@@ -149,15 +201,10 @@ def cov_cpp() -> Result | None:
         WALKER_BIN_CPP=str(binary),
     )
     ok, passed, failed = run_conformance("cpp", env)
-    with phase("unit tests"):
-        test_proc = run([str(test_binary)], env=env, check=False)
-    write_report(env, "cpp", cpp_cases(test_proc.stderr))
-    unit_ok = test_proc.returncode == 0
+    unit_ok = _run_cpp_unit_tests(test_binary, env, profraw_dir)
     if not unit_ok:
         ok = False
         failed += 1
-        warn("[coverage] cpp: walker_unit_tests FAILED:")
-        warn((test_proc.stderr or "")[-2000:])
     else:
         passed += 1
     try:
