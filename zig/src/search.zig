@@ -1824,7 +1824,8 @@ fn collectKimiSessionWires(
     const agents_dir = try std.fmt.allocPrint(alloc, "{s}{c}agents", .{ trimmed_dir, main.PATH_SEP });
     for (try listCodexDirectories(alloc, agents_dir)) |agent| {
         for (try listCodexRollouts(alloc, agent.path, since, .kimi_code)) |wire_path| {
-            const claim_key = try std.fmt.allocPrint(alloc, "kimi:{s}", .{wire_path});
+            const canonical = std.Io.Dir.cwd().realPathFileAlloc(std.Io.Threaded.global_single_threaded.io(), wire_path, alloc) catch wire_path;
+            const claim_key = try std.fmt.allocPrint(alloc, "kimi:{s}", .{canonical});
             if (claimed.contains(claim_key)) continue;
             try claimed.put(claim_key, {});
             try out.append(alloc, .{
@@ -3299,6 +3300,71 @@ test "os_specific: Kimi index keeps distinct wires reached through symlink paren
     try discoverKimi(alloc, &files, root, null, null, &claimed);
 
     try std.testing.expectEqual(@as(usize, 2), files.items.len);
+}
+
+test "core: discoverKimi deduplicates relative root against absolute index sessionDir" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const io = std.testing.io;
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const indexed_subpath = "sessions/wd/session_k";
+    const fallback_subpath = "sessions/wd/session_fb";
+    for ([_][]const u8{ indexed_subpath, fallback_subpath }) |subpath| {
+        const agent = try std.fs.path.join(alloc, &.{ subpath, "agents", "main" });
+        try directory.dir.createDirPath(io, agent);
+        const wire = try std.fs.path.join(alloc, &.{ agent, "wire.jsonl" });
+        try directory.dir.writeFile(io, .{ .sub_path = wire, .data = "" });
+    }
+    const session_dir = try directory.dir.realPathFileAlloc(io, indexed_subpath, alloc);
+    const index_row = try std.json.Stringify.valueAlloc(alloc, .{
+        .sessionId = "indexed-k",
+        .sessionDir = session_dir,
+    }, .{});
+    try directory.dir.writeFile(io, .{ .sub_path = "session_index.jsonl", .data = index_row });
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", alloc);
+    const root = try directory.dir.realPathFileAlloc(io, ".", alloc);
+    const rel_root = try std.fs.path.relativeAlloc(alloc, cwd, null, cwd, root);
+
+    var files: std.ArrayList(DiscoveredFile) = .empty;
+    var claimed = std.StringHashMap(void).init(alloc);
+    try discoverKimi(alloc, &files, rel_root, null, null, &claimed);
+
+    try std.testing.expectEqual(@as(usize, 2), files.items.len);
+    try std.testing.expectEqualStrings("indexed-k", files.items[0].session_id);
+    try std.testing.expectEqualStrings(rel_root, files.items[0].host_root);
+    try std.testing.expectEqualStrings("fb", files.items[1].session_id);
+    try std.testing.expectEqualStrings(rel_root, files.items[1].host_root);
+    try std.testing.expect(!std.fs.path.isAbsolute(files.items[1].path));
+}
+
+test "os_specific: Kimi index deduplicates symlink-parent alias to same wire" {
+    if (is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const io = std.testing.io;
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    try directory.dir.createDirPath(io, "other/session/agents/agent");
+    try directory.dir.writeFile(io, .{ .sub_path = "other/session/agents/agent/wire.jsonl", .data = "" });
+    try directory.dir.createDirPath(io, "other/child");
+    try directory.dir.symLink(io, "other/child", "link", .{ .is_directory = true });
+    const root = try directory.dir.realPathFileAlloc(io, ".", alloc);
+    const linked = try std.json.Stringify.valueAlloc(alloc, .{ .sessionId = "linked", .sessionDir = try std.fmt.allocPrint(alloc, "{s}/link/../session", .{root}) }, .{});
+    const other = try std.json.Stringify.valueAlloc(alloc, .{ .sessionId = "other", .sessionDir = try std.fmt.allocPrint(alloc, "{s}/other/session", .{root}) }, .{});
+    const index = try std.mem.join(alloc, "\n", &.{ linked, other });
+    try directory.dir.writeFile(io, .{ .sub_path = "session_index.jsonl", .data = index });
+
+    var files: std.ArrayList(DiscoveredFile) = .empty;
+    var claimed = std.StringHashMap(void).init(alloc);
+    try discoverKimi(alloc, &files, root, null, null, &claimed);
+
+    try std.testing.expectEqual(@as(usize, 1), files.items.len);
+    try std.testing.expectEqualStrings("linked", files.items[0].session_id);
 }
 
 test "core: regex anchors, alternation, and leading (?m) match RE2 semantics" {

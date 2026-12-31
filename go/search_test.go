@@ -929,3 +929,104 @@ func TestSearchKimiTimestampsAndDiscoveryEdgeCases(t *testing.T) {
 		t.Fatalf("expected empty for missing root, got %+v", got)
 	}
 }
+
+func TestSearchKimiRelativeRootDeduplicatesAbsoluteIndex(t *testing.T) {
+	tmp := t.TempDir()
+	indexedDir := filepath.Join(tmp, "kimi", "sessions", "wd", "session_indexed")
+	fallbackDir := filepath.Join(tmp, "kimi", "sessions", "wd", "session_fallback")
+	for _, dir := range []string{indexedDir, fallbackDir} {
+		agentDir := filepath.Join(dir, "agents", "main")
+		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(agentDir, "wire.jsonl"), []byte("{}\n"), 0o644)
+	}
+	index := `{"sessionId":"indexed-id","sessionDir":` + strconv.Quote(indexedDir) + "}\n"
+	_ = os.WriteFile(filepath.Join(tmp, "kimi", "session_index.jsonl"), []byte(index), 0o644)
+
+	t.Chdir(tmp)
+	files := searchDiscoverKimiFiles(transcriptRoot{Path: "kimi", Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{})
+	if len(files) != 2 || files[0].SessionID != "indexed-id" || files[0].HostRoot != "kimi" || files[1].SessionID != "fallback" || files[1].HostRoot != "kimi" || filepath.IsAbs(files[1].Path) {
+		t.Fatalf("unexpected relative-root discovery: %+v", files)
+	}
+}
+
+func TestSearchKimiRelativeRootAndSymlinkParentDedup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink-parent .. semantics")
+	}
+	tmp := t.TempDir()
+	realSub := filepath.Join(tmp, "real", "sub")
+	kimiSession := filepath.Join(tmp, "real", "kimi", "sessions", "wd", "session_k")
+	_ = os.MkdirAll(realSub, 0o755)
+	_ = os.MkdirAll(filepath.Join(kimiSession, "agents", "main"), 0o755)
+	_ = os.WriteFile(filepath.Join(kimiSession, "agents", "main", "wire.jsonl"), []byte("{}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "real", "kimi", "session_index.jsonl"), []byte(`{"sessionId":"indexed-k","sessionDir":`+strconv.Quote(kimiSession)+"}\n"), 0o644)
+	alias := filepath.Join(tmp, "alias")
+	if err := os.Symlink(realSub, alias); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	t.Chdir(alias)
+	t.Setenv("PWD", alias)
+	relRoot := filepath.Join("..", "kimi")
+	files := searchDiscoverKimiFiles(transcriptRoot{Path: relRoot, Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{})
+	if len(files) != 1 || files[0].SessionID != "indexed-k" || files[0].HostRoot != relRoot {
+		t.Fatalf("expected 1 deduplicated file from symlinked cwd, got %+v", files)
+	}
+
+	symRoot := filepath.Join(tmp, "sym")
+	for _, sub := range []string{"session", filepath.Join("other", "session")} {
+		agentDir := filepath.Join(symRoot, sub, "agents", "main")
+		_ = os.MkdirAll(agentDir, 0o755)
+		_ = os.WriteFile(filepath.Join(agentDir, "wire.jsonl"), []byte("{}\n"), 0o644)
+	}
+	_ = os.MkdirAll(filepath.Join(symRoot, "other", "child"), 0o755)
+	if err := os.Symlink(filepath.Join("other", "child"), filepath.Join(symRoot, "link")); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(os.PathSeparator)
+	symIndex := strings.Join([]string{
+		`{"sessionId":"linked","sessionDir":` + strconv.Quote(symRoot+sep+"link"+sep+".."+sep+"session") + `}`,
+		`{"sessionId":"direct","sessionDir":` + strconv.Quote(filepath.Join(symRoot, "session")) + `}`,
+		`{"sessionId":"same","sessionDir":` + strconv.Quote(filepath.Join(symRoot, "other", "session")) + `}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(filepath.Join(symRoot, "session_index.jsonl"), []byte(symIndex), 0o644)
+	symFiles := searchDiscoverKimiFiles(transcriptRoot{Path: symRoot, Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{})
+	if len(symFiles) != 2 || symFiles[0].SessionID != "linked" || symFiles[1].SessionID != "direct" {
+		t.Fatalf("expected 2 distinct symlink-parent files, got %+v", symFiles)
+	}
+}
+
+func TestSearchKimiUncleanedSessionDirEmitsCleanFilePath(t *testing.T) {
+	tmp := t.TempDir()
+	kimiRoot := filepath.Join(tmp, "kimi")
+	sessionDir := filepath.Join(kimiRoot, "sessions", "wd", "session_dirty")
+	agentDir := filepath.Join(sessionDir, "agents", "main")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wirePath := filepath.Join(agentDir, "wire.jsonl")
+	wireBody := `{"type":"context.append_message","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"needle-token"}}` + "\n"
+	if err := os.WriteFile(wirePath, []byte(wireBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirtySessionDir := filepath.ToSlash(kimiRoot) + "/./sessions//wd/session_dirty"
+	index := `{"sessionId":"dirty-id","sessionDir":` + strconv.Quote(dirtySessionDir) + "}\n"
+	if err := os.WriteFile(filepath.Join(kimiRoot, "session_index.jsonl"), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := searchDiscoverKimiFiles(transcriptRoot{Path: kimiRoot, Format: transcriptFormatKimiCode}, nil, time.Time{}, nil, map[string]struct{}{})
+	if len(files) != 1 || files[0].SessionID != "dirty-id" {
+		t.Fatalf("expected 1 discovered file, got %+v", files)
+	}
+	args := searchArgs{Role: "both", SnippetChars: 80}
+	hits := searchProcessFile(files[0], args, newSearchMatcher(regexp.MustCompile("needle-token"), args))
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 hit, got %+v", hits)
+	}
+	if hits[0].FilePath != wirePath {
+		t.Fatalf("expected lexically cleaned FilePath %q, got %q", wirePath, hits[0].FilePath)
+	}
+}

@@ -1516,12 +1516,13 @@ def _verify_kimi_case(name, hits, summary_record, kimi_root, expected) -> bool:
         "fallback-suffix-id": lambda: hits[0]["session_id"] == "fb-suffix",
         "limit": lambda: summary_record["truncated"] and hits[0]["role"] == "assistant",
         "count": lambda: not hits,
+        "relative-root": lambda: all(hit["host_root"] == ".kimi-code" for hit in hits),
     }
     validator = validators.get(name)
     return True if validator is None else validator()
 
 
-def check_kimi_search_case(lang, binary, home, expected, case) -> bool:
+def check_kimi_search_case(lang, binary, home, expected, case, cwd=None) -> bool:
     name, pattern, flags, count, files = case
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     env.pop("CODEX_HOME", None)
@@ -1537,7 +1538,7 @@ def check_kimi_search_case(lang, binary, home, expected, case) -> bool:
         "kimi-code",
         *flags,
     ]
-    result = run_walker_process(command, text=True, encoding="utf-8", env=env)
+    result = run_walker_process(command, text=True, encoding="utf-8", env=env, cwd=cwd)
     try:
         records = [json.loads(line) for line in split_jsonl_lines(result.stdout)]
         hits = [record for record in records if record["type"] == "hit"]
@@ -1683,6 +1684,30 @@ def check_search_kimi(lang: str, binary: Path) -> bool:
         all_ok = check_kimi_wrapper_integration(lang, binary, home) and all_ok
 
         config = home / ".claude/walker-roots.json"
+        config.write_text(
+            json.dumps(
+                {"extra_roots": [{"path": ".kimi-code", "format": "kimi-code"}]}
+            ),
+            encoding="utf-8",
+        )
+        all_ok = (
+            check_kimi_search_case(
+                lang,
+                binary,
+                home,
+                expected,
+                (
+                    "relative-root",
+                    "kimi-needle",
+                    ["--projects-root", str(primary)],
+                    2,
+                    8,
+                ),
+                cwd=str(home),
+            )
+            and all_ok
+        )
+
         config.write_text(
             json.dumps(
                 {

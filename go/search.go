@@ -1011,7 +1011,7 @@ func collectKimiSessionWires(sessionDir, sessionID, cwd string, state kimiState,
 	if ctx.cwdFilter != nil && !ctx.cwdFilter.matches(cwd) {
 		return
 	}
-	agentsDir := filepath.Join(sessionDir, "agents")
+	agentsDir := strings.TrimRight(sessionDir, "/\\") + string(os.PathSeparator) + "agents"
 	entries, err := os.ReadDir(agentsDir)
 	if err != nil {
 		return
@@ -1020,8 +1020,15 @@ func collectKimiSessionWires(sessionDir, sessionID, cwd string, state kimiState,
 		if !agent.Type().IsDir() {
 			continue
 		}
-		wirePath := filepath.Join(agentsDir, agent.Name(), "wire.jsonl")
+		wirePath := agentsDir + string(os.PathSeparator) + agent.Name() + string(os.PathSeparator) + "wire.jsonl"
 		canonical, err := filepath.EvalSymlinks(wirePath)
+		if err == nil && !filepath.IsAbs(canonical) {
+			if wd, wdErr := os.Getwd(); wdErr == nil {
+				if realWd, wdErr := filepath.EvalSymlinks(wd); wdErr == nil {
+					canonical, err = filepath.EvalSymlinks(filepath.Join(realWd, canonical))
+				}
+			}
+		}
 		if err != nil {
 			canonical = filepath.Clean(wirePath)
 		}
@@ -1700,7 +1707,7 @@ func searchProcessFile(f searchFileInfo, args searchArgs, matcher searchMatcher)
 			SessionID:        f.SessionID,
 			CwdSlug:          f.Slug,
 			HostRoot:         f.HostRoot,
-			FilePath:         f.Path,
+			FilePath:         filepath.Clean(f.Path),
 			LineNumber:       m.LineNumber,
 			Role:             m.Role,
 			Snippet:          snippet,
